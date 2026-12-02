@@ -205,6 +205,12 @@ export const ShieldIcon = ({ size = 12 }: { size?: number }) => (
     <path d="m5.6 8 1.7 1.7L10.6 6.4" fill="none" stroke="var(--card)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
+export const LockIcon = () => (
+  <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+    <rect x="3" y="7" width="10" height="7" rx="2" fill="currentColor" />
+    <path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" fill="none" stroke="currentColor" strokeWidth="1.6" />
+  </svg>
+);
 export const WalletIcon = () => (
   <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
     <rect x="2.5" y="5" width="15" height="11" rx="2.5" fill="none" stroke="currentColor" strokeWidth="1.7" />

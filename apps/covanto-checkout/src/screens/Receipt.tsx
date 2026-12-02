@@ -1,68 +1,80 @@
+import { formatUsd } from "@covanto/core/amounts";
 import type { QuoteView, SessionView } from "../api";
-import { CopyChip, PayButton, useCopy } from "../ui/primitives";
-import { Route } from "../ui/route";
-import { rateLine, routeEnds } from "./Review";
+import { CheckIcon, CopyChip, PayButton, TokenGlyph, useCopy } from "../ui/primitives";
+import { displayPay, rateLine } from "./Review";
 
-const short = (h: string) => `${h.slice(0, 10)}...${h.slice(-8)}`;
-const when = (ms: number) => {
-  const d = new Date(ms);
-  return `${d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}, ${d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}`;
-};
+const short = (h: string) => `${h.slice(0, 8)}...${h.slice(-6)}`;
+const day = (ms: number) => new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+const time = (ms: number) => new Date(ms).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
-/** The finished route, then the record: a statement the customer can keep. */
+/** A ticket the customer can keep. */
 export function Receipt({ session, quote, txHash, paidAt, embedded, onDone }: { session: SessionView; quote: QuoteView; txHash: string; paidAt: number; embedded: boolean; onDone: () => void }) {
   const { copied, copy } = useCopy();
   const receiptId = session.id.replace(/^sess_/, "").toUpperCase();
-  const ends = routeEnds(session, quote);
   return (
-    <>
-    <aside className="pane summary">
-      <div className="status settled-head">
-        <h1 className="title">Paid</h1>
-        <p className="muted">{session.merchantName} has your payment. Keep this for your records.</p>
-      </div>
-
-      <Route phase="settled" from={{ ...ends.from, label: "You sent" }} to={{ ...ends.to, label: `${session.merchantName} received` }} note={<span>Settled</span>} />
-    </aside>
-
-    <section className="pane main">
-      <h2 className="pane-title">Receipt</h2>
-
-      <dl className="statement">
-        <div>
-          <dt>Receipt</dt>
-          <dd className="mono">{receiptId}</dd>
+    <section className="flow">
+      <article className="ticket" aria-label="Receipt">
+        <div className="ticket-top">
+          <span className="state-badge ok-badge" aria-hidden="true">
+            <CheckIcon size={30} />
+          </span>
+          <h1 className="title">Thank you!</h1>
+          <p className="hero-sub wide">{session.merchantName} has your payment.</p>
         </div>
-        <div>
-          <dt>Order</dt>
-          <dd>{session.reference}</dd>
-        </div>
-        <div>
-          <dt>Paid on</dt>
-          <dd className="num">{when(paidAt)}</dd>
-        </div>
-        {!quote.direct && (
-          <div>
-            <dt>Rate</dt>
-            <dd className="num">{rateLine(quote)}</dd>
+
+        <div className="ticket-cut" aria-hidden="true" />
+
+        <div className="ticket-body">
+          <div className="ticket-grid">
+            <div>
+              <span className="t-label">Receipt</span>
+              <span className="t-value mono">{receiptId}</span>
+            </div>
+            <div className="right">
+              <span className="t-label">Amount</span>
+              <span className="t-value num">{formatUsd(session.amountCents)}</span>
+            </div>
+            <div>
+              <span className="t-label">Date and time</span>
+              <span className="t-value num">
+                {day(paidAt)} · {time(paidAt)}
+              </span>
+            </div>
+            <div className="right">
+              <span className="t-label">Order</span>
+              <span className="t-value">{session.reference}</span>
+            </div>
           </div>
-        )}
-        <div className="tx">
-          <dt>Transaction</dt>
-          <dd>
+
+          <div className="paid-with">
+            <TokenGlyph symbol={quote.option.symbol} chain={quote.option.chain} size={36} />
+            <span className="grow">
+              <span className="pw-amount num">
+                {displayPay(quote)} {quote.option.symbol}
+              </span>
+              <span className="pw-sub">
+                on {quote.option.chainName}
+                {!quote.direct && <> · {rateLine(quote)}</>}
+              </span>
+            </span>
+          </div>
+        </div>
+
+        <div className="ticket-stub">
+          <span className="t-label">Transaction</span>
+          <span className="stub-row">
             <span className="mono">{short(txHash)}</span>
             <CopyChip copied={copied === "Transaction"} onClick={() => copy("Transaction", txHash)} label="Transaction" />
-          </dd>
+          </span>
         </div>
-      </dl>
+      </article>
 
-      <div className="actions dock">
+      <div className="actions">
         {embedded ? <PayButton onClick={onDone}>Done</PayButton> : <PayButton href={session.returnUrl}>Back to {session.merchantName}</PayButton>}
         <PayButton variant="soft" onClick={() => window.print()}>
           Save receipt
         </PayButton>
       </div>
     </section>
-    </>
   );
 }

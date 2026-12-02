@@ -6,7 +6,7 @@ import { Problem, ProgressView } from "./screens/Progress";
 import { Receipt } from "./screens/Receipt";
 import { Review, displayPay } from "./screens/Review";
 import { FeedbackProvider, OfflineBanner, useToast } from "./ui/feedback";
-import { BackIcon, CloseIcon, ShieldIcon } from "./ui/primitives";
+import { BackIcon, CloseIcon, LockIcon } from "./ui/primitives";
 import { CovantoMark } from "./ui/route";
 import { walletErrorMessage, type Connection } from "./wallet/wallet";
 
@@ -98,11 +98,8 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
   const choose = async (opt: PayOption) => {
     setBusy(opt.id);
     try {
+      // Keep the customer's last choice when this coin allows it; otherwise use what it supports.
       const m: Mode = opt.modes.includes(mode) ? mode : (opt.modes[0] as Mode);
-      if (m !== mode) {
-        setMode(m);
-        notify("info", `${opt.chainName} uses Send to address`, "Switched for you.");
-      }
       const quote = await api.quote(opt.id, m);
       setWalletStage("idle");
       setScreen({ name: "review", quote });
@@ -133,17 +130,12 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
       // While nothing has arrived, keep the address and QR on screen.
       if (p.step === "awaiting") return;
       setScreen({ name: "progress", quote, progress: p });
-      const key = p.step === "confirming" ? (p.have * 2 >= p.need ? "half" : "confirming") : p.step;
-      if (key === milestone.current) return;
-      milestone.current = key;
-      if (p.step === "detected") notify("success", "Payment detected", `Confirming on ${quote.option.chainName}.`);
-      else if (key === "half") notify("info", "Halfway confirmed", "Almost there.");
-      else if (p.step === "completed") {
-        notify("success", "Payment complete", "The store has been told.");
-        post("completed");
-      }
+      // The screen itself shows each step; only the finish is announced to the store.
+      if (p.step === milestone.current) return;
+      milestone.current = p.step;
+      if (p.step === "completed") post("completed");
     },
-    [notify, post],
+    [post],
   );
 
   const startWatching = useCallback(
@@ -176,13 +168,14 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
     }
   };
 
-  /** Same token, but paid by sending to an address (any wallet or exchange). */
-  const switchToAddress = async (quote: QuoteView) => {
-    setMode("deposit");
+  /** Same token, the other way of paying: from a browser wallet, or by sending to an address. */
+  const switchMode = async (quote: QuoteView, m: Mode) => {
+    setMode(m);
+    stopRef.current?.();
     try {
-      const next = await api.quote(quote.option.id, "deposit");
+      const next = await api.quote(quote.option.id, m);
+      setWalletStage("idle");
       setScreen({ name: "review", quote: next });
-      notify("info", "Send to an address", "Scan the code or copy the details below.");
     } catch {
       notify("error", "No price right now", "Pick the token again.");
     }
@@ -192,7 +185,6 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
     stopRef.current?.();
     setWalletStage("idle");
     setScreen({ name: "choose" });
-    notify("info", "Pick another token");
   };
   const close = () => {
     stopRef.current?.();
@@ -206,28 +198,21 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
       <main className="card">
         <header className="masthead">
           {canBack ? (
-            <button className="icon-btn" onClick={back} aria-label="Back to tokens">
+            <button className="icon-btn" onClick={back} aria-label="Back to coins">
               <BackIcon />
             </button>
           ) : (
-            <span className="merchant-mark" aria-hidden="true">
-              {session?.merchantName.slice(0, 1) ?? ""}
-            </span>
+            <span className="icon-spacer" />
           )}
-          <div className="merchant">
-            <div className="merchant-name">{session?.merchantName ?? "\u00a0"}</div>
-            <div className="merchant-domain">
-              {session && (
-                <>
-                  <ShieldIcon /> {session.merchantDomain}
-                </>
-              )}
-            </div>
-          </div>
-          {embedded && (
+          <span className="masthead-title">
+            <LockIcon /> Secure checkout
+          </span>
+          {embedded ? (
             <button className="icon-btn" onClick={close} aria-label="Close checkout">
               <CloseIcon />
             </button>
+          ) : (
+            <span className="icon-spacer" />
           )}
         </header>
 
@@ -236,12 +221,14 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
         <div className="screen" key={screen.name} ref={screenRef} tabIndex={-1}>
           {screen.name === "loading" && <Skeleton />}
           {screen.name === "error" && (
-            <section className="pane main">
-              <h1 className="title">Checkout unavailable</h1>
-              <p className="muted">{screen.message}</p>
+            <section className="flow">
+              <div className="hero center-stack">
+                <h1 className="title">Checkout unavailable</h1>
+                <p className="hero-sub wide">{screen.message}</p>
+              </div>
             </section>
           )}
-          {session && screen.name === "choose" && <Choose session={session} mode={mode} setMode={setMode} onChoose={choose} busy={busy} api={api} />}
+          {session && screen.name === "choose" && <Choose session={session} onChoose={choose} busy={busy} api={api} />}
           {session && screen.name === "review" && (
             <Review
               session={session}
@@ -249,7 +236,7 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
               walletStage={walletStage}
               onPay={(conn) => payWallet(screen.quote, conn)}
               onRequote={() => requote(screen.quote)}
-              onUseAddress={() => switchToAddress(screen.quote)}
+              onSwitch={(m) => switchMode(screen.quote, m)}
               onOtherToken={back}
             />
           )}
@@ -276,12 +263,12 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
 
 function Skeleton() {
   return (
-    <section className="pane main" aria-label="Loading checkout">
-      <div className="sk sk-pill" />
-      <div className="sk sk-amount" />
-      <div className="sk sk-row" />
-      <div className="sk sk-row" />
-      <div className="sk sk-row" />
+    <section className="flow" aria-label="Loading checkout">
+      <div className="hero">
+        <div className="sk sk-pill" />
+        <div className="sk sk-amount" />
+      </div>
+      <div className="sk sk-card" />
     </section>
   );
 }

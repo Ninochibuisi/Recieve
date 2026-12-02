@@ -65,6 +65,10 @@ const open = async (p, q = "") => {
   await p.goto(`${B}/?session=sess_demo000001${q}`);
   await p.locator(".due-amount").waitFor();
 };
+const moreCoins = async (p) => {
+  await p.getByRole("button", { name: /More coins/ }).click();
+  await p.locator(".coin-sheet").waitFor();
+};
 
 try {
   await step("wallet: connect, both checks pass, pay, receipt", async () => {
@@ -77,7 +81,7 @@ try {
     await p.getByText("You have 0.75 ETH").waitFor();
     await p.locator(".btn-black.btn-lg").click();
     await toast(p, "Payment sent");
-    await p.locator(".route-settled").waitFor({ timeout: 20000 });
+    await p.locator(".ticket").waitFor({ timeout: 20000 });
     await p.getByRole("button", { name: "Copy transaction" }).click();
     await toast(p, "Transaction copied");
   });
@@ -100,6 +104,7 @@ try {
   await step("wallet: not enough balance disables pay and offers a way out", async () => {
     const p = await newPage();
     await open(p);
+    await moreCoins(p);
     await p.getByPlaceholder(/Search, or paste/).fill("pepe");
     await p.locator(".token").first().click();
     await p.getByRole("button", { name: /Demo wallet/ }).click();
@@ -123,7 +128,6 @@ try {
   await step("address: QR, copy confirms itself, paste check catches a swapped address", async () => {
     const p = await newPage();
     await open(p);
-    await p.getByRole("tab", { name: /Send to address/ }).click();
     await p.getByRole("button", { name: "USDT on Tron" }).click();
     await p.locator(".qr").waitFor();
     await p.getByRole("button", { name: /^Copy address/ }).click();
@@ -135,21 +139,23 @@ try {
     await p.getByText(/This isn't the address shown above/).waitFor();
     await p.getByRole("button", { name: /^Copy exact amount/ }).click();
     assert.equal(await p.evaluate(() => navigator.clipboard.readText()), "129.00");
-    await p.locator(".route-settled").waitFor({ timeout: 25000 });
+    await p.locator(".ticket").waitFor({ timeout: 25000 });
   });
 
   await step("coins that need an address switch the method automatically", async () => {
     const p = await newPage();
     await open(p);
+    await moreCoins(p);
     await p.getByPlaceholder(/Search, or paste/).fill("trx");
     await p.locator(".token").first().click();
-    await toast(p, "uses Send to address");
     await p.locator(".qr").waitFor();
+    await p.getByText("Waiting for your payment").waitFor();
   });
 
   await step("an unlisted token is refused with a plain reason", async () => {
     const p = await newPage();
     await open(p);
+    await moreCoins(p);
     await p.getByPlaceholder(/paste a token address/).fill("0x1111111111111111111111111111111111111111");
     await p.getByRole("button", { name: "Check and get a price" }).click();
     await toast(p, "This token can't be used");
@@ -179,7 +185,7 @@ try {
     if (await sw.isVisible().catch(() => false)) await sw.click();
     await f.locator(".checks li:last-child.ok").waitFor({ timeout: 8000 });
     await f.locator(".btn-black.btn-lg").click();
-    await f.locator(".route-settled").waitFor({ timeout: 20000 });
+    await f.locator(".ticket").waitFor({ timeout: 20000 });
     await p.getByText("Payment received").waitFor();
     await f.getByRole("button", { name: "Done" }).click();
     await p.locator("iframe").waitFor({ state: "detached", timeout: 3000 });
@@ -193,10 +199,12 @@ try {
   });
 
   await step("responsive: no sideways scrolling and the pay button in view, 320px to 1440px", async () => {
-    for (const [w, h, cols] of [[320, 700, 1], [390, 844, 1], [768, 1024, 1], [1280, 860, 2], [1440, 900, 2]]) {
+    for (const [w, h] of [[320, 700], [390, 844], [768, 1024], [1280, 860], [1440, 900]]) {
       const p = await newPage({ viewport: { width: w, height: h } });
       await open(p);
-      assert.equal(await p.locator(".screen").evaluate((e) => getComputedStyle(e).gridTemplateColumns.split(" ").length), cols, `${w}px columns`);
+      await moreCoins(p);
+      assert.equal(await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), 0, `${w}px coin sheet overflow`);
+      await p.getByRole("button", { name: "Close" }).click();
       await p.getByRole("button", { name: "ETH on Ethereum" }).click();
       await p.getByRole("button", { name: /Demo wallet/ }).click();
       await p.locator(".checks li:last-child.ok").waitFor();
@@ -208,6 +216,17 @@ try {
       assert.ok(visible, `${w}px: pay button off screen`);
       await p.context().close();
     }
+  });
+
+  await step("switching between wallet and address keeps the same coin", async () => {
+    const p = await newPage();
+    await open(p);
+    await p.getByRole("button", { name: "USDC on Arbitrum" }).click();
+    await p.getByRole("button", { name: "Send to an address instead" }).click();
+    await p.locator(".qr").waitFor();
+    await p.getByText("on Arbitrum", { exact: true }).waitFor();
+    await p.getByRole("button", { name: "Pay from a browser wallet instead" }).click();
+    await p.getByRole("button", { name: /Demo wallet/ }).waitFor();
   });
 
   await step("no errors, failed requests or dialogs anywhere", async () => {

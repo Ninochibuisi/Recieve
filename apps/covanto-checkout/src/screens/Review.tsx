@@ -1,14 +1,13 @@
 import { formatUnits, formatUsd } from "@covanto/core/amounts";
 import { useEffect, useRef, useState } from "react";
-import type { QuoteView, SessionView } from "../api";
-import { useToast } from "../ui/feedback";
+import type { Mode, QuoteView, SessionView } from "../api";
 import { Qr } from "../ui/Qr";
 import { CHAINS } from "@covanto/core/catalog";
 import { CopyField, PasteCheck } from "../ui/clipboard";
 import { AddressBlock, CountdownRing, mmss, useNow } from "../ui/primitives";
 import type { Connection } from "../wallet/wallet";
 import { WalletPanel } from "./WalletPanel";
-import { Route } from "../ui/route";
+import { Breakdown, ToPill } from "../ui/sheet";
 
 /**
  * Exact amount to send, as plain digits: what goes on the clipboard and into
@@ -49,7 +48,7 @@ export function Review({
   walletStage,
   onPay,
   onRequote,
-  onUseAddress,
+  onSwitch,
   onOtherToken,
 }: {
   session: SessionView;
@@ -57,10 +56,9 @@ export function Review({
   walletStage: "idle" | "approving" | "sent";
   onPay: (conn: Connection) => void;
   onRequote: () => Promise<void>;
-  onUseAddress: () => void;
+  onSwitch: (mode: Mode) => void;
   onOtherToken: () => void;
 }) {
-  const notify = useToast();
   const now = useNow();
   const total = useRef(Math.max(1, Math.round((quote.expiresAt - Date.now()) / 1000)));
   const left = Math.max(0, Math.ceil((quote.expiresAt - now) / 1000));
@@ -69,6 +67,8 @@ export function Review({
   const [refreshing, setRefreshing] = useState(false);
   const [addressCopied, setAddressCopied] = useState(false);
   const walletBusy = walletStage !== "idle";
+  const deposit = quote.mode === "deposit";
+  const other: Mode = deposit ? "wallet" : "deposit";
 
   // A price hold that runs out refreshes itself, unless the customer is mid-approval.
   useEffect(() => {
@@ -81,110 +81,92 @@ export function Review({
     total.current = Math.max(1, Math.round((quote.expiresAt - Date.now()) / 1000));
   }, [quote.expiresAt]);
 
-  useEffect(() => {
-    if (left === 10 && !walletBusy) notify("warn", "Price refreshes in 10 seconds", "Nothing to do. We'll get you a fresh one.");
-  }, [left, walletBusy, notify]);
-
-  const ends = routeEnds(session, quote);
   const evm = CHAINS[quote.option.chain].family === "evm";
 
   return (
-    <>
-    <aside className="pane summary">
-      <div className={refreshing ? "is-refreshing" : ""}>
-        <Route
-          phase="preview"
-          {...ends}
-          note={
-            quote.direct ? (
-              <span>Paid as is, no conversion</span>
-            ) : (
-              <span>
-                Converted at <b className="num">{rateLine(quote)}</b>
-              </span>
-            )
-          }
-        />
+    <section className="flow">
+      <div className={`hero ${refreshing ? "is-refreshing" : ""}`}>
+        <div className="hero-label">You're sending</div>
+        <div className={`hero-amount num ${pay.length > 11 ? "longer" : pay.length > 8 ? "long" : ""}`}>
+          {pay} <span className="hero-unit">{quote.option.symbol}</span>
+        </div>
+        <div className="hero-sub">on {quote.option.chainName}</div>
+        <ToPill session={session} />
       </div>
 
-      <dl className="facts">
-        {quote.bufferBps > 0 && (
-          <div>
-            <dt>Price buffer</dt>
-            <dd>{quote.mode === "wallet" ? `${quote.bufferBps / 100}%, the unused part comes back` : `${quote.bufferBps / 100}% included`}</dd>
-          </div>
-        )}
-        <div>
-          <dt>Network fee</dt>
-          <dd>{quote.mode === "wallet" ? "Shown in your wallet" : "Paid when you send"}</dd>
-        </div>
-        <div>
-          <dt>Price held</dt>
-          <dd className={`hold ${left <= 10 ? "low" : ""}`}>
-            <CountdownRing total={total.current} left={left} />
-            {refreshing ? "Refreshing..." : <span className="num">{mmss(left)}</span>}
-          </dd>
-        </div>
-      </dl>
-    </aside>
+      <Breakdown
+        rows={[
+          { label: `${session.merchantName} receives`, value: <span className="num">{formatUsd(session.amountCents)}</span> },
+          // A dollar stablecoin at face value needs no rate line.
+          !quote.direct && !(quote.option.stable && quote.unitPriceMicroUsd === "1000000") && { label: "Rate", value: <span className="num">{rateLine(quote)}</span> },
+          { label: "Network fee", value: deposit ? "Paid when you send" : "Shown in your wallet" },
+          {
+            label: "Price held",
+            tone: left <= 10 ? "low" : undefined,
+            value: (
+              <span className="hold">
+                <CountdownRing total={total.current} left={left} />
+                {refreshing ? "Refreshing..." : <span className="num">{mmss(left)}</span>}
+              </span>
+            ),
+          },
+          { label: "Total", strong: true, value: <span className="num">{pay} {quote.option.symbol}</span> },
+        ]}
+      />
 
-    <section className="pane main">
-      {quote.mode === "deposit" && quote.depositAddress && (
-        <div className="deposit">
-          <div className="qr-card">
-            <Qr text={quote.uri ?? quote.depositAddress} />
-            <div className="qr-caption">
-              <span className="tag safe">Safest way</span>
-              <b>Scan with your wallet app</b>
-              <span className="small muted">{quote.uri ? "The address and exact amount fill in for you. Nothing to copy." : "Fills in the address. Then copy the amount below."}</span>
-            </div>
-          </div>
-
-          <div className="or">or copy the details</div>
-
-          <CopyField
-            step={1}
-            label="Address"
-            kind="address"
-            badge={`${quote.option.chainName} network`}
-            value={quote.depositAddress}
-            display={<AddressBlock address={quote.depositAddress} />}
-            onCopied={() => setAddressCopied(true)}
-            footer={addressCopied ? <PasteCheck expected={quote.depositAddress} caseInsensitive={evm} /> : null}
-          />
-          <CopyField
-            step={2}
-            label="Exact amount"
-            kind="amount"
-            badge={quote.option.symbol}
-            value={exact}
-            display={
-              <>
-                {exact} <span className="unit">{quote.option.symbol}</span>
-              </>
-            }
-            footer={<p className="hint">Sending from an exchange? Most take a withdrawal fee out of the amount. Add the fee on top so the full {pay} {quote.option.symbol} arrives.</p>}
-          />
-          <div className="copy-field">
-            <div className="copy-head">
-              <span className="step-dot">3</span>
-              <span className="copy-label">Send on the {quote.option.chainName} network</span>
-            </div>
-            <div className="caution small">
-              Only <b>{quote.option.symbol}</b> on <b>{quote.option.chainName}</b>. The same coin sent on another network, or any other coin, can't be recovered.
-            </div>
-          </div>
-
-          <div className="watching small">
-            <span className="pulse" aria-hidden="true" /> Watching {quote.option.chainName} for your payment. This page updates by itself.
-          </div>
-        </div>
+      {quote.bufferBps > 0 && (
+        <p className="fine">
+          {deposit ? `Includes a ${quote.bufferBps / 100}% buffer for price moves.` : `Includes a ${quote.bufferBps / 100}% buffer for price moves; any unused part comes back to you.`}
+        </p>
       )}
 
-      {quote.mode === "wallet" && (
-        <WalletPanel quote={quote} disabled={refreshing || left === 0} stage={walletStage} onPay={onPay} onUseAddress={onUseAddress} onOtherToken={onOtherToken} />
+      {deposit && quote.depositAddress && (
+        <>
+          <div className="sheet-card send-card">
+            <div className="qr-wrap">
+              <Qr text={quote.uri ?? quote.depositAddress} />
+            </div>
+            <p className="qr-hint">
+              <b>Scan with your wallet app.</b> {quote.uri ? "The address and amount fill in for you." : "Or copy the details below."}
+            </p>
+            <CopyField
+              label="Address"
+              kind="address"
+              badge={quote.option.chainName}
+              value={quote.depositAddress}
+              display={<AddressBlock address={quote.depositAddress} />}
+              onCopied={() => setAddressCopied(true)}
+              footer={addressCopied ? <PasteCheck expected={quote.depositAddress} caseInsensitive={evm} /> : null}
+            />
+            <CopyField
+              label="Exact amount"
+              kind="amount"
+              badge={quote.option.symbol}
+              value={exact}
+              display={
+                <>
+                  {exact} <span className="unit">{quote.option.symbol}</span>
+                </>
+              }
+              footer={<p className="hint">From an exchange? Add its withdrawal fee on top so the full amount arrives.</p>}
+            />
+            <p className="caution small">
+              Send only <b>{quote.option.symbol}</b> on <b>{quote.option.chainName}</b>. Anything else can't be recovered.
+            </p>
+          </div>
+          <div className="watching small">
+            <span className="pulse" aria-hidden="true" /> Waiting for your payment
+          </div>
+        </>
+      )}
+
+      {!deposit && <WalletPanel quote={quote} disabled={refreshing || left === 0} stage={walletStage} onPay={onPay} onUseAddress={() => onSwitch("deposit")} onOtherToken={onOtherToken} />}
+
+      {quote.option.modes.includes(other) && !walletBusy && (
+        <button className="link-btn switch" onClick={() => onSwitch(other)}>
+          {deposit ? "Pay from a browser wallet instead" : "Send to an address instead"}
+        </button>
       )}
     </section>
-    </>
   );
 }

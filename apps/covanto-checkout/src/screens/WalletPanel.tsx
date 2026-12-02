@@ -208,7 +208,7 @@ export function WalletPanel({
 
       <div className="dock">
         <PayButton onClick={() => onPay(conn)} state={btnState} busyLabel={`Approve in ${conn.wallet.info.name}...`} doneLabel="Sent" disabled={disabled || !ready}>
-          Pay {pay} {quote.option.symbol}
+          Confirm and pay
         </PayButton>
         {why && stage === "idle" && <p className="why">{why}</p>}
       </div>
