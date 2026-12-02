@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CHAINS, NATIVE, verifyWebhook, type ChainId } from "@covanto/core";
-import { EngineError } from "../src/index.js";
+import { EngineError, toleranceFor } from "../src/index.js";
 import { DEPOSIT_TRON, HOT_ARB, MERCHANT_ADDR, deposit, ethArb, newCheckout, routerEvent, usdcArb, usdtTron, world } from "./helpers.js";
 
 /* ---------- merchant onboarding and API ---------- */
@@ -65,14 +65,14 @@ test("wallet mode: quote, payment confirms on the real router, merchant notified
   assert.equal(v.state, "settled");
   assert.equal(v.payment?.txHash, "0xpay1");
 
-  assert.equal(w.sent.length, 1);
-  const hook = w.sent[0]!;
+  assert.deepEqual(w.sent.map((h) => JSON.parse(h.body).type), ["checkout.session.payment_detected", "checkout.session.completed"]);
+  const hook = w.sent[1]!;
   const verified = verifyWebhook(w.reg.webhookSecret ? [w.reg.webhookSecret] : [], hook.headers["covanto-signature"]!, hook.body, Math.floor(w.now().getTime() / 1000));
   assert.ok(verified.ok, "the merchant can verify the signature");
   assert.equal(JSON.parse(hook.body).type, "checkout.session.completed");
 
   await w.engine.tick();
-  assert.equal(w.sent.length, 1, "another tick sends nothing new");
+  assert.equal(w.sent.length, 2, "another tick sends nothing new");
 });
 
 test("wallet mode: a look-alike event from another contract never settles", async () => {
@@ -137,7 +137,7 @@ test("deposit mode: USDT on Tron arrives, is converted, forwarded to the merchan
   assert.equal((await w.engine.checkout(s.client_token)).state, "settled");
 
   const types = w.sent.map((h) => JSON.parse(h.body).type);
-  assert.deepEqual(types, ["checkout.session.completed", "payout.settled"]);
+  assert.deepEqual(types, ["checkout.session.payment_detected", "checkout.session.completed", "payout.settled"]);
   const states = (await w.engine.session(s.id))!.history.map((h) => h.state);
   assert.deepEqual(states, ["open", "awaiting_payment", "confirming", "paid", "converting", "forwarding", "settled"]);
 });
@@ -228,4 +228,66 @@ test("failed webhooks retry with back-off and give up after about three days", a
   }
   assert.equal(w.sent.length, 11, "first try plus ten retries");
   assert.equal((await w.engine.webhookLog(w.reg.merchant.id))[0]?.status, "dead");
+});
+
+test("short payments: the allowance is the smaller of $1 and 2% of the price", () => {
+  const cfg = { toleranceCents: 100, toleranceBps: 200 };
+  assert.equal(toleranceFor(12_900, cfg), 100, "a $129 order may arrive up to $1 short");
+  assert.equal(toleranceFor(2_000, cfg), 40, "a $20 order only 40 cents short");
+  assert.equal(toleranceFor(200, cfg), 4, "a $2 order can't be half paid");
+});
+
+test("deposit mode: the merchant hears as soon as a payment is seen, once", async () => {
+  const w = await world();
+  const s = await newCheckout(w);
+  await w.engine.quote(s.client_token, { chain: "tron", token: usdtTron.address, mode: "deposit" });
+  await w.engine.ingestDeposit("tron", DEPOSIT_TRON, deposit({ depth: 1 }));
+  await w.engine.tick();
+  await w.engine.ingestDeposit("tron", DEPOSIT_TRON, deposit({ depth: 3 }));
+  await w.engine.tick();
+  const seen = w.sent.map((h) => JSON.parse(h.body)).filter((e) => e.type === "checkout.session.payment_detected");
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].data.confirmations_needed, (await w.engine.checkout(s.client_token)).progress?.need);
+});
+
+test("deposit mode: a short payment tells the merchant what is missing, and a top-up to the same address completes it", async () => {
+  const w = await world();
+  const s = await newCheckout(w); // $129.00
+  await w.engine.quote(s.client_token, { chain: "tron", token: usdtTron.address, mode: "deposit" });
+  // $1.50 short: more than the $1 allowance
+  await w.engine.ingestDeposit("tron", DEPOSIT_TRON, deposit({ amount: 127_500_000n, depth: 30 }));
+  await w.engine.tick();
+  w.advance(2 * 3600_000);
+  await w.engine.tick();
+  const view = await w.engine.checkout(s.client_token);
+  assert.equal(view.state, "underpaid");
+  assert.deepEqual(view.short, { receivedCents: 12_750, missingCents: 150 });
+  const short = w.sent.map((h) => JSON.parse(h.body)).find((e) => e.type === "checkout.session.underpaid");
+  assert.deepEqual([short.data.amount_cents, short.data.received_cents, short.data.shortfall_cents], [12_900, 12_750, 150]);
+  assert.equal(w.signerCalls.length, 0, "nothing is converted while the payment is short");
+
+  await w.engine.ingestDeposit("tron", DEPOSIT_TRON, deposit({ txHash: "trx2", amount: 1_500_000n, depth: 30, seenAt: w.now() }));
+  await w.engine.tick();
+  const after = await w.engine.checkout(s.client_token);
+  assert.equal(after.state, "converting");
+  assert.equal(after.short, undefined);
+  const done = w.sent.map((h) => JSON.parse(h.body)).find((e) => e.type === "checkout.session.completed");
+  assert.equal(done.data.received_cents, 12_900);
+});
+
+test("deposit mode: a little short within the allowance counts as paid; extra is reported", async () => {
+  const w = await world();
+  const s = await newCheckout(w);
+  await w.engine.quote(s.client_token, { chain: "tron", token: usdtTron.address, mode: "deposit" });
+  await w.engine.ingestDeposit("tron", DEPOSIT_TRON, deposit({ amount: 128_200_000n, depth: 30 }));
+  await w.engine.tick();
+  assert.equal((await w.engine.checkout(s.client_token)).state, "converting", "80 cents short is fine");
+
+  const w2 = await world();
+  const s2 = await newCheckout(w2);
+  await w2.engine.quote(s2.client_token, { chain: "tron", token: usdtTron.address, mode: "deposit" });
+  await w2.engine.ingestDeposit("tron", DEPOSIT_TRON, deposit({ amount: 131_000_000n, depth: 30 }));
+  await w2.engine.tick();
+  const done = w2.sent.map((h) => JSON.parse(h.body)).find((e) => e.type === "checkout.session.completed");
+  assert.equal(done.data.overpaid_cents, 200);
 });

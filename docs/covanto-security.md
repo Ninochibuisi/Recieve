@@ -126,13 +126,18 @@ All **Built**. The checkout page is served by the API with `frame-ancestors` set
 
 ## 7. The owner dashboard
 
-- **Built:** a separate listener bound to 127.0.0.1 only; reached through an SSH tunnel, optionally limited to listed IPs (`admin-server.ts`).
-- **Built:** sign-in with a scrypt-hashed password plus an authenticator code; a code is accepted once. 5 tries per IP per 15 minutes; 20 failures in total lock sign-in for 15 minutes (`owner.ts`).
-- **Built:** sessions are random tokens stored only as hashes, end after 30 idle minutes or 12 hours, and sit in an HttpOnly, SameSite=Strict cookie (`__Host-` prefixed and Secure in production).
-- **Built:** every change needs the dashboard's own header and a same-origin request, so another site can't submit forms in the owner's name. Strict CSP, no framing.
-- **Built:** a fresh authenticator code for anything that touches keys or money; payout approval also needs the project's approval key, which the dashboard never stores. Secrets are shown once.
+- **Built:** passkey-only sign-in (WebAuthn, `@simplewebauthn/server`). No password and no email link exist, so neither can be stolen or phished. User verification is required; a passkey whose signature counter goes backwards (a copy) is refused (`owner.ts`).
+- **Built:** at most two owners, added on the server only. Emails are stored encrypted and looked up by a keyed tag. For an unknown email, sign-in answers exactly as for a real one, so the form reveals nothing.
+- **Built:** first setup is a single-use link valid 30 minutes, tied to its own random token.
+- **Built:** passkeys only work on `COVANTO_DASHBOARD_ORIGIN`. Look-alike origins are refused by the browser and checked again on the server.
+- **Built:** 5 tries per IP per 15 minutes; 20 failures in total lock sign-in for 15 minutes. Challenges last 3 minutes and work once.
+- **Built:** sessions are random tokens stored only as hashes. They end after 30 idle minutes or 12 hours, and sit in an HttpOnly, SameSite=Strict, `__Host-` cookie (Secure on https).
+- **Built:** every change needs the dashboard's own header and the exact origin, so another site can't submit forms in the owner's name. Strict CSP, no framing.
+- **Built:** a fresh passkey touch for anything that touches keys or money. It gives a proof that works once, for that session only, within 2 minutes. Payout approval also needs the project's approval key, which the dashboard never stores. Secrets are shown once.
+- **Built:** adding a passkey needs an existing passkey. Changing the recovery address needs a passkey or an authenticator code (each code works once), and both the old and new address are told. The last passkey can't be removed; removing one signs out the owner's other sessions.
+- **Built:** recovery needs an authenticator code and a single-use recovery code together. It opens a 15-minute session that can only add a passkey.
 - **Built:** settlement changes refuse invalid and look-alike addresses and can't receive for 24 hours.
-- **Built:** every sign-in, refusal and change is written to an encrypted activity log. Tests: `admin.test.ts` (server) and `apps/covanto-admin/e2e` (browser).
+- **Built:** every sign-in, refusal and change is emailed (when SMTP is set) and written to an encrypted activity log. Tests: `admin.test.ts` (server, with a software passkey) and `apps/covanto-admin/e2e` (browser, with a virtual authenticator).
 
 ## Open items
 

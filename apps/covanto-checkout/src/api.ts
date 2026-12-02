@@ -61,7 +61,13 @@ export type Progress =
   | { step: "completed"; txHash: string; paidAt: number; detectedAt: number }
   | { step: "review" }
   | { step: "expired" }
-  | { step: "underpaid"; receivedCents: number };
+  | {
+      step: "underpaid";
+      receivedCents: number;
+      missingCents: number;
+      /** Where to send the rest, when the order can still be finished. */
+      topUp?: { address: string; symbol: string; chainName: string };
+    };
 
 export type TokenCheck = { ok: true; option: PayOption } | { ok: false; message: string };
 

@@ -59,34 +59,57 @@ With a local data folder, stop the server before running these; only one process
 
 One place to add projects and run them: payments, payouts, webhooks, keys, settlement address, pause.
 
-**Set up your sign-in once**, on the server:
+There is no password. You sign in with your email and a passkey: Face ID, a fingerprint, your device PIN or a security key. At most two owner emails can exist, and they are added on the server only.
+
+**Where it lives.** The API serves the dashboard on 127.0.0.1:8788. Put a reverse proxy (Caddy, nginx) on a subdomain only you know, for example `desk-7k2.senfive.com`, forwarding to it, and set:
 
 ```bash
-pnpm covanto owner setup
+COVANTO_DASHBOARD_ORIGIN=https://desk-7k2.senfive.com
+COVANTO_TRUST_PROXY=1
+COVANTO_SMTP_URL=smtps://user:pass@smtp.example.com:465
+COVANTO_ALERT_FROM="Covanto <alerts@senfive.com>"
 ```
 
-It prints a strong generated password and an authenticator key, once. Save the password in a password manager, add the key to an authenticator app (1Password, Authy, Google Authenticator), then restart the API; the dashboard starts with it.
+Checkout and the API go on `pay.senfive.com`. Passkeys belong to the dashboard's host name, so pick it once.
 
-**Open it.** It listens only on the server itself (127.0.0.1:8788), never on the internet. From your computer:
+**Add yourself**, on the server:
 
 ```bash
-ssh -L 8788:127.0.0.1:8788 you@your-server
+pnpm covanto owner add --email you@example.com
 ```
 
-Then go to http://127.0.0.1:8788/admin/ and sign in with your password and a code.
+It prints, once:
 
-What keeps it safe:
+- a setup link that works once and expires in 30 minutes: open it and create your passkey,
+- a backup authenticator key: add it to an authenticator app,
+- ten recovery codes: print them or keep them in a password manager.
 
-- Password plus a code from your authenticator app; a code works once.
-- 5 wrong tries per address in 15 minutes, and sign-in locks for everyone after 20 failures.
-- Sessions end after 30 minutes idle, 12 hours at most.
-- Anything touching keys or money (new project, new key, settlement address, pause, cancel a payout) asks for a fresh code.
-- Approving a payout needs the project's approval key as well, which the dashboard never stores.
+Restart the API; the dashboard starts with it. Then sign in at your subdomain with your email and passkey. Add a second passkey on another device from Security straight away.
+
+**What keeps it safe**
+
+- Only listed emails can sign in, and the sign-in form looks the same for any email, so it never reveals who the owners are.
+- A passkey can't be phished: it only works on the real dashboard address. The device must check your face, fingerprint or PIN. A copied passkey is detected and refused.
+- 5 tries per address in 15 minutes, and sign-in locks for everyone after 20 failures.
+- Sessions end after 30 minutes idle, 12 hours at most. Removing a passkey signs out every other session.
+- Anything touching keys or money (new project, new key, settlement address, pause, cancel a payout) asks for your passkey again, at that moment.
+- Changing the recovery address needs your passkey or a code from your authenticator app, and the old address is told. Adding a passkey needs an existing passkey.
+- Approving a payout also needs the project's approval key, which the dashboard never stores.
 - A new settlement address can't receive for 24 hours; look-alike addresses are refused.
-- API keys and webhook secrets are shown once. Lost? Replace them in Settings; the old webhook secret keeps working until the next change so you can switch over.
-- Every sign-in and change goes to an encrypted activity log.
+- Every sign-in, refusal and change is emailed to you and written to an encrypted activity log.
 
-Lost your authenticator? On the server: `pnpm covanto owner setup --reset`.
+**Lost every device?** Choose "Recover access" on the sign-in page and enter a code from your authenticator app together with one recovery code. That opens a 15-minute window that can only add a new passkey. If you also lost the authenticator and codes, on the server: `pnpm covanto owner reset-backup --email you@example.com`, then `pnpm covanto owner link --email you@example.com` for a fresh setup link.
+
+## How a payment is matched
+
+- **A fresh address for every checkout.** Each checkout gets its own deposit address, derived from the wallet's public key; no two customers share one. If the customer switches token on the same network, they keep the same address.
+- **How long it lasts.** A checkout is open for 60 minutes. The price shown for a token is held for 15 minutes; if it runs out, the page gets a fresh price. Paying from a connected wallet holds the price for 2 minutes.
+- **After it closes.** The address is still watched. A payment that arrives late is still matched and completes the order: a real payment is never lost.
+- **Confirmation.** The checkout completes once the payment is final on its chain (for example 2 blocks on an L2, more for large amounts). You get `checkout.session.payment_detected` the moment it is first seen, then `checkout.session.completed` when it is final. Only fulfil on `completed`.
+- **A little short.** A payment up to $1 or 2% of the price short, whichever is smaller, counts as paid. This covers the fee some exchanges take from a withdrawal. Amounts under $1 sent on their own are ignored.
+- **More short than that.** You get `checkout.session.underpaid` with `received_cents` and `shortfall_cents`. For dollar stablecoins, the customer's page shows what is missing and asks them to send the rest to the same address; when it arrives the order completes as usual. Otherwise contact the customer, or refund what arrived.
+- **Too much.** The payment completes, and `checkout.session.completed` carries `overpaid_cents` so you can refund the extra if you want to.
+- **Paid twice.** The first payment completes the order; you get `checkout.session.refund_due` for the second.
 
 ## 3. Take a payment (server)
 
@@ -160,7 +183,8 @@ Fund payouts by sending USDC to `await covanto.balance.topUpAddress("arbitrum")`
 | `confirming` | Payment seen, waiting for the chain to make it final | Show "processing" |
 | `paid`, `converting`, `forwarding` | Final; being converted and sent to you | You can fulfil |
 | `settled` | Money is in your wallet | Fulfil |
-| `underpaid`, `expired` | Not enough, or too late | Offer a new checkout |
+| `underpaid` | Not enough arrived; a top-up to the same address still completes it | Wait, ask for the rest, or refund |
+| `expired` | Nothing arrived in time; a late payment still completes it | Offer a new checkout |
 | `held`, `failed`, `refunded` | Needs a person, or returned | Check the project's records |
 
 ## Privacy

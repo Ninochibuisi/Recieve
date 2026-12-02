@@ -492,3 +492,7 @@ p { margin: 0; }
   .masthead .icon-btn, .foot, .actions, .toasts, .offline { display: none !important; }
   .card { box-shadow: none !important; }
 }
+
+/* short payment: send the rest */
+.topup { display: grid; gap: 12px; }
+.topup p { margin: 0; }

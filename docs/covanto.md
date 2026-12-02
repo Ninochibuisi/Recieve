@@ -14,7 +14,7 @@ Senfive is the first merchant. Covanto is built as its own product in this repo 
 | Live on-chain prices, conversion quotes, swap builder and signer-side check, address derivation, private deposit watcher | `packages/covanto-chain` | Done, 27 tests plus 7 live checks against Ethereum, Arbitrum and Base (incl. a real swap simulated on Arbitrum) |
 | Payment engine, encrypted Postgres persistence, payouts | `packages/covanto-engine` | Done, 39 tests on memory and real Postgres, incl. races, restarts and encryption at rest |
 | API: receiving, sending, hosted checkout, owner CLI | `services/covanto-api` | Done, 28 tests incl. 19 penetration tests |
-| Owner dashboard: add projects, payments, payouts, keys, settlement | `apps/covanto-admin` + `services/covanto-api/src/admin-server.ts` | Done; password and authenticator code, loopback only; 7 server tests, 7 browser tests in CI |
+| Owner dashboard: add projects, payments, payouts, keys, settlement | `apps/covanto-admin` + `services/covanto-api/src/admin-server.ts` | Done; passkey-only sign-in for at most two owner emails, authenticator and recovery codes as backup; 16 server tests, 10 browser tests in CI |
 | Server SDK for your projects | `packages/covanto-node` | Done, 6 tests against the real API; no dependencies |
 | Checkout page | `apps/covanto-checkout` | Done; demo mode and live mode; 11 browser tests in CI |
 | Drop-in embed for any site | `packages/covanto-js` | Done |
@@ -191,7 +191,7 @@ Server to server, `Authorization: Bearer cvsk_...`. Writes take an `Idempotency-
 | `GET /v1/payouts/:id` | Status: `pending_approval`, `queued`, `sent`, `confirmed`, `failed`, `cancelled` |
 | `POST /v1/payouts/:id/approve` | With header `x-approval-key` |
 | `POST /v1/payouts/:id/cancel` | Before it is sent; the amount returns to the balance |
-| Webhooks | `checkout.session.completed`, `.expired`, `.underpaid`, `.held`, `.refund_due`, `payout.settled`, `payout.sent`, `payout.failed`, `balance.credited`. Signed (`Covanto-Signature`); de-duplicate on `covanto-event-id` |
+| Webhooks | `checkout.session.payment_detected`, `.completed`, `.expired`, `.underpaid` (with `shortfall_cents`), `.held`, `.refund_due`, `payout.settled`, `payout.sent`, `payout.failed`, `balance.credited`. Signed (`Covanto-Signature`); de-duplicate on `covanto-event-id` |
 
 The hosted checkout uses `GET /v1/checkout`, `POST /v1/checkout/quote` and `GET /v1/checkout/status` with its `x-checkout-token`, and the API serves the page itself at `/pay` with a strict CSP and `frame-ancestors` set to the merchant's registered sites.
 

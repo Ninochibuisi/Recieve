@@ -120,8 +120,14 @@ function progressOf(v: CheckoutView, s?: Session) {
       return { step: "review" };
     case "expired":
       return { step: "expired" };
-    case "underpaid":
-      return { step: "underpaid", receivedCents: 0 };
+    case "underpaid": {
+      const short = v.short ?? { receivedCents: 0, missingCents: v.amountCents };
+      // A top-up is only offered in dollar stablecoins, where the missing amount is exact.
+      const q = v.quote;
+      const token = q && VERIFIED_TOKENS.find((t) => t.chain === q.chain && t.address.toLowerCase() === q.token.toLowerCase());
+      const topUp = q?.depositAddress && token?.class === "usd-stable" ? { address: q.depositAddress, symbol: q.symbol, chainName: CHAINS[q.chain].name } : undefined;
+      return { step: "underpaid", receivedCents: short.receivedCents, missingCents: short.missingCents, ...(topUp ? { topUp } : {}) };
+    }
     default:
       // paid, converting, forwarding, settled: the customer's part is done.
       return { step: "completed", txHash: v.payment?.txHash ?? "", paidAt: Date.now(), detectedAt: s?.createdAt.getTime() ?? Date.now() };

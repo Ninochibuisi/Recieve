@@ -257,7 +257,7 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
             <Receipt session={session} quote={screen.quote} txHash={screen.progress.txHash} paidAt={screen.progress.paidAt} embedded={embedded} onDone={close} />
           )}
           {session && screen.name === "progress" && (screen.progress.step === "expired" || screen.progress.step === "underpaid") && (
-            <Problem session={session} kind={screen.progress.step} {...(screen.progress.step === "underpaid" ? { receivedCents: screen.progress.receivedCents } : {})} />
+            <Problem session={session} progress={screen.progress} />
           )}
           {session && screen.name === "progress" && !["completed", "expired", "underpaid"].includes(screen.progress.step) && (
             <ProgressView session={session} quote={screen.quote} progress={screen.progress} />

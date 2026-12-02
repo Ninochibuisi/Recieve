@@ -62,7 +62,8 @@ export function httpApi(token: string, base = ""): CheckoutApi {
           const r = await call<{ state: string; progress: Progress }>("/v1/checkout/status");
           if (stopped) return;
           onProgress(r.progress);
-          if (["completed", "expired", "underpaid"].includes(r.progress.step)) return;
+          // A short payment keeps being watched: a top-up finishes the order.
+          if (["completed", "expired"].includes(r.progress.step)) return;
         } catch {
           /* offline or busy: try again next tick */
         }

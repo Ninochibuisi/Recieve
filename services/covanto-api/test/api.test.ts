@@ -55,3 +55,18 @@ async function h_() {
   const m = await h.merchant();
   return { h, app: h.app, m };
 }
+
+test("receiving: a short stablecoin payment shows what arrived and offers a top-up to the same address", async () => {
+  const h = await harness();
+  const m = await h.merchant();
+  const s = await h.session(m.api_key);
+  const usdc = "0xaf88d065e77c8cC2239327C5EDb3A432268e5831";
+  const q = await h.app.inject({ method: "POST", url: "/v1/checkout/quote", headers: { "x-checkout-token": s.client_token }, payload: { option_id: `arbitrum:${usdc}`, mode: "deposit" } });
+  assert.equal(q.statusCode, 200, q.body);
+  const address = q.json().depositAddress as string;
+  await h.engine.ingestDeposit("arbitrum", address, { txHash: "0xshort", logIndex: 0, token: usdc, amount: 120_000_000n, senders: ["0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC"], depth: 400, canonical: true, succeeded: true, seenAt: new Date() });
+  h.advance(2 * 3600_000);
+  await h.engine.tick();
+  const st = await h.app.inject({ method: "GET", url: "/v1/checkout/status", headers: { "x-checkout-token": s.client_token } });
+  assert.deepEqual(st.json(), { state: "underpaid", progress: { step: "underpaid", receivedCents: 12_000, missingCents: 900, topUp: { address, symbol: "USDC", chainName: "Arbitrum" } } });
+});

@@ -1,6 +1,7 @@
 import { formatUsd } from "@covanto/core/amounts";
 import type { Progress, QuoteView, SessionView } from "../api";
-import { PayButton, humanEta } from "../ui/primitives";
+import { AddressBlock, PayButton, humanEta } from "../ui/primitives";
+import { CopyField } from "../ui/clipboard";
 import { Route } from "../ui/route";
 import { routeEnds } from "./Review";
 
@@ -49,17 +50,38 @@ export function ProgressView({ session, quote, progress }: { session: SessionVie
   );
 }
 
-export function Problem({ session, kind, receivedCents }: { session: SessionView; kind: "expired" | "underpaid"; receivedCents?: number }) {
+export function Problem({ session, progress }: { session: SessionView; progress: Extract<Progress, { step: "expired" | "underpaid" }> }) {
+  if (progress.step === "expired") {
+    return (
+      <section className="pane main">
+        <div className="status">
+          <h1 className="title">This checkout has expired</h1>
+          <p className="muted">No payment arrived in time and nothing was charged. If you already sent it, it will still be matched to your order.</p>
+        </div>
+        <PayButton href={session.returnUrl}>Back to {session.merchantName}</PayButton>
+      </section>
+    );
+  }
+  const { receivedCents, missingCents, topUp } = progress;
   return (
     <section className="pane main">
       <div className="status">
-        <h1 className="title">{kind === "expired" ? "This checkout has expired" : "This payment is short"}</h1>
+        <h1 className="title">This payment is short</h1>
         <p className="muted">
-          {kind === "expired"
-            ? "No payment arrived in time and nothing was charged. If you already sent it, it will still be matched to your order."
-            : `We received ${formatUsd(receivedCents ?? 0)}. ${session.merchantName} has been told and will contact you about the rest or a refund.`}
+          We received {formatUsd(receivedCents)} of {formatUsd(session.amountCents)}. {formatUsd(missingCents)} is still missing.
         </p>
       </div>
+      {topUp ? (
+        <div className="topup">
+          <p>
+            To finish, send <b>{formatUsd(missingCents)}</b> in {topUp.symbol} on {topUp.chainName} to the same address. This page updates on its own when it arrives.
+          </p>
+          <CopyField label="Same address" kind="address" badge={`${topUp.chainName} network`} value={topUp.address} display={<AddressBlock address={topUp.address} />} />
+          <p className="aside">If you'd rather not, {session.merchantName} has been told and will contact you about the rest or a refund.</p>
+        </div>
+      ) : (
+        <p className="aside">{session.merchantName} has been told and will contact you about the rest or a refund. If you send the rest to the same address, it is still added to your order.</p>
+      )}
       <PayButton href={session.returnUrl}>Back to {session.merchantName}</PayButton>
     </section>
   );

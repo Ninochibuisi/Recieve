@@ -48,6 +48,7 @@ export type Balance = { chain: string; token: string; symbol: string; available:
 export type WebhookEventType =
   | "checkout.session.completed"
   | "checkout.session.expired"
+  | "checkout.session.payment_detected"
   | "checkout.session.underpaid"
   | "checkout.session.held"
   | "checkout.session.refund_due"

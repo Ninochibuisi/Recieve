@@ -137,7 +137,9 @@ export type EngineConfig = {
   walletQuoteSeconds: number;
   depositQuoteSeconds: number;
   sessionSeconds: number;
+  /** Short payments within the smaller of these two still count as paid. */
   toleranceCents: number;
+  toleranceBps: number;
   dustCents: number;
   /** Give up on the conversion or forward after this many signer errors. */
   maxSignerAttempts: number;
@@ -152,6 +154,7 @@ export const DEFAULT_CONFIG: Omit<EngineConfig, "pepper" | "checkoutBase" | "rou
   depositQuoteSeconds: 900,
   sessionSeconds: 3600,
   toleranceCents: 100,
+  toleranceBps: 200,
   dustCents: 100,
   maxSignerAttempts: 5,
   livemode: false,
@@ -212,6 +215,8 @@ export type Session = {
   routerEvents: RouterPaidEvent[];
   payment?: { txHash: string; chain: ChainId };
   progress?: { have: number; need: number };
+  /** Confirmed value received so far, for short payments. */
+  receivedCents?: number;
   conversion?: { hashes: string[]; attempts: number; amountIn: bigint; realizedOut?: bigint };
   forward?: { plan?: ForwardPlan; hashes: string[]; attempts: number; transfers: ChainTransfer[] };
   /** Customer paid again for the same session; the merchant refunds these. */
@@ -220,6 +225,11 @@ export type Session = {
   history: HistoryEntry[];
 };
 
+
+/** Short payments within this many cents still count as paid: the smaller of a flat amount and a share of the price. */
+export function toleranceFor(amountCents: number, cfg: Pick<EngineConfig, "toleranceCents" | "toleranceBps">): number {
+  return Math.min(cfg.toleranceCents, Math.floor((amountCents * cfg.toleranceBps) / 10_000));
+}
 
 export class EngineError extends Error {
   constructor(
@@ -244,6 +254,8 @@ export type CheckoutView = {
   quote?: { mode: PaymentMode; chain: ChainId; token: string; symbol: string; decimals: number; payAmount: string; expiresAt: string; depositAddress?: string; uri?: string | null };
   progress?: { have: number; need: number; etaSeconds: number };
   payment?: { txHash: string; chain: ChainId };
+  /** Set while the session is short: what has arrived and what is still missing. */
+  short?: { receivedCents: number; missingCents: number };
 };
 
 /* ------------------------------------------------------------------ */
@@ -509,6 +521,10 @@ export class CovantoEngine {
     }
     if (s.progress && s.quote) view.progress = { ...s.progress, etaSeconds: etaSeconds(s.quote.token.chain, Math.max(0, s.progress.need - s.progress.have)) };
     if (s.payment) view.payment = s.payment;
+    if (s.state === "underpaid") {
+      const received = s.receivedCents ?? 0;
+      view.short = { receivedCents: received, missingCents: Math.max(0, s.amountCents - received) };
+    }
     return view;
   }
 
@@ -714,7 +730,7 @@ export class CovantoEngine {
     }
     switch (r.status) {
       case "confirming":
-        this.apply(s, "payment_seen");
+        if (this.apply(s, "payment_seen")) this.emit(s, "checkout.session.payment_detected", { mode: "wallet", confirmations_needed: CHAINS[s.settlementToken.chain].confirmations });
         break;
       case "paid":
         s.payment = { txHash: (r.payment as RouterPaidEvent).txHash, chain: s.settlementToken.chain };
@@ -746,19 +762,22 @@ export class CovantoEngine {
     }
     const hot = this.cfg.hotWallets[chainId];
     const r = evaluateDeposit(
-      { chain: chainId, amountCents: s.amountCents, toleranceCents: this.cfg.toleranceCents, expiresAt: q.expiresAt < s.expiresAt ? s.expiresAt : q.expiresAt, quote: { token: q.token.address, payAmount: q.payAmount, expiresAt: q.expiresAt } },
+      { chain: chainId, amountCents: s.amountCents, toleranceCents: toleranceFor(s.amountCents, this.cfg), expiresAt: q.expiresAt < s.expiresAt ? s.expiresAt : q.expiresAt, quote: { token: q.token.address, payAmount: q.payAmount, expiresAt: q.expiresAt } },
       s.deposits,
       now,
       { flaggedSenders: flagged, stableAtParity: () => true, trusted: hot ? [hot] : [], dustCents: this.cfg.dustCents },
       s.state === "paid" ? "paid" : undefined,
     );
     s.progress = { have: r.status === "paid" ? r.requiredConfirmations : Math.min(r.pendingDepth, r.requiredConfirmations), need: r.requiredConfirmations };
+    if (r.valuedCents > 0) s.receivedCents = r.valuedCents;
     for (const x of r.rejected) noteOnce(s, `ignored transfer ${x.transfer.txHash}: ${x.reason}`);
     for (const x of r.unsupported) noteOnce(s, `unsupported token ${x.token} in ${x.txHash}: set aside for review`);
 
     switch (r.status) {
       case "seen":
-        if (s.state === "awaiting_payment" || s.state === "expired") this.apply(s, "payment_seen");
+        if ((s.state === "awaiting_payment" || s.state === "expired") && this.apply(s, "payment_seen")) {
+          this.emit(s, "checkout.session.payment_detected", { mode: "deposit", confirmations_needed: r.requiredConfirmations });
+        }
         break;
       case "paid":
         if (s.state !== "paid") {
@@ -773,7 +792,10 @@ export class CovantoEngine {
         if (this.apply(s, "funds_flagged")) this.emit(s, "checkout.session.held", { reason: "screening" });
         break;
       case "underpaid":
-        if (this.apply(s, "window_closed_short")) this.emit(s, "checkout.session.underpaid", { received_cents: r.valuedCents });
+        if (this.apply(s, "window_closed_short")) {
+          // The address stays watched: a top-up of the missing amount completes the order.
+          this.emit(s, "checkout.session.underpaid", { amount_cents: s.amountCents, received_cents: r.valuedCents, shortfall_cents: s.amountCents - r.valuedCents });
+        }
         break;
       case "expired":
         if (s.state === "awaiting_payment" && this.apply(s, "window_closed_empty")) this.emit(s, "checkout.session.expired", {});

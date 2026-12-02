@@ -124,6 +124,7 @@ export function isDelivered(status: number): boolean {
 export type WebhookEventType =
   | "checkout.session.completed"
   | "checkout.session.expired"
+  | "checkout.session.payment_detected"
   | "checkout.session.underpaid"
   | "checkout.session.held"
   | "checkout.session.refund_due"
