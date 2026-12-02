@@ -1,0 +1,10 @@
+packages:
+  - 'apps/*'
+  - 'packages/*'
+  - 'services/*'
+
+overrides:
+  browserslist: ^4.28.9
+
+allowBuilds:
+  esbuild: true

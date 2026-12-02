@@ -1,0 +1,27 @@
+{
+  "name": "@covanto/api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Covanto API: merchant sessions and payouts, hosted-checkout endpoints, background payment loop",
+  "type": "module",
+  "scripts": {
+    "dev": "NODE_USE_ENV_PROXY=1 tsx src/main.ts",
+    "start": "tsx src/main.ts",
+    "test": "tsx --test test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "covanto": "tsx src/cli.ts"
+  },
+  "dependencies": {
+    "@covanto/chain": "workspace:*",
+    "@covanto/core": "workspace:*",
+    "@covanto/engine": "workspace:*",
+    "@electric-sql/pglite": "0.5.16",
+    "@scure/bip32": "2.4.0",
+    "@scure/bip39": "2.4.0",
+    "fastify": "5.12.8",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/pg": "8.23.1"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "name": "@covanto/node",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Covanto for your server: take payments, read them, send payouts, verify webhooks. No dependencies.",
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": {
+    "test": "tsx --test test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "@covanto/api": "workspace:*",
+    "@covanto/core": "workspace:*"
+  }
+}

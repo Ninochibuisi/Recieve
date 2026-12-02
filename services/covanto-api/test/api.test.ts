@@ -1,0 +1,57 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { harness } from "./harness.js";
+
+test("receiving: a merchant creates a session, the customer loads the checkout and gets a quote", async () => {
+  const h = await harness();
+  const m = await h.merchant();
+  const s = await h.session(m.api_key);
+  const view = await h.app.inject({ method: "GET", url: "/v1/checkout", headers: { "x-checkout-token": s.client_token } });
+  assert.equal(view.statusCode, 200);
+  const v = view.json();
+  assert.equal(v.merchantName, "Northwind Audio");
+  assert.equal(v.amountCents, 12_900);
+  assert.ok(v.options.length > 10);
+  assert.ok(v.options.every((o: { modes: string[] }) => o.modes.length > 0));
+
+  const q = await h.app.inject({ method: "POST", url: "/v1/checkout/quote", headers: { "x-checkout-token": s.client_token }, payload: { option_id: "arbitrum:0x912CE59144191C1204E64559FE8253a0e49E6548", mode: "deposit" } });
+  assert.equal(q.statusCode, 200, q.body);
+  const quote = q.json();
+  assert.equal(quote.option.symbol, "ARB");
+  assert.match(quote.depositAddress, /^0x[0-9a-fA-F]{40}$/);
+  assert.equal(quote.bufferBps, 50);
+  // $129 at $0.12 per ARB with 0.5% buffer, rounded up
+  assert.equal(quote.payAmount, "1080375000000000000000");
+
+  const st = await h.app.inject({ method: "GET", url: "/v1/checkout/status", headers: { "x-checkout-token": s.client_token } });
+  assert.deepEqual(st.json(), { state: "awaiting_payment", progress: { step: "awaiting" } });
+
+  const read = await h.app.inject({ method: "GET", url: `/v1/sessions/${s.id}`, headers: { authorization: `Bearer ${m.api_key}` } });
+  assert.equal(read.json().state, "awaiting_payment");
+});
+
+test("sending: destinations, balance, payouts and approval over HTTP", async () => {
+  const h = await h_();
+  const { app, m } = h;
+  const auth = { authorization: `Bearer ${m.api_key}` };
+  const d = await app.inject({ method: "POST", url: "/v1/payout-destinations", headers: auth, payload: { chain: "arbitrum", symbol: "USDC", address: "0x90F79bf6EB2c4f870365E785982E1f101E93b906", label: "Treasury" } });
+  assert.equal(d.statusCode, 201, d.body);
+  const top = await app.inject({ method: "POST", url: "/v1/top-up-addresses", headers: auth, payload: { chain: "arbitrum" } });
+  assert.equal(top.statusCode, 201);
+  await h.h.payouts.ingestTopUp("arbitrum", top.json().address, { txHash: "0xt", logIndex: 0, token: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", amount: 5_000_000_000n, senders: ["0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC"], depth: 999, canonical: true, succeeded: true, seenAt: new Date() });
+  const bal = await app.inject({ method: "GET", url: "/v1/balance", headers: auth });
+  assert.equal(bal.json().data[0].available, "5000000000");
+  h.h.advance(25 * 3600_000);
+  const p = await app.inject({ method: "POST", url: "/v1/payouts", headers: { ...auth, "idempotency-key": "payout-0001" }, payload: { destination_id: d.json().id, amount: "1500", reference: "Supplier" } });
+  assert.equal(p.statusCode, 201, p.body);
+  assert.equal(p.json().status, "pending_approval");
+  const key = await app.inject({ method: "POST", url: "/v1/approval-key", headers: auth });
+  const ok = await app.inject({ method: "POST", url: `/v1/payouts/${p.json().id}/approve`, headers: { ...auth, "x-approval-key": key.json().approval_key } });
+  assert.equal(ok.json().status, "queued");
+});
+
+async function h_() {
+  const h = await harness();
+  const m = await h.merchant();
+  return { h, app: h.app, m };
+}

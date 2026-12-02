@@ -1,0 +1,107 @@
+# ========================
+# Dependencies
+# ========================
+node_modules/
+.pnp
+.pnp.js
+
+# ========================
+# Build outputs
+# ========================
+dist/
+build/
+out/
+.next/
+.nuxt/
+.output/
+*.exe
+
+# ========================
+# Package manager files
+# ========================
+# Keep pnpm-lock.yaml (recommended for reproducible installs)
+# but ignore npm/yarn lockfiles if using pnpm
+package-lock.json
+# services/platform-api uses npm for now and needs its committed lockfile
+!services/*/package-lock.json
+yarn.lock
+.yarn/cache
+.yarn/unplugged
+.yarn/build-state.yml
+.yarn/install-state.gz
+
+# ========================
+# Environment variables
+# ========================
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+.env*.local
+*.local-secret
+
+# ========================
+# Logs
+# ========================
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# ========================
+# OS generated files
+# ========================
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+
+# ========================
+# Editor / IDE
+# ========================
+.vscode/
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+.vim/
+
+# ========================
+# Testing
+# ========================
+coverage/
+.nyc_output/
+*.lcov
+
+# ========================
+# TypeScript
+# ========================
+*.tsbuildinfo
+
+# ========================
+# Docker
+# ========================
+# Note: Dockerfiles and .dockerignore files ARE committed — the build host
+
+# ========================
+# Misc
+# ========================
+.cache/
+.parcel-cache/
+.turbo/
+.vercel/
+.netlify/
+
+# Local package/build caches
+.pnpm-store/
+services/*/.gocache/

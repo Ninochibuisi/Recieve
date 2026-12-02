@@ -1,0 +1,116 @@
+/** A simulated world for engine tests: fake chain, signer, wallets and webhooks. */
+import { CHAINS, NATIVE, findVerified, sessionRef, settlementAsset, type ChainId, type DepositTransfer, type RouterPaidEvent, type Token, type TokenFacts } from "@covanto/core";
+import { CovantoEngine, type EnginePorts, type EngineStore } from "../src/index.js";
+
+/* ---------- a simulated world ---------- */
+
+export const ROUTER = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
+export const HOT_TRON = "TPxHkrhCkT8gqx6k6MsVK6UvpFJuhKkkv9";
+export const HOT_ARB = "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65";
+export const MERCHANT_ADDR = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8";
+export const DEPOSIT_TRON = "TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf";
+export const usdcArb = settlementAsset("arbitrum", "USDC");
+export const usdtTron = settlementAsset("tron", "USDT");
+export const ethArb = findVerified("arbitrum", NATIVE) as Token;
+
+export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: number; flagged?: string[]; signerFails?: boolean; store?: EngineStore } = {}) {
+  let t = new Date("2026-12-02T12:00:00Z").getTime();
+  let n = 0;
+  const sent: { url: string; headers: Record<string, string>; body: string }[] = [];
+  const signerCalls: string[] = [];
+  const ports: EnginePorts = {
+    clock: { now: () => new Date(t) },
+    random: { id: (p) => `${p}_${String(++n).padStart(10, "0")}`, float: () => 0 },
+    tokens: {
+      async facts(chain, address) {
+        const token = findVerified(chain, address);
+        if (!token) return null;
+        const f: TokenFacts = { token, verified: true, blocklisted: false, feeOnTransfer: false, rebasing: false, agreeingPriceSources: 3, liquidityCents: 1e12 };
+        if (token.class === "usd-stable") f.parityDeviationBps = 2;
+        return f;
+      },
+    },
+    routes: {
+      async route(from: Token, _to: Token, amountIn: bigint) {
+        const usd = from.symbol === "ETH" ? 3000n : 1n;
+        return { amountIn, expectedOut: usd * 1_000_000n, priceImpactBps: 3, crossChain: false, validUntil: new Date(t + 600_000) };
+      },
+    },
+    screening: { isFlagged: async (_c, a) => (opts.flagged ?? []).includes(a) },
+    deposits: { allocate: async () => ({ address: DEPOSIT_TRON, derivationIndex: 1 }) },
+    signer: {
+      async convert(r) {
+        signerCalls.push(`convert:${r.idempotencyKey}:${r.amountIn}`);
+        if (opts.signerFails) throw new Error("policy refused");
+        return { txHash: "0xconv1" };
+      },
+      async forward(p) {
+        signerCalls.push(`forward:${p.idempotencyKey}:${p.to}:${p.merchantAmount}`);
+        return { txHash: "0xfwd1" };
+      },
+    },
+    resolver: { resolve: async () => (opts.privateWebhookIp ? ["169.254.169.254"] : ["93.184.215.14"]) },
+    webhooks: {
+      async post(url, _ip, headers, body) {
+        sent.push({ url: url.toString(), headers, body });
+        return opts.webhookStatus ?? 200;
+      },
+    },
+  };
+  const engine = new CovantoEngine(ports, {
+    pepper: "p".repeat(40),
+    checkoutBase: "https://checkout.covanto.test",
+    routers: { arbitrum: ROUTER },
+    hotWallets: { tron: HOT_TRON, arbitrum: HOT_ARB },
+  }, opts.store);
+  const reg = await engine.registerMerchant({
+    name: "Northwind Audio",
+    domain: "northwind.example",
+    webhookUrl: "https://northwind.example/hooks/covanto",
+    allowedOrigins: ["https://northwind.example"],
+    settlement: { chain: "arbitrum", symbol: "USDC", address: MERCHANT_ADDR },
+  });
+  return {
+    engine,
+    reg,
+    sent,
+    signerCalls,
+    advance: (ms: number) => (t += ms),
+    now: () => new Date(t),
+  };
+}
+
+export async function newCheckout(w: Awaited<ReturnType<typeof world>>, cents = 12_900) {
+  return w.engine.createSession(w.reg.apiKey, { amount_cents: cents, reference: "Order 1042" }, `idem-${Math.random().toString(36).slice(2, 12)}`);
+}
+
+export const routerEvent = (sessionId: string, over: Partial<RouterPaidEvent> = {}): RouterPaidEvent => ({
+  chain: "arbitrum",
+  emitter: ROUTER,
+  ref: sessionRef(sessionId),
+  payer: "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
+  merchant: MERCHANT_ADDR,
+  token: usdcArb.address,
+  merchantAmount: 128_355_000n,
+  feeAmount: 645_000n,
+  txHash: "0xpay1",
+  logIndex: 4,
+  depth: 0,
+  canonical: true,
+  succeeded: true,
+  ...over,
+});
+
+export const deposit = (over: Partial<DepositTransfer> = {}): DepositTransfer => ({
+  txHash: "trx1",
+  logIndex: 0,
+  token: usdtTron.address,
+  amount: 129_000_000n,
+  senders: ["TJCnKsPa7y5okkXvQAidZBzqx3QyQ6sxMW"],
+  depth: 0,
+  canonical: true,
+  succeeded: true,
+  seenAt: new Date("2026-12-02T12:01:00Z"),
+  ...over,
+});
+

@@ -1,0 +1,22 @@
+{
+  "name": "covanto",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Covanto: private multi-asset crypto checkout",
+  "scripts": {
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "build": "pnpm --filter @covanto/checkout --filter @covanto/admin build",
+    "e2e": "pnpm --filter @covanto/checkout e2e && pnpm --filter @covanto/admin e2e",
+    "covanto": "pnpm --silent --filter @covanto/api covanto"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "tsx": "^4.20.3",
+    "typescript": "^5.8.3"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "packageManager": "pnpm@11.5.2+sha512.71c631e382066efc25625d5cf029075de07b61b37f6e27350fbd84b1bda5864c8c1967adc280776b45c30a715c0359a3be08fef42d5bb09e2b99029979692916"
+}

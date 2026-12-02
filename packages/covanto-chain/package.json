@@ -1,0 +1,25 @@
+{
+  "name": "@covanto/chain",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Covanto on-chain reads: live oracle prices and DEX conversion quotes over plain JSON-RPC",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "tsx --test test/*.test.ts",
+    "test:live": "COVANTO_LIVE=1 NODE_USE_ENV_PROXY=1 NODE_NO_WARNINGS=1 tsx --test test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@covanto/core": "workspace:*",
+    "@noble/hashes": "1.8.0",
+    "@scure/bip32": "2.4.0",
+    "@scure/base": "2.4.0",
+    "@noble/curves": "2.4.0"
+  },
+  "devDependencies": {
+    "@scure/bip39": "2.4.0"
+  }
+}

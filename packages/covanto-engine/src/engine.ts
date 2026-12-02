@@ -1,0 +1,974 @@
+/**
+ * The Covanto engine: one place that moves every checkout from creation to
+ * the merchant's payout, without a person in the loop.
+ *
+ *   createSession -> quote -> (chain events) -> paid -> convert -> forward -> settled
+ *                                         \-> webhooks to the merchant at each milestone
+ *
+ * The engine decides; ports act. Chain watchers push events in, the signer
+ * moves funds, the transport delivers webhooks. Every decision about money
+ * comes from @covanto/core and from confirmed chain events, never from a flag
+ * set by another component. State lives in memory here; the API service
+ * swaps in a database behind the same shape.
+ */
+import {
+  CHAINS,
+  NATIVE,
+  SettlementError,
+  allPublic,
+  assessToken,
+  buildQuote,
+  canTransition,
+  checkIdempotency,
+  checkWebhookUrl,
+  confirmationsFor,
+  etaSeconds,
+  evaluateDeposit,
+  evaluateForward,
+  evaluateWalletPayment,
+  findVerified,
+  hashClientToken,
+  isDelivered,
+  isSameToken,
+  isValidPayoutAddress,
+  issueApiKey,
+  newClientToken,
+  newWebhookSecret,
+  reviewSettlementChange,
+  nextWebhookAttempt,
+  normalizeAddress,
+  normalizeOrigin,
+  parseApiKey,
+  paymentUri,
+  planForward,
+  rejectionMessage,
+  requestFingerprint,
+  requiredSettlement,
+  sameAddress,
+  sessionRef,
+  settlementAsset,
+  signWebhook,
+  splitFee,
+  take,
+  transition,
+  verifyApiKey,
+  LIMITS,
+  type AddressScreeningPort,
+  type Bucket,
+  type ChainId,
+  type ChainTransfer,
+  type DepositAddressPort,
+  type DepositEvaluation,
+  type DepositTransfer,
+  type ForwardPlan,
+  type PaymentMode,
+  type RoutePort,
+  type RouterPaidEvent,
+  type SessionEvent,
+  type SessionState,
+  type SettlementAddress,
+  type SignerPort,
+  type Token,
+  type TokenScreeningPort,
+  type WebhookEvent,
+  type WebhookEventType,
+} from "@covanto/core";
+import { ConflictError, MemoryStore, encode, type EngineStore, type Outbox } from "./store.js";
+
+/* ------------------------------------------------------------------ */
+/* Ports and configuration                                             */
+/* ------------------------------------------------------------------ */
+
+export interface Clock {
+  now(): Date;
+}
+
+export interface Random {
+  /** Unguessable id with a prefix, e.g. "sess_...". */
+  id(prefix: string): string;
+  /** 0 to 1, for retry jitter. */
+  float(): number;
+}
+
+export interface Resolver {
+  resolve(host: string): Promise<string[]>;
+}
+
+export interface WebhookTransport {
+  /**
+   * POST to `url`, connecting to `pinnedIp` (already checked to be public).
+   * Must not follow redirects. Returns the HTTP status, or 0 on network error.
+   */
+  post(url: URL, pinnedIp: string, headers: Record<string, string>, body: string): Promise<number>;
+}
+
+export type EnginePorts = {
+  clock: Clock;
+  random: Random;
+  tokens: TokenScreeningPort;
+  routes: RoutePort;
+  screening: AddressScreeningPort;
+  deposits: DepositAddressPort;
+  signer: SignerPort;
+  resolver: Resolver;
+  webhooks: WebhookTransport;
+  /**
+   * Optional: a fresh settlement address for each payment, derived from the
+   * merchant's own xpub, so nobody can add up its revenue by watching one
+   * address. Without it, payments settle to the merchant's fixed address.
+   */
+  payTo?: (merchant: Merchant) => Promise<string>;
+  /** Checks a merchant's settlement xpub (public only, derives valid addresses). Throws if not. */
+  checkXpub?: (chain: ChainId, xpub: string) => void;
+};
+
+export type EngineConfig = {
+  /** Server-side secret for hashing API keys. At least 32 characters. */
+  pepper: string;
+  /** Hosted checkout origin, e.g. https://checkout.covanto.com */
+  checkoutBase: string;
+  /** Deployed router contract per chain (wallet mode). */
+  routers: Partial<Record<ChainId, string>>;
+  /** Covanto hot wallet per chain (deposit mode sweeps and forwards). */
+  hotWallets: Partial<Record<ChainId, string>>;
+  feeBps: number;
+  slippageBps: number;
+  maxPriceImpactBps: number;
+  walletQuoteSeconds: number;
+  depositQuoteSeconds: number;
+  sessionSeconds: number;
+  toleranceCents: number;
+  dustCents: number;
+  /** Give up on the conversion or forward after this many signer errors. */
+  maxSignerAttempts: number;
+  livemode: boolean;
+};
+
+export const DEFAULT_CONFIG: Omit<EngineConfig, "pepper" | "checkoutBase" | "routers" | "hotWallets"> = Object.freeze({
+  feeBps: 50,
+  slippageBps: 50,
+  maxPriceImpactBps: 100,
+  walletQuoteSeconds: 120,
+  depositQuoteSeconds: 900,
+  sessionSeconds: 3600,
+  toleranceCents: 100,
+  dustCents: 100,
+  maxSignerAttempts: 5,
+  livemode: false,
+});
+
+/* ------------------------------------------------------------------ */
+/* Records                                                             */
+/* ------------------------------------------------------------------ */
+
+export type Merchant = {
+  id: string;
+  name: string;
+  /** Shown to customers on the checkout so they can see who they are paying. */
+  domain: string;
+  webhookUrl: string;
+  /** Newest first. Deliveries are signed with the first. */
+  webhookSecrets: string[];
+  allowedOrigins: string[];
+  settlement: SettlementAddress;
+  /** When set, each payment settles to a fresh address derived from this xpub (privacy). */
+  settlementXpub?: string;
+  apiKey: { keyId: string; hash: string; revokedAt: Date | null };
+  /** Paused projects can't start new checkouts; payments already under way still complete. */
+  pausedAt?: Date;
+  createdAt?: Date;
+};
+
+export type SessionQuote = {
+  mode: PaymentMode;
+  token: Token;
+  payAmount: bigint;
+  minOut: bigint;
+  expiresAt: Date;
+  depositAddress?: string;
+  uri?: string | null;
+};
+
+export type HistoryEntry = { at: Date; event: SessionEvent | "created"; state: SessionState; note?: string };
+
+export type Session = {
+  id: string;
+  merchantId: string;
+  reference: string;
+  amountCents: number;
+  settlementToken: Token;
+  state: SessionState;
+  createdAt: Date;
+  expiresAt: Date;
+  clientTokenHash: string;
+  /** 32-byte on-chain reference the router event carries. */
+  ref: string;
+  /** Where this payment settles: the merchant's fixed address, or a fresh one from its xpub. */
+  payTo?: string;
+  /** "chain:address" of the deposit address, once one is assigned. */
+  depositKey?: string;
+  quote?: SessionQuote;
+  deposits: DepositTransfer[];
+  routerEvents: RouterPaidEvent[];
+  payment?: { txHash: string; chain: ChainId };
+  progress?: { have: number; need: number };
+  conversion?: { hashes: string[]; attempts: number; amountIn: bigint; realizedOut?: bigint };
+  forward?: { plan?: ForwardPlan; hashes: string[]; attempts: number; transfers: ChainTransfer[] };
+  /** Customer paid again for the same session; the merchant refunds these. */
+  duplicates: string[];
+  notes: string[];
+  history: HistoryEntry[];
+};
+
+
+export class EngineError extends Error {
+  constructor(
+    readonly code: "UNAUTHORIZED" | "RATE_LIMITED" | "IDEMPOTENCY_CONFLICT" | "INVALID_REQUEST" | "NOT_FOUND" | "QUOTE_REFUSED" | "SESSION_CLOSED" | "BUSY",
+    message: string,
+    readonly retryAfterMs = 0,
+  ) {
+    super(message);
+    this.name = "EngineError";
+  }
+}
+
+/** What the hosted checkout may see. No merchant secrets, no other sessions. */
+export type CheckoutView = {
+  id: string;
+  merchant: { name: string; domain: string };
+  reference: string;
+  amountCents: number;
+  settlement: { symbol: string; chain: ChainId };
+  state: SessionState;
+  expiresAt: string;
+  quote?: { mode: PaymentMode; chain: ChainId; token: string; symbol: string; decimals: number; payAmount: string; expiresAt: string; depositAddress?: string; uri?: string | null };
+  progress?: { have: number; need: number; etaSeconds: number };
+  payment?: { txHash: string; chain: ChainId };
+};
+
+/* ------------------------------------------------------------------ */
+/* Engine                                                              */
+/* ------------------------------------------------------------------ */
+
+export class CovantoEngine {
+  private readonly cfg: EngineConfig;
+  // Per worker, not shared: rate-limit counters and the screening cache.
+  private readonly buckets = new Map<string, Bucket>();
+  private readonly flaggedCache = new Map<string, boolean>();
+  /** Events raised while a session is being changed; saved with it. */
+  private readonly pending = new WeakMap<Session, Outbox[]>();
+
+  constructor(
+    private readonly ports: EnginePorts,
+    config: Pick<EngineConfig, "pepper" | "checkoutBase" | "routers" | "hotWallets"> & Partial<EngineConfig>,
+    private readonly store: EngineStore = new MemoryStore(),
+  ) {
+    this.cfg = { ...DEFAULT_CONFIG, ...config };
+    if (this.cfg.pepper.length < 32) throw new RangeError("pepper must be at least 32 characters");
+  }
+
+  /* ---------- merchants ---------- */
+
+  async registerMerchant(input: { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; settlement: { chain: ChainId; symbol: string; address: string }; settlementXpub?: string }): Promise<{
+    merchant: Merchant;
+    apiKey: string;
+    webhookSecret: string;
+  }> {
+    const now = this.ports.clock.now();
+    const hook = checkWebhookUrl(input.webhookUrl, !this.cfg.livemode);
+    if (!hook.ok) throw new EngineError("INVALID_REQUEST", `webhook URL ${hook.reason}`);
+    const origins = input.allowedOrigins.map((o) => normalizeOrigin(o, !this.cfg.livemode));
+    if (origins.some((o) => o === null)) throw new EngineError("INVALID_REQUEST", "allowed origins must be exact https origins");
+    const asset = settlementAsset(input.settlement.chain, input.settlement.symbol);
+    if (!isValidPayoutAddress(input.settlement.chain, input.settlement.address)) throw new EngineError("INVALID_REQUEST", "settlement address fails validation");
+    if (input.settlementXpub !== undefined) {
+      if (!this.ports.payTo || !this.ports.checkXpub) throw new EngineError("INVALID_REQUEST", "fresh settlement addresses aren't available on this server");
+      try {
+        this.ports.checkXpub(asset.chain, input.settlementXpub);
+      } catch (err) {
+        throw new EngineError("INVALID_REQUEST", `settlement xpub: ${(err as Error).message}`);
+      }
+    }
+    const key = issueApiKey("secret", this.cfg.livemode ? "live" : "test", this.cfg.pepper);
+    const secret = newWebhookSecret();
+    const merchant: Merchant = {
+      id: this.ports.random.id("mer"),
+      name: input.name.trim().slice(0, 80),
+      domain: input.domain.trim().toLowerCase(),
+      webhookUrl: hook.url.toString(),
+      webhookSecrets: [secret],
+      allowedOrigins: origins as string[],
+      settlement: { chain: asset.chain, token: asset.address, address: normalizeAddress(asset.chain, input.settlement.address), confirmedAt: now },
+      apiKey: { keyId: key.keyId, hash: key.hash, revokedAt: null },
+      createdAt: now,
+    };
+    if (input.settlementXpub) merchant.settlementXpub = input.settlementXpub;
+    await this.store.putMerchant(merchant);
+    return { merchant, apiKey: key.plaintext, webhookSecret: secret };
+  }
+
+  /** Every project on this server (owner tools only; never exposed over HTTP). */
+  async merchants(): Promise<Merchant[]> {
+    return this.store.listMerchants();
+  }
+
+  /** Issues a new secret key and revokes the old one at once, e.g. after a leak. */
+  async rotateApiKey(merchantId: string): Promise<string> {
+    const m = await this.store.getMerchant(merchantId);
+    if (!m) throw new EngineError("NOT_FOUND", "no such project");
+    const key = issueApiKey("secret", this.cfg.livemode ? "live" : "test", this.cfg.pepper);
+    await this.store.putMerchant({ ...m, apiKey: { keyId: key.keyId, hash: key.hash, revokedAt: null } });
+    return key.plaintext;
+  }
+
+  /* ---------- owner tools (dashboard and CLI only; never reachable with a project key) ---------- */
+
+  async merchant(id: string): Promise<Merchant> {
+    const m = await this.store.getMerchant(id);
+    if (!m) throw new EngineError("NOT_FOUND", "no such project");
+    return m;
+  }
+
+  /** New webhook secret first; the previous one keeps verifying for the overlap so nothing is dropped. */
+  async rotateWebhookSecret(merchantId: string): Promise<string> {
+    const m = await this.merchant(merchantId);
+    const secret = newWebhookSecret();
+    await this.store.putMerchant({ ...m, webhookSecrets: [secret, ...m.webhookSecrets].slice(0, 2) });
+    return secret;
+  }
+
+  async setPaused(merchantId: string, paused: boolean): Promise<Merchant> {
+    const m = await this.merchant(merchantId);
+    const next: Merchant = { ...m };
+    if (paused) next.pausedAt = this.ports.clock.now();
+    else delete next.pausedAt;
+    await this.store.putMerchant(next);
+    return next;
+  }
+
+  async updateMerchant(merchantId: string, input: { name?: string; webhookUrl?: string; allowedOrigins?: string[] }): Promise<Merchant> {
+    const m = await this.merchant(merchantId);
+    const next: Merchant = { ...m };
+    if (input.name !== undefined) {
+      if (!input.name.trim()) throw new EngineError("INVALID_REQUEST", "name can't be empty");
+      next.name = input.name.trim().slice(0, 80);
+    }
+    if (input.webhookUrl !== undefined) {
+      const hook = checkWebhookUrl(input.webhookUrl, !this.cfg.livemode);
+      if (!hook.ok) throw new EngineError("INVALID_REQUEST", `webhook URL ${hook.reason}`);
+      next.webhookUrl = hook.url.toString();
+    }
+    if (input.allowedOrigins !== undefined) {
+      const origins = input.allowedOrigins.map((o) => normalizeOrigin(o, !this.cfg.livemode));
+      if (origins.length === 0 || origins.some((o) => o === null)) throw new EngineError("INVALID_REQUEST", "allowed origins must be exact https origins");
+      next.allowedOrigins = origins as string[];
+    }
+    await this.store.putMerchant(next);
+    return next;
+  }
+
+  /**
+   * A new settlement address. Refused if invalid or a look-alike of the
+   * current one; once accepted, forwards wait 24 hours before using it, so a
+   * stolen dashboard session can't redirect money at once.
+   */
+  async changeSettlement(merchantId: string, address: string): Promise<Merchant> {
+    const m = await this.merchant(merchantId);
+    const issues = reviewSettlementChange(m.settlement, m.settlement.chain, address, []);
+    if (issues.includes("invalid")) throw new EngineError("INVALID_REQUEST", "that address isn't valid on this network");
+    if (issues.includes("same_as_current")) throw new EngineError("INVALID_REQUEST", "that's already the settlement address");
+    if (issues.includes("lookalike_of_known")) throw new EngineError("INVALID_REQUEST", "that address looks like the current one but isn't; this is how address poisoning works, so it's refused");
+    const next: Merchant = { ...m, settlement: { ...m.settlement, address: normalizeAddress(m.settlement.chain, address), confirmedAt: this.ports.clock.now() } };
+    await this.store.putMerchant(next);
+    return next;
+  }
+
+  async recentSessions(merchantId: string, limit = 50): Promise<Session[]> {
+    return this.store.sessionsFor(merchantId, limit);
+  }
+
+  async webhookDeliveries(merchantId: string): Promise<Outbox[]> {
+    return (await this.store.outboxFor(merchantId)).sort((a, b) => b.event.created - a.event.created).slice(0, 100);
+  }
+
+  /** Sends a failed or delivered event again, now. */
+  async redeliver(merchantId: string, eventId: string): Promise<void> {
+    const o = (await this.store.outboxFor(merchantId)).find((x) => x.id === eventId);
+    if (!o) throw new EngineError("NOT_FOUND", "no such event");
+    await this.store.updateOutbox({ ...o, status: "pending", nextAt: this.ports.clock.now() });
+  }
+
+  /** Resolves a secret key to its merchant. Same error for every failure, so keys can't be probed. */
+  async authenticate(apiKey: string): Promise<Merchant> {
+    const parsed = parseApiKey(apiKey);
+    const m = parsed ? await this.store.merchantByKeyId(parsed.keyId) : null;
+    if (!m || parsed?.kind !== "secret" || !verifyApiKey(apiKey, m.apiKey, this.cfg.pepper) || m.apiKey.revokedAt) throw new EngineError("UNAUTHORIZED", "invalid API key");
+    if (m.pausedAt) throw new EngineError("UNAUTHORIZED", "this project is paused");
+    return m;
+  }
+
+  private limit(key: string, l: { burst: number; perSecond: number }): void {
+    const r = take(this.buckets.get(key), l, this.ports.clock.now().getTime());
+    this.buckets.set(key, r.bucket);
+    if (!r.allowed) throw new EngineError("RATE_LIMITED", "too many requests", r.retryAfterMs);
+  }
+
+  /* ---------- sessions ---------- */
+
+  async createSession(apiKey: string, body: { amount_cents: number; reference: string }, idempotencyKey: string): Promise<{ id: string; checkout_url: string; client_token: string; expires_at: string }> {
+    const m = await this.authenticate(apiKey);
+    this.limit(`create:${m.id}`, LIMITS.createSession);
+    if (!/^[A-Za-z0-9_.:-]{8,128}$/.test(idempotencyKey)) throw new EngineError("INVALID_REQUEST", "idempotency key must be 8 to 128 safe characters");
+    const fp = requestFingerprint("POST", "/v1/sessions", body);
+    const idemKey = `${m.id}:${idempotencyKey}`;
+    const prior = checkIdempotency((await this.store.getIdempotency(idemKey)) ?? undefined, fp);
+    if (prior.kind === "replay") return prior.response as Awaited<ReturnType<CovantoEngine["createSession"]>>;
+    if (prior.kind === "conflict") throw new EngineError("IDEMPOTENCY_CONFLICT", "this idempotency key was used for a different request");
+    if (!Number.isSafeInteger(body.amount_cents) || body.amount_cents < 100 || body.amount_cents > 100_000_000) throw new EngineError("INVALID_REQUEST", "amount_cents must be a whole number from 100 to 100000000");
+    if (typeof body.reference !== "string" || body.reference.length < 1 || body.reference.length > 100) throw new EngineError("INVALID_REQUEST", "reference must be 1 to 100 characters");
+
+    const now = this.ports.clock.now();
+    const id = this.ports.random.id("sess");
+    const tok = newClientToken();
+    const asset = settlementAsset(m.settlement.chain, this.symbolOf(m.settlement));
+    const s: Session = {
+      id,
+      merchantId: m.id,
+      reference: body.reference,
+      amountCents: body.amount_cents,
+      settlementToken: asset,
+      state: "open",
+      createdAt: now,
+      expiresAt: new Date(now.getTime() + this.cfg.sessionSeconds * 1000),
+      clientTokenHash: tok.hash,
+      ref: sessionRef(id),
+      payTo: m.settlementXpub && this.ports.payTo ? await this.ports.payTo(m) : m.settlement.address,
+      deposits: [],
+      routerEvents: [],
+      duplicates: [],
+      notes: [],
+      history: [{ at: now, event: "created", state: "open" }],
+    };
+    await this.store.saveSession(s, null, []);
+    const response = { id, checkout_url: `${this.cfg.checkoutBase}/?session=${id}#${tok.token}`, client_token: tok.token, expires_at: s.expiresAt.toISOString() };
+    await this.store.putIdempotency(idemKey, { fingerprint: fp, response });
+    return response;
+  }
+
+  private symbolOf(a: SettlementAddress): string {
+    const t = findVerified(a.chain, a.token);
+    if (!t) throw new Error("settlement token missing from catalog");
+    return t.symbol;
+  }
+
+  private async sessionIdByToken(clientToken: string): Promise<string> {
+    if (typeof clientToken !== "string" || !/^cs_[A-Za-z0-9_-]{43}$/.test(clientToken)) throw new EngineError("NOT_FOUND", "checkout not found");
+    const id = await this.store.sessionIdBy("client_token", hashClientToken(clientToken));
+    if (!id) throw new EngineError("NOT_FOUND", "checkout not found");
+    return id;
+  }
+
+  /** A merchant reads one of its own sessions. Another merchant's session is "not found", never "forbidden". */
+  async getSession(apiKey: string, id: string): Promise<Session> {
+    const m = await this.authenticate(apiKey);
+    const st = typeof id === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(id) ? await this.store.getSession(id) : null;
+    if (!st || st.value.merchantId !== m.id) throw new EngineError("NOT_FOUND", "session not found");
+    return st.value;
+  }
+
+  async checkout(clientToken: string): Promise<CheckoutView> {
+    const id = await this.sessionIdByToken(clientToken);
+    this.limit(`read:${id}`, LIMITS.checkoutRead);
+    const st = await this.store.getSession(id);
+    if (!st) throw new EngineError("NOT_FOUND", "checkout not found");
+    return this.view(st.value);
+  }
+
+  private async view(s: Session): Promise<CheckoutView> {
+    const m = (await this.store.getMerchant(s.merchantId)) as Merchant;
+    const view: CheckoutView = {
+      id: s.id,
+      merchant: { name: m.name, domain: m.domain },
+      reference: s.reference,
+      amountCents: s.amountCents,
+      settlement: { symbol: s.settlementToken.symbol, chain: s.settlementToken.chain },
+      state: s.state,
+      expiresAt: s.expiresAt.toISOString(),
+    };
+    if (s.quote) {
+      view.quote = {
+        mode: s.quote.mode,
+        chain: s.quote.token.chain,
+        token: s.quote.token.address,
+        symbol: s.quote.token.symbol,
+        decimals: s.quote.token.decimals,
+        payAmount: s.quote.payAmount.toString(),
+        expiresAt: s.quote.expiresAt.toISOString(),
+        ...(s.quote.depositAddress ? { depositAddress: s.quote.depositAddress, uri: s.quote.uri ?? null } : {}),
+      };
+    }
+    if (s.progress && s.quote) view.progress = { ...s.progress, etaSeconds: etaSeconds(s.quote.token.chain, Math.max(0, s.progress.need - s.progress.have)) };
+    if (s.payment) view.payment = s.payment;
+    return view;
+  }
+
+  /** Customer picked a token. Checks the token, prices it and, in deposit mode, assigns a fresh address. */
+  async quote(clientToken: string, pick: { chain: ChainId; token: string; mode: PaymentMode }): Promise<CheckoutView> {
+    const id = await this.sessionIdByToken(clientToken);
+    this.limit(`quote:${id}`, LIMITS.quote);
+    const st = await this.store.getSession(id);
+    if (!st) throw new EngineError("NOT_FOUND", "checkout not found");
+    const s = st.value;
+    const now = this.ports.clock.now();
+    if (s.state !== "open" && s.state !== "awaiting_payment") throw new EngineError("SESSION_CLOSED", "this checkout can no longer change token");
+    if (now >= s.expiresAt) throw new EngineError("SESSION_CLOSED", "this checkout has expired");
+    if (s.deposits.length > 0 || s.routerEvents.length > 0) throw new EngineError("SESSION_CLOSED", "a payment has already been seen for this checkout");
+
+    const c = CHAINS[pick.chain];
+    if (!c) throw new EngineError("INVALID_REQUEST", "unknown network");
+    if (pick.mode === "wallet" && (!c.walletMode || !this.cfg.routers[pick.chain])) throw new EngineError("QUOTE_REFUSED", "Paying from a connected wallet isn't available on this network. Send to an address instead.");
+    if (pick.mode === "deposit" && !this.cfg.hotWallets[pick.chain]) throw new EngineError("QUOTE_REFUSED", "This network isn't available right now. Try another one.");
+
+    const facts = await this.ports.tokens.facts(pick.chain, pick.token);
+    if (!facts) throw new EngineError("QUOTE_REFUSED", "We couldn't find that token on this network.");
+    const verdict = assessToken(facts, pick.mode, s.amountCents);
+    if (!verdict.ok) throw new EngineError("QUOTE_REFUSED", rejectionMessage(verdict.reasons[0] as Parameters<typeof rejectionMessage>[0]));
+
+    const payToken = facts.token;
+    const requiredOut = requiredSettlement(s.amountCents, s.settlementToken);
+    // Deposit mode values dollar stablecoins at par, so they are quoted at par.
+    const atPar = pick.mode === "deposit" && payToken.class === "usd-stable";
+    let route;
+    if (!isSameToken(payToken, s.settlementToken)) {
+      if (atPar) {
+        const scale = 10n ** BigInt(payToken.decimals);
+        const out = 10n ** BigInt(s.settlementToken.decimals);
+        route = { amountIn: scale, expectedOut: out, priceImpactBps: 0, crossChain: payToken.chain !== s.settlementToken.chain, validUntil: new Date(now.getTime() + 3_600_000) };
+      } else {
+        const probe = await this.ports.routes.route(payToken, s.settlementToken, 10n ** BigInt(payToken.decimals));
+        if (!probe) throw new EngineError("QUOTE_REFUSED", "We couldn't get a price for that token right now. Try another one.");
+        route = probe;
+      }
+    }
+    const r = buildQuote({
+      payToken,
+      settlementToken: s.settlementToken,
+      requiredOut,
+      route,
+      slippageBps: atPar ? 0 : this.cfg.slippageBps,
+      maxPriceImpactBps: this.cfg.maxPriceImpactBps,
+      ttlSeconds: pick.mode === "wallet" ? this.cfg.walletQuoteSeconds : this.cfg.depositQuoteSeconds,
+      now,
+    });
+    if (!r.ok) throw new EngineError("QUOTE_REFUSED", "We couldn't get a price for that token right now. Try another one.");
+
+    const q: SessionQuote = { mode: pick.mode, token: payToken, payAmount: r.quote.payAmount, minOut: r.quote.minOut, expiresAt: r.quote.expiresAt };
+    if (pick.mode === "deposit") {
+      // Reuse the address if this session already has one on this chain.
+      const existing = s.quote?.mode === "deposit" && s.quote.token.chain === pick.chain ? s.quote.depositAddress : undefined;
+      const address = existing ?? (await this.ports.deposits.allocate(pick.chain, s.id)).address;
+      q.depositAddress = address;
+      const merchant = (await this.store.getMerchant(s.merchantId)) as Merchant;
+      q.uri = paymentUri({ token: payToken, to: address, amount: q.payAmount, label: merchant.name });
+      s.depositKey = `${pick.chain}:${normalizeKey(pick.chain, address)}`;
+    }
+    s.quote = q;
+    this.apply(s, "quote_issued");
+    try {
+      await this.store.saveSession(s, st.version, []);
+    } catch (err) {
+      if (err instanceof ConflictError) throw new EngineError("BUSY", "this checkout just changed; try again");
+      throw err;
+    }
+    return this.view(s);
+  }
+
+  /* ---------- chain events in ---------- */
+
+  /** A watcher saw a transfer into a deposit address. Unknown addresses are ignored. */
+  async ingestDeposit(chainId: ChainId, address: string, t: DepositTransfer): Promise<boolean> {
+    const id = await this.store.sessionIdBy("deposit", `${chainId}:${normalizeKey(chainId, address)}`);
+    if (!id) return false;
+    return (await this.mutate(id, (s) => upsert(s.deposits, t))) !== null;
+  }
+
+  /** A watcher saw a `Paid` log. Matched to a session by its reference; checked in full at evaluation. */
+  async ingestRouterEvent(e: RouterPaidEvent): Promise<boolean> {
+    const id = await this.store.sessionIdBy("ref", e.ref.toLowerCase());
+    if (!id) return false;
+    return (await this.mutate(id, (s) => upsert(s.routerEvents, e))) !== null;
+  }
+
+  /** A watcher read the conversion's output. Counted only if it is one of our own broadcasts. */
+  async ingestConversionResult(sessionId: string, r: { txHash: string; outAmount: bigint; depth: number; canonical: boolean; succeeded: boolean }): Promise<boolean> {
+    let ours = false;
+    await this.mutate(sessionId, (s) => {
+      if (!s.conversion || !s.conversion.hashes.some((h) => h.toLowerCase() === r.txHash.toLowerCase())) return false;
+      ours = true;
+      if (!r.canonical || !r.succeeded) delete s.conversion.realizedOut;
+      else if (r.depth >= confirmationsFor(s.settlementToken.chain, s.amountCents)) s.conversion.realizedOut = r.outAmount;
+    });
+    return ours;
+  }
+
+  /** A watcher saw a transfer out of the hot wallet. */
+  async ingestForwardTransfer(sessionId: string, t: ChainTransfer): Promise<boolean> {
+    let ours = false;
+    await this.mutate(sessionId, (s) => {
+      if (!s.forward) return false;
+      ours = true;
+      const i = s.forward.transfers.findIndex((x) => x.txHash === t.txHash && x.logIndex === t.logIndex);
+      if (i >= 0) s.forward.transfers[i] = t;
+      else s.forward.transfers.push(t);
+    });
+    return ours;
+  }
+
+  /**
+   * Load, change, save with the version check, retry on conflict. Events
+   * raised during the change are saved in the same transaction. A change
+   * function returning false means "nothing to do".
+   */
+  private async mutate(id: string, fn: (s: Session) => unknown): Promise<Session | null> {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const st = await this.store.getSession(id);
+      if (!st) return null;
+      const s = st.value;
+      const events: Outbox[] = [];
+      this.pending.set(s, events);
+      const before = encode(s);
+      if ((await fn(s)) === false) return s;
+      if (events.length === 0 && encode(s) === before) return s;
+      try {
+        await this.store.saveSession(s, st.version, events);
+        return s;
+      } catch (err) {
+        if (!(err instanceof ConflictError)) throw err;
+      }
+    }
+    throw new EngineError("BUSY", `session ${id} is busy; try again`);
+  }
+
+  /* ---------- the loop ---------- */
+
+  /** Advances every open session and delivers due webhooks. Safe to run as often as wanted. */
+  async tick(batch = 500): Promise<void> {
+    for (const id of await this.store.openSessionIds(batch)) {
+      try {
+        await this.mutate(id, async (s) => {
+          try {
+            await this.advance(s);
+          } catch (err) {
+            noteOnce(s, `advance failed: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        });
+      } catch (err) {
+        if (!(err instanceof EngineError && err.code === "BUSY")) throw err; // another worker has it; next tick
+      }
+    }
+    await this.deliverWebhooks();
+  }
+
+  private async advance(s: Session): Promise<void> {
+    const now = this.ports.clock.now();
+    if (s.state === "open") {
+      if (now >= s.expiresAt) this.apply(s, "window_closed_empty");
+      return;
+    }
+    const q = s.quote;
+    if (!q) return;
+    if (["awaiting_payment", "confirming", "expired", "underpaid", "held", "paid"].includes(s.state)) {
+      if (q.mode === "wallet") this.evaluateWallet(s, q, now, (await this.store.getMerchant(s.merchantId)) as Merchant);
+      else await this.evaluateDeposits(s, q, now);
+    }
+    if (q.mode === "deposit") {
+      if (s.state === "paid") await this.startConversion(s, q);
+      if (s.state === "converting") this.finishConversion(s);
+      if (s.state === "forwarding") await this.forward(s, now);
+    }
+  }
+
+  private evaluateWallet(s: Session, q: SessionQuote, now: Date, m: Merchant): void {
+    const router = this.cfg.routers[q.token.chain] as string;
+    const split = splitFee(q.minOut, this.cfg.feeBps);
+    const r = evaluateWalletPayment(
+      {
+        chain: s.settlementToken.chain,
+        router,
+        ref: s.ref,
+        merchant: s.payTo ?? m.settlement.address,
+        token: s.settlementToken.address,
+        merchantAmount: split.merchant,
+        feeAmount: split.fee,
+        expiresAt: q.expiresAt < s.expiresAt ? s.expiresAt : q.expiresAt,
+      },
+      s.routerEvents,
+      now,
+      s.state === "paid" || s.state === "settled" ? "paid" : undefined,
+    );
+    const best = s.routerEvents.filter((e) => e.canonical && e.succeeded).reduce((d, e) => Math.max(d, e.depth), 0);
+    s.progress = { have: Math.min(best, CHAINS[s.settlementToken.chain].confirmations), need: CHAINS[s.settlementToken.chain].confirmations };
+    for (const d of r.duplicates) if (!s.duplicates.includes(d.txHash)) {
+      s.duplicates.push(d.txHash);
+      this.emit(s, "checkout.session.refund_due", { tx_hash: d.txHash, reason: "duplicate_payment" });
+    }
+    switch (r.status) {
+      case "confirming":
+        this.apply(s, "payment_seen");
+        break;
+      case "paid":
+        s.payment = { txHash: (r.payment as RouterPaidEvent).txHash, chain: s.settlementToken.chain };
+        this.apply(s, "payment_confirmed");
+        // The router already paid the merchant inside the customer's transaction.
+        if (this.apply(s, "settled_direct")) this.emit(s, "checkout.session.completed", { mode: "wallet", tx_hash: s.payment.txHash });
+        break;
+      case "expired":
+        if (s.state === "awaiting_payment" && now >= s.expiresAt && this.apply(s, "window_closed_empty")) this.emit(s, "checkout.session.expired", {});
+        break;
+      case "reorged":
+        this.apply(s, "payment_reorged");
+        break;
+    }
+  }
+
+  private async evaluateDeposits(s: Session, q: SessionQuote, now: Date): Promise<void> {
+    const chainId = q.token.chain;
+    const senders = [...new Set(s.deposits.flatMap((d) => d.senders))];
+    const flagged = new Set<string>();
+    for (const a of senders) {
+      const k = `${chainId}:${a}`;
+      let hit = this.flaggedCache.get(k);
+      if (hit === undefined) {
+        hit = await this.ports.screening.isFlagged(chainId, a);
+        this.flaggedCache.set(k, hit);
+      }
+      if (hit) flagged.add(a);
+    }
+    const hot = this.cfg.hotWallets[chainId];
+    const r = evaluateDeposit(
+      { chain: chainId, amountCents: s.amountCents, toleranceCents: this.cfg.toleranceCents, expiresAt: q.expiresAt < s.expiresAt ? s.expiresAt : q.expiresAt, quote: { token: q.token.address, payAmount: q.payAmount, expiresAt: q.expiresAt } },
+      s.deposits,
+      now,
+      { flaggedSenders: flagged, stableAtParity: () => true, trusted: hot ? [hot] : [], dustCents: this.cfg.dustCents },
+      s.state === "paid" ? "paid" : undefined,
+    );
+    s.progress = { have: r.status === "paid" ? r.requiredConfirmations : Math.min(r.pendingDepth, r.requiredConfirmations), need: r.requiredConfirmations };
+    for (const x of r.rejected) noteOnce(s, `ignored transfer ${x.transfer.txHash}: ${x.reason}`);
+    for (const x of r.unsupported) noteOnce(s, `unsupported token ${x.token} in ${x.txHash}: set aside for review`);
+
+    switch (r.status) {
+      case "seen":
+        if (s.state === "awaiting_payment" || s.state === "expired") this.apply(s, "payment_seen");
+        break;
+      case "paid":
+        if (s.state !== "paid") {
+          const txHash = firstCountedTx(s.deposits) ?? "";
+          if (this.apply(s, "payment_confirmed")) {
+            s.payment = { txHash, chain: chainId };
+            this.emit(s, "checkout.session.completed", { mode: "deposit", tx_hash: txHash, received_cents: r.valuedCents, overpaid_cents: r.overpaidCents });
+          }
+        }
+        break;
+      case "held":
+        if (this.apply(s, "funds_flagged")) this.emit(s, "checkout.session.held", { reason: "screening" });
+        break;
+      case "underpaid":
+        if (this.apply(s, "window_closed_short")) this.emit(s, "checkout.session.underpaid", { received_cents: r.valuedCents });
+        break;
+      case "expired":
+        if (s.state === "awaiting_payment" && this.apply(s, "window_closed_empty")) this.emit(s, "checkout.session.expired", {});
+        break;
+      case "reorged":
+        this.apply(s, "payment_reorged");
+        break;
+      case "pending_conversion":
+        noteOnce(s, "funds arrived without a locked price; valued at conversion");
+        break;
+    }
+    if (r.status === "paid") s.conversion ??= { hashes: [], attempts: 0, amountIn: countedAmount(s, q, r) };
+  }
+
+  private async startConversion(s: Session, q: SessionQuote): Promise<void> {
+    const conv = s.conversion as NonNullable<Session["conversion"]>;
+    if (isSameToken(q.token, s.settlementToken)) {
+      // Paid in the settlement asset itself: nothing to convert.
+      conv.realizedOut = conv.amountIn;
+      this.apply(s, "conversion_started");
+      return;
+    }
+    if (conv.hashes.length > 0) return;
+    const minOut = conv.amountIn >= q.payAmount ? q.minOut : (q.minOut * conv.amountIn) / q.payAmount;
+    try {
+      const { txHash } = await this.ports.signer.convert({ idempotencyKey: `convert:${s.id}`, chain: q.token.chain, from: q.token, to: s.settlementToken, amountIn: conv.amountIn, minOut });
+      conv.hashes.push(txHash);
+      this.apply(s, "conversion_started");
+    } catch (err) {
+      this.signerFailure(s, conv, err);
+    }
+  }
+
+  private finishConversion(s: Session): void {
+    const conv = s.conversion as NonNullable<Session["conversion"]>;
+    if (conv.realizedOut !== undefined) {
+      s.forward ??= { hashes: [], attempts: 0, transfers: [] };
+      this.apply(s, "conversion_done");
+    }
+  }
+
+  private async forward(s: Session, now: Date): Promise<void> {
+    const m = (await this.store.getMerchant(s.merchantId)) as Merchant;
+    const fwd = (s.forward ??= { hashes: [], attempts: 0, transfers: [] });
+    const realized = (s.conversion as NonNullable<Session["conversion"]>).realizedOut as bigint;
+    if (!fwd.plan) {
+      try {
+        fwd.plan = planForward(s.id, { ...m.settlement, address: s.payTo ?? m.settlement.address }, realized, this.cfg.feeBps, now);
+      } catch (err) {
+        if (err instanceof SettlementError && (err.code === "ADDRESS_LOCKED" || err.code === "TEST_TRANSFER_NEEDED")) {
+          noteOnce(s, `forward waiting: ${err.code}`);
+          return;
+        }
+        throw err;
+      }
+    }
+    if (fwd.hashes.length === 0) {
+      try {
+        fwd.hashes.push((await this.ports.signer.forward(fwd.plan)).txHash);
+      } catch (err) {
+        this.signerFailure(s, fwd, err);
+        return;
+      }
+    }
+    const hot = this.cfg.hotWallets[fwd.plan.chain] as string;
+    if (evaluateForward(fwd.plan, hot, fwd.hashes, fwd.transfers) === "settled" && this.apply(s, "forward_confirmed")) {
+      this.emit(s, "payout.settled", { chain: fwd.plan.chain, to: fwd.plan.to, amount: fwd.plan.merchantAmount.toString(), fee: fwd.plan.feeAmount.toString(), tx_hash: fwd.hashes[0] });
+    }
+  }
+
+  private signerFailure(s: Session, rec: { attempts: number }, err: unknown): void {
+    rec.attempts++;
+    s.notes.push(`signer refused or failed: ${err instanceof Error ? err.message : String(err)}`);
+    if (rec.attempts >= this.cfg.maxSignerAttempts) this.apply(s, "pipeline_failed");
+  }
+
+  /* ---------- state and events ---------- */
+
+  /** Applies an event if the state machine allows it. True when the state changed. */
+  private apply(s: Session, event: SessionEvent): boolean {
+    if (!canTransition(s.state, event)) return false;
+    const to = transition(s.state, event);
+    if (to === s.state && event !== "quote_issued") return false;
+    s.state = to;
+    s.history.push({ at: this.ports.clock.now(), event, state: to });
+    return true;
+  }
+
+  private emit(s: Session, type: WebhookEventType, data: Record<string, unknown>): void {
+    const now = this.ports.clock.now();
+    const event: WebhookEvent = {
+      id: this.ports.random.id("evt"),
+      type,
+      created: Math.floor(now.getTime() / 1000),
+      livemode: this.cfg.livemode,
+      data: { session_id: s.id, reference: s.reference, amount_cents: s.amountCents, ...data },
+    };
+    const out = this.pending.get(s);
+    if (!out) throw new Error("events can only be raised while a session is being changed");
+    out.push({ id: event.id, merchantId: s.merchantId, event, attempts: 0, nextAt: now, status: "pending" });
+  }
+
+  private async deliverWebhooks(): Promise<void> {
+    const now = this.ports.clock.now();
+    for (const o of await this.store.claimOutbox(now, 200, 60_000)) {
+      const m = await this.store.getMerchant(o.merchantId);
+      if (!m) continue;
+      const body = JSON.stringify(o.event);
+      let status = 0;
+      const check = checkWebhookUrl(m.webhookUrl, !this.cfg.livemode);
+      if (!check.ok) o.lastError = `url refused: ${check.reason}`;
+      else {
+        let ips: string[] = [];
+        try {
+          ips = await this.ports.resolver.resolve(check.url.hostname);
+        } catch {
+          ips = [];
+        }
+        if (!allPublic(ips)) o.lastError = "host resolves to a private or no address; not sent";
+        else {
+          const headers = {
+            "content-type": "application/json",
+            "user-agent": "Covanto-Webhooks/1",
+            "covanto-signature": signWebhook(m.webhookSecrets[0] as string, body, Math.floor(now.getTime() / 1000)),
+            "covanto-event-id": o.id,
+          };
+          status = await this.ports.webhooks.post(check.url, ips[0] as string, headers, body).catch(() => 0);
+          if (!isDelivered(status)) o.lastError = `status ${status}`;
+        }
+      }
+      o.attempts++;
+      if (isDelivered(status)) {
+        o.status = "delivered";
+        delete o.lastError;
+      } else {
+        const next = nextWebhookAttempt(o.attempts, now, this.ports.random.float());
+        if (next) o.nextAt = next;
+        else o.status = "dead";
+      }
+      await this.store.updateOutbox(o);
+    }
+  }
+
+  /** Events for a merchant, newest last. For the merchant dashboard and tests. */
+  webhookLog(merchantId: string): Promise<Outbox[]> {
+    return this.store.outboxFor(merchantId);
+  }
+
+  /** Origins a session's merchant registered: the only pages allowed to embed its checkout. */
+  async embedOrigins(sessionId: string): Promise<string[]> {
+    if (typeof sessionId !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(sessionId)) return [];
+    const st = await this.store.getSession(sessionId);
+    const m = st ? await this.store.getMerchant(st.value.merchantId) : null;
+    return m?.allowedOrigins ?? [];
+  }
+
+  async session(id: string): Promise<Session | undefined> {
+    return (await this.store.getSession(id))?.value;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* helpers                                                             */
+/* ------------------------------------------------------------------ */
+
+function normalizeKey(chainId: ChainId, address: string): string {
+  const fam = CHAINS[chainId].family;
+  return fam === "evm" || (fam === "utxo" && /^(bc|ltc)1/i.test(address)) ? address.toLowerCase() : address;
+}
+
+function upsert<T extends { txHash: string; logIndex: number }>(list: T[], item: T): void {
+  const i = list.findIndex((x) => x.txHash.toLowerCase() === item.txHash.toLowerCase() && x.logIndex === item.logIndex);
+  if (i >= 0) list[i] = item;
+  else list.push(item);
+}
+
+function noteOnce(s: Session, note: string): void {
+  if (!s.notes.includes(note)) s.notes.push(note);
+}
+
+function firstCountedTx(deposits: DepositTransfer[]): string | undefined {
+  return deposits.filter((d) => d.canonical && d.succeeded).sort((a, b) => b.depth - a.depth)[0]?.txHash;
+}
+
+/** Amount of the quoted token that counted toward the payment, to hand to the conversion. */
+function countedAmount(s: Session, q: SessionQuote, r: DepositEvaluation): bigint {
+  const excluded = new Set([...r.held, ...r.unsupported, ...r.unpriced, ...r.rejected.map((x) => x.transfer)].map((t) => `${t.txHash}:${t.logIndex}`));
+  let sum = 0n;
+  const seen = new Set<string>();
+  for (const d of s.deposits) {
+    const k = `${d.txHash}:${d.logIndex}`;
+    if (seen.has(k) || excluded.has(k) || !d.canonical || !d.succeeded || d.depth < r.requiredConfirmations) continue;
+    if (!sameAddress(q.token.chain, d.token, q.token.address) && !(q.token.address === NATIVE && d.token === NATIVE)) continue;
+    seen.add(k);
+    sum += d.amount;
+  }
+  return sum;
+}

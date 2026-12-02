@@ -1,0 +1,231 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { CHAINS, NATIVE, verifyWebhook, type ChainId } from "@covanto/core";
+import { EngineError } from "../src/index.js";
+import { DEPOSIT_TRON, HOT_ARB, MERCHANT_ADDR, deposit, ethArb, newCheckout, routerEvent, usdcArb, usdtTron, world } from "./helpers.js";
+
+/* ---------- merchant onboarding and API ---------- */
+
+test("onboarding refuses unsafe webhook URLs, bad origins and unchecked payout addresses", async () => {
+  const w = await world();
+  const base = { name: "X", domain: "x.example", allowedOrigins: ["https://x.example"], webhookUrl: "https://x.example/h", settlement: { chain: "arbitrum" as ChainId, symbol: "USDC", address: MERCHANT_ADDR } };
+  await assert.rejects(() => w.engine.registerMerchant({ ...base, webhookUrl: "https://169.254.169.254/latest" }), /webhook URL/);
+  await assert.rejects(() => w.engine.registerMerchant({ ...base, allowedOrigins: ["https://x.example/path"] }), /origins/);
+  await assert.rejects(() => w.engine.registerMerchant({ ...base, settlement: { ...base.settlement, address: MERCHANT_ADDR.toLowerCase() } }), /settlement address/);
+  assert.match(w.reg.apiKey, /^cvsk_test_/);
+});
+
+test("sessions need a valid key, are idempotent and rate limited", async () => {
+  const w = await world();
+  await assert.rejects(() => w.engine.createSession("cvsk_test_AAAAAAAAAAAA_" + "a".repeat(43), { amount_cents: 100, reference: "x" }, "idem-00001"), EngineError);
+  const a = await w.engine.createSession(w.reg.apiKey, { amount_cents: 12_900, reference: "Order 1" }, "idem-same-1");
+  const b = await w.engine.createSession(w.reg.apiKey, { reference: "Order 1", amount_cents: 12_900 }, "idem-same-1");
+  assert.equal(a.id, b.id, "a retried request returns the same session");
+  await assert.rejects(() => w.engine.createSession(w.reg.apiKey, { amount_cents: 13_000, reference: "Order 1" }, "idem-same-1"), /different request/);
+  await assert.rejects(() => w.engine.createSession(w.reg.apiKey, { amount_cents: 1.5, reference: "x" }, "idem-float-1"), /whole number/);
+  let limited = false;
+  for (let i = 0; i < 80 && !limited; i++) {
+    try {
+      await newCheckout(w);
+    } catch (e) {
+      limited = e instanceof EngineError && e.code === "RATE_LIMITED";
+    }
+  }
+  assert.ok(limited, "a burst of session creation hits the limit");
+});
+
+test("the checkout link carries its token in the fragment, which browsers never send to servers", async () => {
+  const w = await world();
+  const s = await newCheckout(w);
+  assert.ok(s.checkout_url.includes(`#${s.client_token}`));
+  assert.ok(!s.checkout_url.split("#")[0]!.includes(s.client_token));
+  const view = (await w.engine.checkout(s.client_token));
+  assert.equal(view.merchant.domain, "northwind.example");
+  assert.equal(view.state, "open");
+});
+
+/* ---------- wallet mode, end to end ---------- */
+
+test("wallet mode: quote, payment confirms on the real router, merchant notified with a signed webhook", async () => {
+  const w = await world();
+  const s = await newCheckout(w);
+  const q = await w.engine.quote(s.client_token, { chain: "arbitrum", token: NATIVE, mode: "wallet" });
+  assert.equal(q.state, "awaiting_payment");
+  assert.equal(q.quote?.payAmount, "43215000000000000", "$129 of ETH at $3,000 plus a 0.5% buffer");
+
+  await w.engine.ingestRouterEvent(routerEvent(s.id, { depth: 10 }));
+  await w.engine.tick();
+  let v = (await w.engine.checkout(s.client_token));
+  assert.equal(v.state, "confirming");
+  assert.deepEqual([v.progress?.have, v.progress?.need], [10, CHAINS.arbitrum.confirmations]);
+
+  await w.engine.ingestRouterEvent(routerEvent(s.id, { depth: 300 }));
+  await w.engine.tick();
+  v = (await w.engine.checkout(s.client_token));
+  assert.equal(v.state, "settled");
+  assert.equal(v.payment?.txHash, "0xpay1");
+
+  assert.equal(w.sent.length, 1);
+  const hook = w.sent[0]!;
+  const verified = verifyWebhook(w.reg.webhookSecret ? [w.reg.webhookSecret] : [], hook.headers["covanto-signature"]!, hook.body, Math.floor(w.now().getTime() / 1000));
+  assert.ok(verified.ok, "the merchant can verify the signature");
+  assert.equal(JSON.parse(hook.body).type, "checkout.session.completed");
+
+  await w.engine.tick();
+  assert.equal(w.sent.length, 1, "another tick sends nothing new");
+});
+
+test("wallet mode: a look-alike event from another contract never settles", async () => {
+  const w = await world();
+  const s = await newCheckout(w);
+  await w.engine.quote(s.client_token, { chain: "arbitrum", token: NATIVE, mode: "wallet" });
+  await w.engine.ingestRouterEvent(routerEvent(s.id, { emitter: "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0", depth: 999 }));
+  await w.engine.ingestRouterEvent(routerEvent(s.id, { txHash: "0xrev", depth: 999, succeeded: false }));
+  await w.engine.tick();
+  assert.equal((await w.engine.checkout(s.client_token)).state, "awaiting_payment");
+  assert.equal(w.sent.length, 0);
+});
+
+test("wallet mode: paying twice raises a refund for the second payment", async () => {
+  const w = await world();
+  const s = await newCheckout(w);
+  await w.engine.quote(s.client_token, { chain: "arbitrum", token: NATIVE, mode: "wallet" });
+  await w.engine.ingestRouterEvent(routerEvent(s.id, { depth: 400 }));
+  await w.engine.ingestRouterEvent(routerEvent(s.id, { txHash: "0xpay2", depth: 300 }));
+  await w.engine.tick();
+  const types = w.sent.map((h) => JSON.parse(h.body).type).sort();
+  assert.deepEqual(types, ["checkout.session.completed", "checkout.session.refund_due"]);
+});
+
+/* ---------- deposit mode, end to end ---------- */
+
+test("deposit mode: USDT on Tron arrives, is converted, forwarded to the merchant and confirmed on chain", async () => {
+  const w = await world();
+  const s = await newCheckout(w);
+  const q = await w.engine.quote(s.client_token, { chain: "tron", token: usdtTron.address, mode: "deposit" });
+  assert.equal(q.quote?.depositAddress, DEPOSIT_TRON);
+  assert.equal(q.quote?.payAmount, "129000000", "stablecoins are quoted at face value in deposit mode");
+
+  await w.engine.ingestDeposit("tron", DEPOSIT_TRON, deposit({ depth: 5 }));
+  await w.engine.tick();
+  assert.equal((await w.engine.checkout(s.client_token)).state, "confirming");
+  assert.deepEqual((await w.engine.checkout(s.client_token)).progress?.have, 5);
+
+  await w.engine.ingestDeposit("tron", DEPOSIT_TRON, deposit({ depth: 25 }));
+  await w.engine.tick();
+  assert.equal((await w.engine.checkout(s.client_token)).state, "converting");
+  assert.deepEqual(w.signerCalls, [`convert:convert:${s.id}:129000000`]);
+
+  // a conversion result for a transaction we didn't send is ignored
+  assert.equal(await w.engine.ingestConversionResult(s.id, { txHash: "0xother", outAmount: 999_000_000n, depth: 999, canonical: true, succeeded: true }), false);
+  await w.engine.ingestConversionResult(s.id, { txHash: "0xconv1", outAmount: 128_950_000n, depth: 300, canonical: true, succeeded: true });
+  await w.engine.tick();
+  assert.equal((await w.engine.checkout(s.client_token)).state, "forwarding");
+  // The merchant registered moments ago: a new payout address is locked for 24 hours.
+  assert.equal(w.signerCalls.length, 1, "nothing is forwarded to a freshly added address");
+  assert.ok((await w.engine.session(s.id))!.notes.includes("forward waiting: ADDRESS_LOCKED"));
+  w.advance(25 * 3600_000);
+  await w.engine.tick();
+  assert.deepEqual(w.signerCalls[1], `forward:forward:${s.id}:${MERCHANT_ADDR}:128305250`);
+
+  // the merchant gets paid only when the chain shows our own transfer at depth
+  await w.engine.ingestForwardTransfer(s.id, { chain: "arbitrum", txHash: "0xfwd1", logIndex: 0, token: usdcArb.address, from: HOT_ARB, to: MERCHANT_ADDR, amount: 128_305_250n, depth: 10, canonical: true, succeeded: true });
+  await w.engine.tick();
+  assert.equal((await w.engine.checkout(s.client_token)).state, "forwarding");
+  await w.engine.ingestForwardTransfer(s.id, { chain: "arbitrum", txHash: "0xfwd1", logIndex: 0, token: usdcArb.address, from: HOT_ARB, to: MERCHANT_ADDR, amount: 128_305_250n, depth: 300, canonical: true, succeeded: true });
+  await w.engine.tick();
+  assert.equal((await w.engine.checkout(s.client_token)).state, "settled");
+
+  const types = w.sent.map((h) => JSON.parse(h.body).type);
+  assert.deepEqual(types, ["checkout.session.completed", "payout.settled"]);
+  const states = (await w.engine.session(s.id))!.history.map((h) => h.state);
+  assert.deepEqual(states, ["open", "awaiting_payment", "confirming", "paid", "converting", "forwarding", "settled"]);
+});
+
+test("deposit mode: a fake deposit, a fake token and a poisoning transfer never move the session", async () => {
+  const w = await world();
+  const s = await newCheckout(w);
+  await w.engine.quote(s.client_token, { chain: "tron", token: usdtTron.address, mode: "deposit" });
+  await w.engine.ingestDeposit("tron", DEPOSIT_TRON, deposit({ txHash: "fail", depth: 99, succeeded: false }));
+  await w.engine.ingestDeposit("tron", DEPOSIT_TRON, deposit({ txHash: "fake", depth: 99, token: "TXLAQ63Xg1NAzckPwKHvzw7CSEmLMEqcdj" }));
+  await w.engine.ingestDeposit("tron", DEPOSIT_TRON, deposit({ txHash: "poison", depth: 99, senders: ["TPxHkzzzzzzzzzzzzzzzzzzzzzzzzzkkv9"] }));
+  await w.engine.tick();
+  const sess = (await w.engine.session(s.id))!;
+  assert.equal(sess.state, "awaiting_payment");
+  assert.equal(w.signerCalls.length, 0, "no funds were moved");
+  assert.ok(sess.notes.some((n) => n.includes("failed")));
+  assert.ok(sess.notes.some((n) => n.includes("unsupported token")));
+  assert.ok(sess.notes.some((n) => n.includes("lookalike_sender")));
+});
+
+test("deposit mode: funds from a flagged sender are held and the merchant is told", async () => {
+  const w = await world({ flagged: ["TJCnKsPa7y5okkXvQAidZBzqx3QyQ6sxMW"] });
+  const s = await newCheckout(w);
+  await w.engine.quote(s.client_token, { chain: "tron", token: usdtTron.address, mode: "deposit" });
+  await w.engine.ingestDeposit("tron", DEPOSIT_TRON, deposit({ depth: 30 }));
+  await w.engine.tick();
+  assert.equal((await w.engine.checkout(s.client_token)).state, "held");
+  assert.equal(JSON.parse(w.sent[0]!.body).type, "checkout.session.held");
+  assert.equal(w.signerCalls.length, 0);
+});
+
+test("deposit mode: a payment that arrives after expiry is still honoured", async () => {
+  const w = await world();
+  const s = await newCheckout(w);
+  await w.engine.quote(s.client_token, { chain: "tron", token: usdtTron.address, mode: "deposit" });
+  w.advance(2 * 3600_000);
+  await w.engine.tick();
+  assert.equal((await w.engine.checkout(s.client_token)).state, "expired");
+  await w.engine.ingestDeposit("tron", DEPOSIT_TRON, deposit({ depth: 30, seenAt: w.now() }));
+  await w.engine.tick();
+  assert.equal((await w.engine.checkout(s.client_token)).state, "converting");
+});
+
+test("deposit mode: the signer refusing repeatedly stops the pipeline for a person to review", async () => {
+  const w = await world({ signerFails: true });
+  const s = await newCheckout(w);
+  await w.engine.quote(s.client_token, { chain: "tron", token: usdtTron.address, mode: "deposit" });
+  await w.engine.ingestDeposit("tron", DEPOSIT_TRON, deposit({ depth: 30 }));
+  for (let i = 0; i < 6; i++) await w.engine.tick();
+  assert.equal((await w.engine.session(s.id))!.state, "failed");
+});
+
+test("quotes are refused for unsupported combinations with a plain reason", async () => {
+  const w = await world();
+  const s = await newCheckout(w);
+  await assert.rejects(w.engine.quote(s.client_token, { chain: "tron", token: usdtTron.address, mode: "wallet" }), /connected wallet/);
+  await assert.rejects(w.engine.quote(s.client_token, { chain: "arbitrum", token: "0x1111111111111111111111111111111111111111", mode: "deposit" }), /couldn't find/);
+  await assert.rejects(w.engine.quote(s.client_token, { chain: "bitcoin", token: NATIVE, mode: "deposit" }), /isn't available/);
+  void ethArb;
+});
+
+/* ---------- webhook delivery safety ---------- */
+
+test("webhooks are never sent to a host that resolves to a private address", async () => {
+  const w = await world({ privateWebhookIp: true });
+  const s = await newCheckout(w);
+  await w.engine.quote(s.client_token, { chain: "arbitrum", token: NATIVE, mode: "wallet" });
+  await w.engine.ingestRouterEvent(routerEvent(s.id, { depth: 300 }));
+  await w.engine.tick();
+  assert.equal(w.sent.length, 0);
+  const log = (await w.engine.webhookLog(w.reg.merchant.id));
+  assert.equal(log[0]?.status, "pending");
+  assert.match(log[0]?.lastError ?? "", /private/);
+});
+
+test("failed webhooks retry with back-off and give up after about three days", async () => {
+  const w = await world({ webhookStatus: 500 });
+  const s = await newCheckout(w);
+  await w.engine.quote(s.client_token, { chain: "arbitrum", token: NATIVE, mode: "wallet" });
+  await w.engine.ingestRouterEvent(routerEvent(s.id, { depth: 300 }));
+  await w.engine.tick();
+  assert.equal(w.sent.length, 1);
+  await w.engine.tick();
+  assert.equal(w.sent.length, 1, "not retried before its time");
+  for (let i = 0; i < 12; i++) {
+    w.advance(25 * 3600_000);
+    await w.engine.tick();
+  }
+  assert.equal(w.sent.length, 11, "first try plus ten retries");
+  assert.equal((await w.engine.webhookLog(w.reg.merchant.id))[0]?.status, "dead");
+});

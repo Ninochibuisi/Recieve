@@ -1,0 +1,223 @@
+/**
+ * Browser tests for the checkout (demo mode: demo API and demo wallet).
+ * Starts its own dev server. Run: pnpm --filter @covanto/checkout e2e
+ *
+ * Covers every customer path and the browser-side protections: wallet flow
+ * with network and balance checks, address flow with copy and paste check,
+ * method switching, refusals, offline, embedding, forged messages, XSS-free
+ * rendering and the responsive layouts.
+ */
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { chromium } from "playwright";
+
+const PORT = 5299;
+const B = `http://localhost:${PORT}`;
+const server = spawn("pnpm", ["exec", "vite", "--port", String(PORT), "--strictPort"], { cwd: new URL("..", import.meta.url).pathname, stdio: "ignore", detached: true });
+const stop = () => {
+  try {
+    process.kill(-server.pid);
+  } catch {
+    /* already gone */
+  }
+};
+
+async function waitForServer() {
+  for (let i = 0; i < 80; i++) {
+    try {
+      if ((await fetch(B)).ok) return;
+    } catch {
+      /* not yet */
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  throw new Error("dev server did not start");
+}
+
+const results = [];
+async function step(name, fn) {
+  try {
+    await fn();
+    results.push(["ok", name]);
+    console.log(`ok   ${name}`);
+  } catch (err) {
+    results.push(["FAIL", name]);
+    console.log(`FAIL ${name}\n     ${String(err.message).split("\n").slice(0, 4).join("\n     ")}`);
+  }
+}
+
+await waitForServer();
+const browser = await chromium.launch();
+const errors = [];
+const newPage = async (opts = {}) => {
+  const ctx = await browser.newContext({ viewport: { width: 430, height: 932 }, permissions: ["clipboard-read", "clipboard-write"], ...opts });
+  const p = await ctx.newPage();
+  p.on("pageerror", (e) => errors.push(e.message));
+  p.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+  p.on("dialog", (d) => {
+    errors.push(`dialog: ${d.message()}`);
+    void d.dismiss();
+  });
+  return p;
+};
+const toast = (p, re) => p.locator(".toast-title", { hasText: re }).first().waitFor({ timeout: 8000 });
+const open = async (p, q = "") => {
+  await p.goto(`${B}/?session=sess_demo000001${q}`);
+  await p.locator(".due-amount").waitFor();
+};
+
+try {
+  await step("wallet: connect, both checks pass, pay, receipt", async () => {
+    const p = await newPage();
+    await open(p);
+    await p.getByRole("button", { name: "ETH on Ethereum" }).click();
+    await p.getByRole("button", { name: /Demo wallet/ }).click();
+    await toast(p, "Demo wallet connected");
+    await p.locator(".check-text", { hasText: "On Ethereum" }).waitFor();
+    await p.getByText("You have 0.75 ETH").waitFor();
+    await p.locator(".btn-black.btn-lg").click();
+    await toast(p, "Payment sent");
+    await p.locator(".route-settled").waitFor({ timeout: 20000 });
+    await p.getByRole("button", { name: "Copy transaction" }).click();
+    await toast(p, "Transaction copied");
+  });
+
+  await step("wallet: a returning customer reconnects silently; wrong network blocks pay until switched", async () => {
+    const p = await newPage();
+    await open(p);
+    await p.getByRole("button", { name: "ETH on Ethereum" }).click();
+    await p.getByRole("button", { name: /Demo wallet/ }).click();
+    await p.locator(".checks li:last-child.ok").waitFor();
+    await open(p);
+    await p.getByRole("button", { name: "USDC on Arbitrum" }).click();
+    await p.getByText("Your wallet is on Ethereum").waitFor({ timeout: 6000 });
+    assert.equal(await p.locator(".btn-black.btn-lg").isDisabled(), true);
+    await p.getByRole("button", { name: "Switch to Arbitrum" }).click();
+    await p.getByText("You have 2,500 USDC").waitFor();
+    assert.equal(await p.locator(".btn-black.btn-lg").isEnabled(), true);
+  });
+
+  await step("wallet: not enough balance disables pay and offers a way out", async () => {
+    const p = await newPage();
+    await open(p);
+    await p.getByPlaceholder(/Search, or paste/).fill("pepe");
+    await p.locator(".token").first().click();
+    await p.getByRole("button", { name: /Demo wallet/ }).click();
+    const sw = p.getByRole("button", { name: /^Switch to / });
+    await sw.waitFor({ timeout: 6000 });
+    await sw.click();
+    await p.locator(".checks li:last-child.fail").waitFor({ timeout: 6000 });
+    assert.equal(await p.locator(".btn-black.btn-lg").isDisabled(), true);
+    await p.getByRole("button", { name: "Pay with another token" }).click();
+    await p.locator(".due-amount").waitFor();
+  });
+
+  await step("wallet: a declined connection is explained, nothing sent", async () => {
+    const p = await newPage();
+    await open(p, "&demo-reject");
+    await p.getByRole("button", { name: "ETH on Ethereum" }).click();
+    await p.getByRole("button", { name: /Demo wallet/ }).click();
+    await p.getByText("You closed the request in your wallet").waitFor();
+  });
+
+  await step("address: QR, copy confirms itself, paste check catches a swapped address", async () => {
+    const p = await newPage();
+    await open(p);
+    await p.getByRole("tab", { name: /Send to address/ }).click();
+    await p.getByRole("button", { name: "USDT on Tron" }).click();
+    await p.locator(".qr").waitFor();
+    await p.getByRole("button", { name: /^Copy address/ }).click();
+    await toast(p, "Address copied");
+    const copied = await p.evaluate(() => navigator.clipboard.readText());
+    await p.locator("#paste-check").fill(copied);
+    await p.getByText("Exact match. Your clipboard is fine.").waitFor();
+    await p.locator("#paste-check").fill(copied.slice(0, 6) + "z".repeat(copied.length - 12) + copied.slice(-6));
+    await p.getByText(/This isn't the address shown above/).waitFor();
+    await p.getByRole("button", { name: /^Copy exact amount/ }).click();
+    assert.equal(await p.evaluate(() => navigator.clipboard.readText()), "129.00");
+    await p.locator(".route-settled").waitFor({ timeout: 25000 });
+  });
+
+  await step("coins that need an address switch the method automatically", async () => {
+    const p = await newPage();
+    await open(p);
+    await p.getByPlaceholder(/Search, or paste/).fill("trx");
+    await p.locator(".token").first().click();
+    await toast(p, "uses Send to address");
+    await p.locator(".qr").waitFor();
+  });
+
+  await step("an unlisted token is refused with a plain reason", async () => {
+    const p = await newPage();
+    await open(p);
+    await p.getByPlaceholder(/paste a token address/).fill("0x1111111111111111111111111111111111111111");
+    await p.getByRole("button", { name: "Check and get a price" }).click();
+    await toast(p, "This token can't be used");
+  });
+
+  await step("offline and back online are both announced", async () => {
+    const p = await newPage();
+    await open(p);
+    await p.context().setOffline(true);
+    await p.evaluate(() => window.dispatchEvent(new Event("offline")));
+    await p.getByText("You're offline").waitFor();
+    await p.context().setOffline(false);
+    await p.evaluate(() => window.dispatchEvent(new Event("online")));
+    await toast(p, "Back online");
+  });
+
+  await step("embedded: the store is told, the overlay closes, forged messages are ignored", async () => {
+    const p = await newPage({ viewport: { width: 1280, height: 900 } });
+    await p.goto(`${B}/demo-store.html`);
+    await p.getByRole("button", { name: "Pay with crypto" }).click();
+    const f = p.frameLocator('iframe[title="Checkout"]');
+    await f.locator(".due-amount").waitFor();
+    await f.getByRole("button", { name: "USDC on Arbitrum" }).click();
+    await f.getByRole("button", { name: /Demo wallet/ }).click();
+    await f.locator(".checks").waitFor();
+    const sw = f.getByRole("button", { name: /^Switch to / });
+    if (await sw.isVisible().catch(() => false)) await sw.click();
+    await f.locator(".checks li:last-child.ok").waitFor({ timeout: 8000 });
+    await f.locator(".btn-black.btn-lg").click();
+    await f.locator(".route-settled").waitFor({ timeout: 20000 });
+    await p.getByText("Payment received").waitFor();
+    await f.getByRole("button", { name: "Done" }).click();
+    await p.locator("iframe").waitFor({ state: "detached", timeout: 3000 });
+    await p.getByRole("button", { name: "Pay with crypto" }).click();
+    await p.evaluate(() => {
+      document.getElementById("status").textContent = "";
+      window.postMessage({ source: "covanto-checkout", type: "completed", sessionId: "sess_demo000001" }, "*");
+    });
+    await p.waitForTimeout(300);
+    assert.equal(await p.locator("#status").innerText(), "");
+  });
+
+  await step("responsive: no sideways scrolling and the pay button in view, 320px to 1440px", async () => {
+    for (const [w, h, cols] of [[320, 700, 1], [390, 844, 1], [768, 1024, 1], [1280, 860, 2], [1440, 900, 2]]) {
+      const p = await newPage({ viewport: { width: w, height: h } });
+      await open(p);
+      assert.equal(await p.locator(".screen").evaluate((e) => getComputedStyle(e).gridTemplateColumns.split(" ").length), cols, `${w}px columns`);
+      await p.getByRole("button", { name: "ETH on Ethereum" }).click();
+      await p.getByRole("button", { name: /Demo wallet/ }).click();
+      await p.locator(".checks li:last-child.ok").waitFor();
+      assert.equal(await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), 0, `${w}px overflow`);
+      const visible = await p.locator(".btn-black.btn-lg").evaluate((e) => {
+        const r = e.getBoundingClientRect();
+        return r.top >= 0 && r.bottom <= window.innerHeight;
+      });
+      assert.ok(visible, `${w}px: pay button off screen`);
+      await p.context().close();
+    }
+  });
+
+  await step("no errors, failed requests or dialogs anywhere", async () => {
+    assert.deepEqual(errors, []);
+  });
+} finally {
+  await browser.close();
+  stop();
+}
+
+const failed = results.filter(([r]) => r === "FAIL").length;
+console.log(`\n${results.length - failed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);
