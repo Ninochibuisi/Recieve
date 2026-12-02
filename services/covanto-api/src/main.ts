@@ -10,7 +10,8 @@ import { CovantoEngine, PayoutService } from "@covanto/engine";
 import { BlocklistScreening, HttpSigner, RefusingSigner, dnsResolver, httpsWebhooks } from "./adapters.js";
 import { openRuntime } from "./runtime.js";
 import { buildAdminServer } from "./admin-server.js";
-import { OwnerAuth } from "./owner.js";
+import { NO_ALERTS, OwnerAuth } from "./owner.js";
+import { smtpNotifier } from "./alerts.js";
 import { loadConfig } from "./config.js";
 import { buildServer } from "./server.js";
 
@@ -89,24 +90,26 @@ async function main() {
   if (!adminToken) console.log("[covanto] onboarding over HTTP is off; add projects with: pnpm covanto projects add");
   console.log(`[covanto] receiving on: ${evmWatched.join(", ") || "none"}; wallet payments on: ${Object.keys(cfg.routers).join(", ") || "none (router not deployed)"}`);
 
-  /* ---------- owner dashboard (its own port, this machine only by default) ---------- */
+  /* ---------- owner dashboard (its own origin; the listener stays on this machine) ---------- */
   let admin: Awaited<ReturnType<typeof buildAdminServer>> | null = null;
-  if (await owner.get()) {
+  if ((await owner.list()).length) {
+    const alerts = cfg.admin.smtpUrl && cfg.admin.alertFrom ? smtpNotifier(cfg.admin.smtpUrl, cfg.admin.alertFrom) : NO_ALERTS;
+    if (alerts === NO_ALERTS) console.log("[covanto] sign-in alerts by email are off (set COVANTO_SMTP_URL and COVANTO_ALERT_FROM)");
     admin = buildAdminServer({
       engine,
       payouts,
-      auth: new OwnerAuth(owner),
+      auth: new OwnerAuth(owner, { origin: cfg.admin.origin, rpID: cfg.admin.rpID, rpName: "Covanto" }, alerts),
       owner,
       dist: process.env.COVANTO_ADMIN_DIST || new URL("../../../apps/covanto-admin/dist", import.meta.url).pathname,
-      secure: cfg.admin.secure,
       publicUrl: process.env.COVANTO_PUBLIC_URL || cfg.checkoutOrigin,
       trustProxy: cfg.trustProxy,
       allowIps: cfg.admin.allowIps,
+      alertsOn: alerts !== NO_ALERTS,
       logger: true,
     });
     await admin.listen({ port: cfg.admin.port, host: cfg.admin.host });
-    console.log(`[covanto] owner dashboard on http://${cfg.admin.host}:${cfg.admin.port}/admin/${cfg.admin.host === "127.0.0.1" ? " (this machine only; reach it with: ssh -L 8788:127.0.0.1:8788 your-server)" : ""}`);
-  } else console.log("[covanto] owner dashboard is off until you create a sign-in: pnpm covanto owner setup");
+    console.log(`[covanto] owner dashboard listening on ${cfg.admin.host}:${cfg.admin.port}, opened at ${cfg.admin.origin}/admin/`);
+  } else console.log("[covanto] owner dashboard is off until you add an owner: pnpm covanto owner add --email you@example.com");
 
   /* ---------- background loop ---------- */
   let running = false;

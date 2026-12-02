@@ -28,8 +28,12 @@ export type Config = {
   allowOnboarding: boolean;
   /** Ask nodes for whole-token activity and match our addresses locally. */
   privateWatch: boolean;
-  /** Owner dashboard listener. Bound to this machine unless a host is given. */
-  admin: { port: number; host: string; secure: boolean; allowIps: string[] };
+  /**
+   * Owner dashboard. `origin` is the exact address owners open (a hidden
+   * subdomain in production, https only); passkeys are bound to its host name.
+   * The listener stays on this machine; a reverse proxy serves the origin.
+   */
+  admin: { port: number; host: string; origin: string; rpID: string; allowIps: string[]; smtpUrl: string | null; alertFrom: string | null };
 };
 
 /** COVANTO_DATA_KEY="k2:<base64 32 bytes>,k1:<base64 32 bytes>": newest first; older keys only read. */
@@ -68,6 +72,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (Object.keys(xpubs).length === 0) problems.push("at least one COVANTO_XPUB_<CHAIN> is required");
     if (!env.COVANTO_SIGNER_URL || !env.COVANTO_SIGNER_KEY) problems.push("COVANTO_SIGNER_URL and COVANTO_SIGNER_KEY are required");
     if (!/^https:\/\//.test(env.COVANTO_CHECKOUT_ORIGIN ?? "")) problems.push("COVANTO_CHECKOUT_ORIGIN must be an https origin");
+    if (!/^https:\/\/[a-z0-9.-]+$/.test(env.COVANTO_DASHBOARD_ORIGIN ?? "")) problems.push("COVANTO_DASHBOARD_ORIGIN must be the dashboard's https origin, e.g. https://desk-7k2.senfive.com");
     if (problems.length) throw new Error(`refusing to start:\n - ${problems.join("\n - ")}`);
   } else {
     if (pepper.length < 32) pepper = "dev-only-pepper-not-secret-0123456789abcdef";
@@ -100,12 +105,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     dataKeys: parseDataKeys(env.COVANTO_DATA_KEY),
     allowOnboarding: env.COVANTO_ALLOW_ONBOARDING === "1",
     privateWatch: env.COVANTO_PRIVATE_WATCH !== "0",
-    admin: {
-      port: Number(env.COVANTO_ADMIN_PORT ?? 8788),
-      host: env.COVANTO_ADMIN_HOST || "127.0.0.1",
-      // Secure cookies whenever the dashboard is reached over https (behind TLS), always in production.
-      secure: production || env.COVANTO_ADMIN_SECURE === "1",
-      allowIps: (env.COVANTO_ADMIN_ALLOW_IPS ?? "").split(",").map((x) => x.trim()).filter(Boolean),
-    },
+    admin: (() => {
+      const port = Number(env.COVANTO_ADMIN_PORT ?? 8788);
+      const origin = (env.COVANTO_DASHBOARD_ORIGIN || `http://localhost:${port}`).replace(/\/+$/, "");
+      return {
+        port,
+        host: env.COVANTO_ADMIN_HOST || "127.0.0.1",
+        origin,
+        rpID: new URL(origin).hostname,
+        allowIps: (env.COVANTO_ADMIN_ALLOW_IPS ?? "").split(",").map((x) => x.trim()).filter(Boolean),
+        smtpUrl: env.COVANTO_SMTP_URL || null,
+        alertFrom: env.COVANTO_ALERT_FROM || null,
+      };
+    })(),
   };
 }

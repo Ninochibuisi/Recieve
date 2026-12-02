@@ -8,6 +8,7 @@
  *   pnpm covanto projects list
  *   pnpm covanto projects rotate-key <project id>
  *   pnpm covanto data-key new
+ *   pnpm covanto owner add --email you@example.com
  *
  * It uses the same settings as the server (DATABASE_URL or COVANTO_DATA_DIR,
  * COVANTO_DATA_KEY, COVANTO_PEPPER). With a local data folder, stop the server
@@ -19,7 +20,7 @@ import type { ChainId } from "@covanto/core";
 import { CovantoEngine, type EnginePorts } from "@covanto/engine";
 import { loadConfig } from "./config.js";
 import { openRuntime } from "./runtime.js";
-import { setUpOwner } from "./owner.js";
+import { addOwner, newEnrollLink, resetBackup } from "./owner.js";
 
 const USAGE = `usage:
   covanto projects add --name <name> --domain <domain> --webhook <https url> --origin <https origin> [--origin ...]
@@ -27,7 +28,11 @@ const USAGE = `usage:
   covanto projects list
   covanto projects rotate-key <project id>
   covanto data-key new [--id k2]
-  covanto owner setup [--reset]`;
+  covanto owner add --email <address>          at most two owners; prints a passkey setup link
+  covanto owner link --email <address>         a new passkey setup link (30 minutes)
+  covanto owner reset-backup --email <address> new backup authenticator key and recovery codes
+  covanto owner remove --email <address>
+  covanto owner list`;
 
 async function main(argv: string[]): Promise<number> {
   const [group, cmd, ...rest] = argv;
@@ -38,21 +43,59 @@ async function main(argv: string[]): Promise<number> {
     console.error("Put this first in COVANTO_DATA_KEY (comma separated, newest first). Keep older keys listed until every record has been rewritten.");
     return 0;
   }
-  if (group === "owner" && cmd === "setup") {
+  if (group === "owner") {
     const cfg = loadConfig();
     const rt = await openRuntime(cfg);
-    if ((await rt.owner.get()) && !rest.includes("--reset")) {
-      console.error("An owner sign-in already exists. To replace it (signs out every session): covanto owner setup --reset");
-      return 2;
-    }
+    const { values } = parseArgs({ args: rest, options: { email: { type: "string" } } });
+    const link = (token: string) => `${cfg.admin.origin}/admin/#/setup/${token}`;
+    const log = (action: string, by?: string) => rt.owner.audit({ at: new Date().toISOString(), action, ...(by ? { by } : {}), ip: "server" });
     if (!rt.encrypted) console.error("note: records are not encrypted at rest (set COVANTO_DATA_KEY)");
-    const r = await setUpOwner(rt.owner);
-    await rt.owner.audit({ at: new Date().toISOString(), action: rest.includes("--reset") ? "owner sign-in replaced" : "owner sign-in created", ip: "server" });
-    console.log(`password        ${r.password}`);
-    console.log(`authenticator   ${r.totpSecret}`);
-    console.log(`                (or scan: ${r.otpauth})`);
-    console.error("\nShown once. Save the password in a password manager and add the authenticator key to an app such as 1Password, Authy or Google Authenticator. Then restart the server; the dashboard is at /admin/ on the admin port.");
-    return 0;
+    try {
+      if (cmd === "list") {
+        for (const o of await rt.owner.list()) console.log(`${o.email}\t${o.passkeys.length} passkey(s)\trecovery address: ${o.recoveryEmail ?? "none"}\t${o.recoveryCodes.length} recovery codes left`);
+        return 0;
+      }
+      if (!values.email) {
+        console.error(USAGE);
+        return 2;
+      }
+      if (cmd === "add") {
+        const r = await addOwner(rt.owner, values.email);
+        await log("owner added", r.owner.email);
+        console.log(`\nOwner added: ${r.owner.email}\n`);
+        console.log(`1. Open this link within 30 minutes on the device you'll sign in with, and add a passkey:\n   ${link(r.enrollToken)}\n`);
+        console.log(`2. Backup authenticator key (add it to an authenticator app; used only for recovery):\n   ${r.totpSecret}\n   ${r.otpauth}\n`);
+        console.log(`3. Recovery codes (each works once; keep them offline):\n   ${r.recoveryCodes.join("\n   ")}\n`);
+        console.error("Shown once. If the link expires: covanto owner link --email " + r.owner.email);
+        return 0;
+      }
+      if (cmd === "link") {
+        const r = await newEnrollLink(rt.owner, values.email);
+        await log("passkey setup link made", values.email);
+        console.log(`Open within 30 minutes to add a passkey:\n${link(r.enrollToken)}`);
+        return 0;
+      }
+      if (cmd === "reset-backup") {
+        const r = await resetBackup(rt.owner, values.email);
+        await log("backup authenticator and recovery codes replaced", values.email);
+        console.log(`New backup authenticator key:\n   ${r.totpSecret}\n   ${r.otpauth}\n\nNew recovery codes:\n   ${r.recoveryCodes.join("\n   ")}`);
+        console.error("Shown once. The old key and codes no longer work.");
+        return 0;
+      }
+      if (cmd === "remove") {
+        const o = await rt.owner.byEmail(values.email);
+        if (!o) throw new Error("no owner with that email");
+        await rt.owner.remove(o.id);
+        await log("owner removed", o.email);
+        console.log(`Removed ${o.email}. Their sessions end on their next request.`);
+        return 0;
+      }
+    } catch (err) {
+      console.error((err as Error).message);
+      return 1;
+    }
+    console.error(USAGE);
+    return 2;
   }
   if (group !== "projects" || !cmd) {
     console.error(USAGE);

@@ -1,13 +1,13 @@
 /**
- * The owner dashboard: a separate server on its own port, bound to this
- * machine by default (reach it through an SSH tunnel or a private network).
+ * The owner dashboard: a separate server on its own port and its own
+ * origin (for example a hidden subdomain), usually behind a reverse proxy.
  *
- *   sign-in     password + authenticator code, cookie session
+ *   sign-in     passkey only, for at most two owner emails; cookie session
  *   reads       projects, payments, payouts, webhook deliveries, activity
  *   changes     every change needs the session plus a same-origin request
  *               with the dashboard's header (no cross-site forgery);
  *               changes to keys, money or where money goes also need a
- *               fresh authenticator code
+ *               fresh passkey touch
  *
  * Secrets (API key, webhook secret, approval key) are shown once in the
  * response that creates them and are never readable again.
@@ -17,7 +17,8 @@ import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { CHAINS, SETTLEMENT_ASSETS, settlementUnlocksAt, type ChainId } from "@covanto/core";
 import { EngineError, type CovantoEngine, type Merchant, type PayoutService, type Session } from "@covanto/engine";
-import type { OwnerAuth, OwnerStore } from "./owner.js";
+import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
+import type { OwnerAuth, OwnerSession, OwnerStore, Refused } from "./owner.js";
 
 export type AdminDeps = {
   engine: CovantoEngine;
@@ -28,13 +29,25 @@ export type AdminDeps = {
   publicUrl?: string;
   /** Built dashboard (apps/covanto-admin/dist). */
   dist?: string;
-  /** Cookies get Secure and the __Host- prefix (set when served over https). */
-  secure: boolean;
+  /** Whether sign-in alerts are being emailed (shown on the security screen). */
+  alertsOn?: boolean;
   trustProxy?: boolean;
   /** Optional allowlist of client addresses. */
   allowIps?: string[];
   logger?: boolean;
 };
+
+const PUBLIC = new Set(["/admin/api/login/options", "/admin/api/login/finish", "/admin/api/enroll/options", "/admin/api/enroll/finish", "/admin/api/recover", "/admin/api/me", "/admin/api/logout"]);
+const RECOVERY = new Set(["/admin/api/security", "/admin/api/security/passkeys/options", "/admin/api/security/passkeys/finish"]);
+
+/** a****@example.com: enough to recognise, not enough to collect. */
+const maskEmail = (e: string) => {
+  const [u = "", d = ""] = e.split("@");
+  return `${u.slice(0, 1)}${"*".repeat(Math.max(1, Math.min(6, u.length - 1)))}@${d}`;
+};
+
+/** A change that needs a fresh passkey touch it didn't have. */
+class Denied extends Error {}
 
 const COOKIE = (secure: boolean) => (secure ? "__Host-covanto_owner" : "covanto_owner");
 
@@ -97,7 +110,9 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     logger: deps.logger ? { redact: ["req.headers.cookie", "res.headers['set-cookie']"] } : false,
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
   });
-  const cookieName = COOKIE(deps.secure);
+  const origin = deps.auth.rp.origin;
+  const secure = origin.startsWith("https://");
+  const cookieName = COOKIE(secure);
 
   const tokenOf = (req: FastifyRequest): string | undefined => {
     for (const part of (req.headers.cookie ?? "").split(";")) {
@@ -107,20 +122,20 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     return undefined;
   };
   const setCookie = (reply: FastifyReply, value: string, maxAge: number) =>
-    reply.header("set-cookie", `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${deps.secure ? "; Secure" : ""}`);
+    reply.header("set-cookie", `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? "; Secure" : ""}`);
 
   app.addHook("onRequest", async (req, reply) => {
     if (deps.allowIps?.length && !deps.allowIps.includes(req.ip)) return reply.code(403).send({ error: { code: "FORBIDDEN", message: "not from here" } });
     if (!req.url.startsWith("/admin/api/")) return;
-    // Changes must come from the dashboard itself: same origin, with its header.
-    if (req.method !== "GET") {
-      const origin = req.headers.origin;
-      const host = req.headers.host;
-      const sameOrigin = origin === undefined || origin === `${deps.secure ? "https" : "http"}://${host}`;
-      if (req.headers["x-covanto-admin"] !== "1" || !sameOrigin) return reply.code(403).send({ error: { code: "FORBIDDEN", message: "refused" } });
-    }
-    if (req.url === "/admin/api/login" || req.url === "/admin/api/me") return;
-    if (!deps.auth.check(tokenOf(req))) return reply.code(401).send({ error: { code: "UNAUTHORIZED", message: "Sign in again." } });
+    // Changes must come from the dashboard itself: its exact origin, with its header.
+    if (req.method !== "GET" && (req.headers["x-covanto-admin"] !== "1" || req.headers.origin !== origin)) return reply.code(403).send({ error: { code: "FORBIDDEN", message: "refused" } });
+    const path = req.url.split("?")[0] as string;
+    if (PUBLIC.has(path)) return;
+    const s = deps.auth.session(tokenOf(req));
+    // An owner removed on the server is out on their next request.
+    if (!s || !(await deps.owner.byId(s.ownerId))) return reply.code(401).send({ error: { code: "UNAUTHORIZED", message: "Sign in again." } });
+    // A recovery session can only add a passkey.
+    if (s.kind === "recovery" && !RECOVERY.has(path)) return reply.code(403).send({ error: { code: "FORBIDDEN", message: "Add a passkey first, then sign in with it." } });
   });
 
   app.addHook("onSend", async (req, reply, payload) => {
@@ -129,6 +144,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
   });
 
   app.setErrorHandler((err, _req, reply) => {
+    if (err instanceof Denied) return reply.code(403).send({ error: { code: "STEP_UP_REQUIRED", message: err.message } });
     if (err instanceof EngineError) return reply.code(STATUS[err.code] ?? 400).send({ error: { code: err.code, message: err.message } });
     const e = err as { validation?: unknown; statusCode?: number };
     if (e.validation || (e.statusCode && e.statusCode < 500)) return reply.code(400).send({ error: { code: "INVALID_REQUEST", message: "Check the form and try again." } });
@@ -138,36 +154,136 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
   app.setNotFoundHandler((_req, reply) => reply.code(404).send({ error: { code: "NOT_FOUND", message: "not found" } }));
 
   const obj = (props: Record<string, unknown>, required: string[] = []) => ({ type: "object", additionalProperties: false, properties: props, required });
-  const CODE = { type: "string", pattern: "^[0-9]{6}$" };
+  const PROOF = { type: "string", minLength: 16, maxLength: 64 };
   const ID = { type: "string", pattern: "^[A-Za-z0-9_-]{6,64}$" };
   const idParams = { params: obj({ id: ID }, ["id"]) };
 
-  /** Changes to keys, money or where money goes need a fresh code. */
+  /** Changes to keys, money or where money goes need a fresh passkey touch. */
   const stepUp = async (req: FastifyRequest) => {
-    if (!(await deps.auth.stepUp((req.body as { code?: unknown } | undefined)?.code))) throw new EngineError("UNAUTHORIZED", "That code isn't right. Use the current code from your authenticator app.");
+    if (!deps.auth.useProof(tokenOf(req), (req.body as { proof?: unknown } | undefined)?.proof)) throw new Denied("Confirm with your passkey first.");
   };
-  const audit = (req: FastifyRequest, action: string, project?: string, detail?: string) =>
-    deps.owner.audit({ at: new Date().toISOString(), action, ip: req.ip, ...(project ? { project } : {}), ...(detail ? { detail } : {}) });
+  const audit = (req: FastifyRequest, action: string, project?: string, detail?: string) => {
+    const by = deps.auth.session(tokenOf(req))?.email;
+    return deps.owner.audit({ at: new Date().toISOString(), action, ip: req.ip, ...(by ? { by } : {}), ...(project ? { project } : {}), ...(detail ? { detail } : {}) });
+  };
 
-  /* ----- sign-in ----- */
-  app.post("/admin/api/login", { schema: { body: obj({ password: { type: "string", maxLength: 200 }, code: { type: "string", maxLength: 6 } }, ["password", "code"]) } }, async (req, reply) => {
-    const b = req.body as { password: string; code: string };
-    const r = await deps.auth.signIn(req.ip, b.password, b.code);
-    if ("refused" in r) {
+  /* ----- sign-in: passkey only ----- */
+  const CRED = { type: "object", maxProperties: 12 }; // checked in full by the passkey verifier
+  const refuse = (reply: FastifyReply, r: Refused, status = 401) => {
+    if (r.retryAfterMs) reply.header("retry-after", Math.ceil(r.retryAfterMs / 1000));
+    return reply.code(r.retryAfterMs ? 429 : status).send({ error: { code: r.retryAfterMs ? "RATE_LIMITED" : "UNAUTHORIZED", message: r.refused } });
+  };
+  const isRefused = <T extends object>(r: T | Refused): r is Refused => "refused" in r;
+
+  app.post("/admin/api/login/options", { schema: { body: obj({ email: { type: "string", maxLength: 254 } }, ["email"]) } }, async (req, reply) => {
+    const r = await deps.auth.loginOptions(req.ip, (req.body as { email: string }).email);
+    return isRefused(r) ? refuse(reply, r) : r;
+  });
+  app.post("/admin/api/login/finish", { schema: { body: obj({ flow: { type: "string", maxLength: 64 }, response: CRED }, ["flow", "response"]) } }, async (req, reply) => {
+    const b = req.body as { flow: string; response: AuthenticationResponseJSON };
+    const r = await deps.auth.loginFinish(req.ip, b.flow, b.response);
+    if (isRefused(r)) {
       await audit(req, "sign-in refused");
-      if (r.retryAfterMs) reply.header("retry-after", Math.ceil(r.retryAfterMs / 1000));
-      return reply.code(r.retryAfterMs ? 429 : 401).send({ error: { code: "UNAUTHORIZED", message: r.refused } });
+      return refuse(reply, r);
     }
-    await audit(req, "signed in");
+    await deps.owner.audit({ at: new Date().toISOString(), action: "signed in", by: r.owner.email, ip: req.ip });
     setCookie(reply, r.token, 12 * 3600);
     return { ok: true };
   });
+
+  app.post("/admin/api/enroll/options", { schema: { body: obj({ token: { type: "string", maxLength: 64 } }, ["token"]) } }, async (req, reply) => {
+    const r = await deps.auth.enrollOptions(req.ip, (req.body as { token: string }).token);
+    return isRefused(r) ? refuse(reply, r, 410) : r;
+  });
+  app.post("/admin/api/enroll/finish", { schema: { body: obj({ flow: { type: "string", maxLength: 64 }, response: CRED, name: { type: "string", maxLength: 40 } }, ["flow", "response"]) } }, async (req, reply) => {
+    const b = req.body as { flow: string; response: RegistrationResponseJSON; name?: string };
+    const r = await deps.auth.enrollFinish(req.ip, b.flow, b.response, b.name ?? "");
+    if (isRefused(r)) return refuse(reply, r, 400);
+    await deps.owner.audit({ at: new Date().toISOString(), action: "first passkey added", by: r.owner.email, ip: req.ip });
+    setCookie(reply, r.token, 12 * 3600);
+    return { ok: true };
+  });
+
+  app.post("/admin/api/recover", { schema: { body: obj({ email: { type: "string", maxLength: 254 }, code: { type: "string", maxLength: 6 }, recoveryCode: { type: "string", maxLength: 40 } }, ["email", "code", "recoveryCode"]) } }, async (req, reply) => {
+    const b = req.body as { email: string; code: string; recoveryCode: string };
+    const r = await deps.auth.recover(req.ip, b.email, b.code, b.recoveryCode);
+    if (isRefused(r)) {
+      await audit(req, "recovery refused");
+      return refuse(reply, r);
+    }
+    await deps.owner.audit({ at: new Date().toISOString(), action: "recovery used", by: r.owner.email, ip: req.ip });
+    setCookie(reply, r.token, 15 * 60);
+    return { ok: true };
+  });
+
   app.post("/admin/api/logout", async (req, reply) => {
     deps.auth.signOut(tokenOf(req));
     setCookie(reply, "", 0);
     return { ok: true };
   });
-  app.get("/admin/api/me", async (req) => ({ signedIn: deps.auth.check(tokenOf(req)) }));
+  app.get("/admin/api/me", async (req) => {
+    const s = deps.auth.session(tokenOf(req));
+    return s ? { signedIn: true, mode: s.kind, email: s.email } : { signedIn: false };
+  });
+
+  /* ----- a fresh passkey touch, for one sensitive change ----- */
+  app.post("/admin/api/step-up/options", async (req, reply) => {
+    const r = await deps.auth.stepUpOptions(tokenOf(req));
+    return isRefused(r) ? refuse(reply, r) : r;
+  });
+  app.post("/admin/api/step-up/finish", { schema: { body: obj({ flow: { type: "string", maxLength: 64 }, response: CRED }, ["flow", "response"]) } }, async (req, reply) => {
+    const b = req.body as { flow: string; response: AuthenticationResponseJSON };
+    const r = await deps.auth.stepUpFinish(tokenOf(req), b.flow, b.response);
+    return isRefused(r) ? refuse(reply, r, 403) : r;
+  });
+
+  /* ----- your sign-in settings ----- */
+  app.get("/admin/api/security", async (req) => {
+    const s = deps.auth.session(tokenOf(req)) as OwnerSession;
+    const o = await deps.owner.byId(s.ownerId);
+    if (!o) throw new EngineError("UNAUTHORIZED", "Sign in again.");
+    const others = (await deps.owner.list()).filter((x) => x.id !== o.id).map((x) => maskEmail(x.email));
+    return {
+      email: o.email,
+      recoveryEmail: o.recoveryEmail,
+      passkeys: o.passkeys.map((p) => ({ id: p.id, name: p.name, createdAt: p.createdAt, lastUsedAt: p.lastUsedAt, synced: p.backedUp })),
+      recoveryCodesLeft: o.recoveryCodes.length,
+      otherOwners: others,
+      alerts: deps.alertsOn ?? false,
+    };
+  });
+  app.post("/admin/api/security/passkeys/options", { schema: { body: obj({ proof: PROOF }) } }, async (req, reply) => {
+    const r = await deps.auth.addPasskeyOptions(tokenOf(req), (req.body as { proof?: string }).proof);
+    return isRefused(r) ? refuse(reply, r, 403) : r;
+  });
+  app.post("/admin/api/security/passkeys/finish", { schema: { body: obj({ flow: { type: "string", maxLength: 64 }, response: CRED, name: { type: "string", maxLength: 40 } }, ["flow", "response"]) } }, async (req, reply) => {
+    const b = req.body as { flow: string; response: RegistrationResponseJSON; name?: string };
+    const r = await deps.auth.addPasskeyFinish(req.ip, tokenOf(req), b.flow, b.response, b.name ?? "");
+    if (isRefused(r)) return refuse(reply, r, 400);
+    await audit(req, "passkey added", undefined, r.passkey.name);
+    if (r.endedRecovery) setCookie(reply, "", 0);
+    return { ok: true, signInAgain: r.endedRecovery };
+  });
+  app.post("/admin/api/security/passkeys/:pk/remove", { schema: { params: obj({ pk: { type: "string", pattern: "^[A-Za-z0-9_-]{8,400}$" } }, ["pk"]), body: obj({ proof: PROOF }, ["proof"]) } }, async (req, reply) => {
+    const r = await deps.auth.removePasskey(tokenOf(req), (req.body as { proof: string }).proof, (req.params as { pk: string }).pk);
+    if (isRefused(r)) return refuse(reply, r, 403);
+    await audit(req, "passkey removed");
+    return r;
+  });
+  app.post("/admin/api/security/recovery-email", { schema: { body: obj({ email: { type: ["string", "null"], maxLength: 254 }, proof: PROOF, code: { type: "string", maxLength: 6 } }, ["email"]) } }, async (req, reply) => {
+    const b = req.body as { email: string | null; proof?: string; code?: string };
+    if ((b.proof === undefined) === (b.code === undefined)) return refuse(reply, { refused: "Confirm with your passkey or an authenticator code." }, 403);
+    const r = await deps.auth.setRecoveryEmail(tokenOf(req), b.proof !== undefined ? { proof: b.proof } : { code: b.code }, b.email);
+    if (isRefused(r)) return refuse(reply, r, 403);
+    await audit(req, "recovery address changed", undefined, b.email ?? "removed");
+    return r;
+  });
+  app.post("/admin/api/security/recovery-codes", { schema: { body: obj({ proof: PROOF }, ["proof"]) } }, async (req, reply) => {
+    const r = await deps.auth.newRecoveryCodes(tokenOf(req), (req.body as { proof: string }).proof);
+    if (isRefused(r)) return refuse(reply, r, 403);
+    await audit(req, "new recovery codes made");
+    return r;
+  });
 
   /* ----- overview ----- */
   app.get("/admin/api/overview", async () => {
@@ -227,9 +343,9 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
             symbol: { type: "string", enum: ["USDC", "USDT"] },
             address: { type: "string", maxLength: 100 },
             settlementXpub: { type: "string", maxLength: 120 },
-            code: CODE,
+            proof: PROOF,
           },
-          ["name", "domain", "webhookUrl", "allowedOrigins", "chain", "symbol", "address", "code"],
+          ["name", "domain", "webhookUrl", "allowedOrigins", "chain", "symbol", "address", "proof"],
         ),
       },
     },
@@ -257,16 +373,16 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     });
   });
 
-  app.post("/admin/api/projects/:id/update", { schema: { ...idParams, body: obj({ name: { type: "string", maxLength: 80 }, webhookUrl: { type: "string", maxLength: 2048 }, allowedOrigins: { type: "array", maxItems: 10, items: { type: "string", maxLength: 255 } }, code: CODE }, ["code"]) } }, async (req) => {
+  app.post("/admin/api/projects/:id/update", { schema: { ...idParams, body: obj({ name: { type: "string", maxLength: 80 }, webhookUrl: { type: "string", maxLength: 2048 }, allowedOrigins: { type: "array", maxItems: 10, items: { type: "string", maxLength: 255 } }, proof: PROOF }, ["proof"]) } }, async (req) => {
     await stepUp(req);
     const id = (req.params as { id: string }).id;
-    const { code: _c, ...changes } = req.body as { name?: string; webhookUrl?: string; allowedOrigins?: string[]; code: string };
+    const { proof: _p, ...changes } = req.body as { name?: string; webhookUrl?: string; allowedOrigins?: string[]; proof: string };
     const m = await deps.engine.updateMerchant(id, changes);
     await audit(req, "project updated", id, Object.keys(changes).join(", "));
     return projectView(m);
   });
 
-  app.post("/admin/api/projects/:id/settlement", { schema: { ...idParams, body: obj({ address: { type: "string", maxLength: 100 }, code: CODE }, ["address", "code"]) } }, async (req) => {
+  app.post("/admin/api/projects/:id/settlement", { schema: { ...idParams, body: obj({ address: { type: "string", maxLength: 100 }, proof: PROOF }, ["address", "proof"]) } }, async (req) => {
     await stepUp(req);
     const id = (req.params as { id: string }).id;
     const m = await deps.engine.changeSettlement(id, (req.body as { address: string }).address);
@@ -274,7 +390,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     return projectView(m);
   });
 
-  app.post("/admin/api/projects/:id/rotate-key", { schema: { ...idParams, body: obj({ code: CODE }, ["code"]) } }, async (req) => {
+  app.post("/admin/api/projects/:id/rotate-key", { schema: { ...idParams, body: obj({ proof: PROOF }, ["proof"]) } }, async (req) => {
     await stepUp(req);
     const id = (req.params as { id: string }).id;
     const apiKey = await deps.engine.rotateApiKey(id);
@@ -282,7 +398,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     return { apiKey };
   });
 
-  app.post("/admin/api/projects/:id/rotate-webhook-secret", { schema: { ...idParams, body: obj({ code: CODE }, ["code"]) } }, async (req) => {
+  app.post("/admin/api/projects/:id/rotate-webhook-secret", { schema: { ...idParams, body: obj({ proof: PROOF }, ["proof"]) } }, async (req) => {
     await stepUp(req);
     const id = (req.params as { id: string }).id;
     const webhookSecret = await deps.engine.rotateWebhookSecret(id);
@@ -290,7 +406,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     return { webhookSecret };
   });
 
-  app.post("/admin/api/projects/:id/approval-key", { schema: { ...idParams, body: obj({ code: CODE }, ["code"]) } }, async (req) => {
+  app.post("/admin/api/projects/:id/approval-key", { schema: { ...idParams, body: obj({ proof: PROOF }, ["proof"]) } }, async (req) => {
     await stepUp(req);
     const id = (req.params as { id: string }).id;
     await deps.engine.merchant(id);
@@ -299,7 +415,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     return { approvalKey };
   });
 
-  app.post("/admin/api/projects/:id/pause", { schema: { ...idParams, body: obj({ paused: { type: "boolean" }, code: CODE }, ["paused", "code"]) } }, async (req) => {
+  app.post("/admin/api/projects/:id/pause", { schema: { ...idParams, body: obj({ paused: { type: "boolean" }, proof: PROOF }, ["paused", "proof"]) } }, async (req) => {
     await stepUp(req);
     const id = (req.params as { id: string }).id;
     const paused = (req.body as { paused: boolean }).paused;
@@ -322,7 +438,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     return json({ id: p.id, status: p.status });
   });
 
-  app.post("/admin/api/projects/:id/payouts/:payout/cancel", { schema: { params: obj({ id: ID, payout: ID }, ["id", "payout"]), body: obj({ code: CODE }, ["code"]) } }, async (req) => {
+  app.post("/admin/api/projects/:id/payouts/:payout/cancel", { schema: { params: obj({ id: ID, payout: ID }, ["id", "payout"]), body: obj({ proof: PROOF }, ["proof"]) } }, async (req) => {
     await stepUp(req);
     const { id, payout } = req.params as { id: string; payout: string };
     const p = await deps.payouts.cancelFor(id, payout);
