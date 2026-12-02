@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { ApiError } from "./api";
+import { api, ApiError } from "./api";
 
 /* ---------- formatting ---------- */
 
@@ -77,7 +77,7 @@ export function Address({ value, short = false }: { value: string; short?: boole
 
 /* ---------- buttons and fields ---------- */
 
-export function Button({ kind = "soft", busy, children, ...rest }: { kind?: "black" | "soft" | "ghost" | "danger"; busy?: boolean } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
+export function Button({ kind = "soft", busy, children, ...rest }: { kind?: "black" | "sun" | "soft" | "ghost" | "danger"; busy?: boolean } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
     <button {...rest} className={`btn btn-${kind} ${busy ? "is-busy" : ""} ${rest.className ?? ""}`} disabled={rest.disabled || busy} aria-busy={busy || undefined}>
       {busy ? <span className="spinner" aria-hidden /> : null}
@@ -185,8 +185,11 @@ export function Dialog({ title, children, onClose, wide }: { title: string; chil
   );
 }
 
-/** Asks for a fresh authenticator code, runs the action with it, and keeps asking on a wrong code. */
-type StepUpRequest = { title: string; detail?: ReactNode; confirm: string; danger?: boolean; run: (code: string) => Promise<void> };
+/**
+ * Asks for a fresh passkey touch, then runs the change with the single-use
+ * proof it earns. Nothing is sent until the owner confirms on their device.
+ */
+type StepUpRequest = { title: string; detail?: ReactNode; confirm: string; danger?: boolean; run: (proof: string) => Promise<void> };
 const StepUpCtx = createContext<(r: StepUpRequest) => void>(() => {});
 export const useStepUp = () => useContext(StepUpCtx);
 
@@ -201,62 +204,60 @@ export function StepUpHost({ children }: { children: ReactNode }) {
 }
 
 function StepUpDialog({ req, close }: { req: StepUpRequest; close: () => void }) {
-  const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const submit = async (c = code) => {
-    if (!/^\d{6}$/.test(c) || busy) return;
+  const go = async () => {
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
-      await req.run(c);
+      const proof = await api.stepUp();
+      await req.run(proof);
       close();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Something went wrong.");
-      setCode("");
       setBusy(false);
     }
   };
   return (
     <Dialog title={req.title} onClose={busy ? undefined : close}>
       {req.detail ? <div className="dialog-body">{req.detail}</div> : null}
-      <form
-        className="stack"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void submit();
-        }}
-      >
-        <Field label="Code from your authenticator app" error={error}>
-          {(id, d) => (
-            <input
-              id={id}
-              aria-describedby={d}
-              className="input code-input num"
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              maxLength={6}
-              value={code}
-              onChange={(e) => {
-                const v = e.target.value.replace(/\D/g, "").slice(0, 6);
-                setCode(v);
-                if (v.length === 6) void submit(v);
-              }}
-            />
-          )}
-        </Field>
-        <div className="row end">
-          <Button type="button" onClick={close} disabled={busy}>
-            Cancel
-          </Button>
-          <Button kind={req.danger ? "danger" : "black"} busy={busy} disabled={code.length !== 6}>
-            {req.confirm}
-          </Button>
-        </div>
-      </form>
+      <div className="row" style={{ gap: 14 }}>
+        <span className={`key-art ${busy ? "wait" : ""}`} style={{ width: 44, height: 44, boxShadow: "0 0 0 6px var(--sun-soft)" }}>
+          {Icon.key}
+        </span>
+        <p className="muted small grow">Confirm with your passkey: Face ID, fingerprint, your device PIN or a security key.</p>
+      </div>
+      {error ? (
+        <p className="field-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      <div className="row end">
+        <Button type="button" onClick={close} disabled={busy}>
+          Cancel
+        </Button>
+        <Button kind={req.danger ? "danger" : "black"} busy={busy} onClick={() => void go()} autoFocus>
+          {req.confirm}
+        </Button>
+      </div>
     </Dialog>
   );
 }
+
+/* ---------- icons (one stroke family) ---------- */
+
+const s = { width: 20, height: 20, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, "aria-hidden": true };
+export const Icon = {
+  home: <svg {...s}><path d="M3.5 9 10 3.5 16.5 9v7a1 1 0 0 1-1 1h-3v-4.5h-5V17h-3a1 1 0 0 1-1-1Z" /></svg>,
+  projects: <svg {...s}><rect x="2.5" y="3.5" width="6.5" height="6.5" rx="2" /><rect x="11" y="3.5" width="6.5" height="6.5" rx="2" /><rect x="2.5" y="12" width="6.5" height="5" rx="2" /><rect x="11" y="12" width="6.5" height="5" rx="2" /></svg>,
+  activity: <svg {...s}><path d="M2.5 10h3l2-5 4 10 2-5h4" /></svg>,
+  shield: <svg {...s}><path d="M10 2.5 16 5v4.5c0 4-2.6 6.8-6 8-3.4-1.2-6-4-6-8V5Z" /><path d="m7.5 10 1.8 1.8L13 8" /></svg>,
+  plus: <svg {...s}><path d="M10 4v12M4 10h12" /></svg>,
+  out: <svg {...s}><path d="M8 3.5H5A1.5 1.5 0 0 0 3.5 5v10A1.5 1.5 0 0 0 5 16.5h3M12.5 13.5 16 10l-3.5-3.5M16 10H8" /></svg>,
+  key: <svg {...s} width={26} height={26}><circle cx="7" cy="8" r="3.5" /><path d="M9.5 10.5 16.5 17.5M13.5 14.5l2-2M15 16l1.5-1.5" /></svg>,
+  device: <svg {...s}><rect x="5.5" y="2.5" width="9" height="15" rx="2.5" /><path d="M9 14.5h2" /></svg>,
+};
 
 /** Shows secrets once. Can't be closed until the owner says they've saved them. */
 export function SecretReveal({ title, intro, secrets, onDone }: { title: string; intro: ReactNode; secrets: { label: string; value: string; where: string }[]; onDone: () => void }) {

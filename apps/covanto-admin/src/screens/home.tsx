@@ -113,7 +113,8 @@ export function Activity() {
                 <tr key={i}>
                   <td className="nowrap muted">{when(e.at)}</td>
                   <td>
-                    <span className={e.action === "sign-in refused" ? "text-bad" : "strong"}>{cap(e.action)}</span>
+                    <span className={/refused/.test(e.action) ? "text-bad" : "strong"}>{cap(e.action)}</span>
+                    {e.by ? <span className="muted small block">{e.by}</span> : null}
                     {e.project ? (
                       <a className="muted small block" href={`#/projects/${e.project}`}>
                         {e.project}

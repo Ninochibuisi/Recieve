@@ -159,8 +159,8 @@ function Payouts({ d, reload }: { d: Detail; reload: () => void }) {
                             detail: <p>{money(p.amountCents)} goes back to the payout balance.</p>,
                             confirm: "Cancel payout",
                             danger: true,
-                            run: async (code) => {
-                              await api.cancelPayout(d.project.id, p.id, code);
+                            run: async (proof) => {
+                              await api.cancelPayout(d.project.id, p.id, proof);
                               toast("Payout cancelled. The amount is back in the balance.");
                               reload();
                             },
@@ -355,8 +355,8 @@ function Settings({ d, reload }: { d: Detail; reload: () => void }) {
               stepUp({
                 title: "Save changes",
                 confirm: "Save",
-                run: async (code) => {
-                  await api.update(p.id, { name, webhookUrl: hook, allowedOrigins: origins.split(/[\s,]+/).filter(Boolean) }, code);
+                run: async (proof) => {
+                  await api.update(p.id, { name, webhookUrl: hook, allowedOrigins: origins.split(/[\s,]+/).filter(Boolean) }, proof);
                   toast("Saved.");
                   reload();
                 },
@@ -408,8 +408,8 @@ function Settings({ d, reload }: { d: Detail; reload: () => void }) {
                     ),
                     confirm: "Change address",
                     danger: true,
-                    run: async (code) => {
-                      await api.settlement(p.id, address, code);
+                    run: async (proof) => {
+                      await api.settlement(p.id, address, proof);
                       setAddress("");
                       toast("Address changed. It's used from 24 hours from now.");
                       reload();
@@ -442,8 +442,8 @@ function Settings({ d, reload }: { d: Detail; reload: () => void }) {
                   detail: <p>The current key stops working at once. Update the project's server right after.</p>,
                   confirm: "Replace key",
                   danger: true,
-                  run: async (code) => {
-                    const r = await api.rotateKey(p.id, code);
+                  run: async (proof) => {
+                    const r = await api.rotateKey(p.id, proof);
                     setReveal({ title: "New API key", intro: "The old key no longer works. Put this one in the project's server settings now.", label: "API key", value: r.apiKey, where: "COVANTO_API_KEY on the project's server." });
                     reload();
                   },
@@ -464,8 +464,8 @@ function Settings({ d, reload }: { d: Detail; reload: () => void }) {
                 stepUp({
                   title: "Replace the webhook secret",
                   confirm: "Replace secret",
-                  run: async (code) => {
-                    const r = await api.rotateWebhookSecret(p.id, code);
+                  run: async (proof) => {
+                    const r = await api.rotateWebhookSecret(p.id, proof);
                     setReveal({ title: "New webhook secret", intro: "Updates are signed with this from now on. Add it to the project's server; keep the old one there too until it's updated.", label: "Webhook secret", value: r.webhookSecret, where: "COVANTO_WEBHOOK_SECRET on the project's server." });
                     reload();
                   },
@@ -486,8 +486,8 @@ function Settings({ d, reload }: { d: Detail; reload: () => void }) {
                 stepUp({
                   title: d.approvalKeySet ? "Replace the approval key" : "Issue an approval key",
                   confirm: "Issue key",
-                  run: async (code) => {
-                    const r = await api.approvalKey(p.id, code);
+                  run: async (proof) => {
+                    const r = await api.approvalKey(p.id, proof);
                     setReveal({ title: "Approval key", intro: "Large payouts wait until approved with this key. Keep it with a person or a separate secret store, never next to the API key.", label: "Approval key", value: r.approvalKey, where: "Needed to approve large payouts here or through the API." });
                     reload();
                   },
@@ -511,8 +511,8 @@ function Settings({ d, reload }: { d: Detail; reload: () => void }) {
                 title: p.paused ? "Resume this project" : "Pause this project",
                 confirm: p.paused ? "Resume" : "Pause",
                 danger: !p.paused,
-                run: async (code) => {
-                  await api.pause(p.id, !p.paused, code);
+                run: async (proof) => {
+                  await api.pause(p.id, !p.paused, proof);
                   toast(p.paused ? "Resumed." : "Paused. New checkouts are refused.");
                   reload();
                 },

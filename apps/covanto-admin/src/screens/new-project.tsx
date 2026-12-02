@@ -185,8 +185,8 @@ export function NewProject() {
                 stepUp({
                   title: "Add this project",
                   confirm: "Add project",
-                  run: async (code) => {
-                    const r = await api.create(input, code);
+                  run: async (proof) => {
+                    const r = await api.create(input, proof);
                     toast(`${r.project.name} added.`);
                     setCreated({ id: r.project.id, apiKey: r.apiKey, webhookSecret: r.webhookSecret });
                   },
