@@ -228,7 +228,7 @@ try {
   await step("coin first, then network: one USDC, its networks with fee and time, cheapest first", async () => {
     const p = await newPage();
     await open(p);
-    assert.equal(await p.locator(".pop", { hasText: "USDC" }).count(), 1, "USDC appears once");
+    assert.equal(await p.locator(".coin-row", { hasText: "USDC" }).count(), 1, "USDC appears once");
     await p.getByRole("button", { name: /^USDC,/ }).click();
     await p.getByRole("heading", { name: "Choose a network" }).waitFor();
     const names = await p.locator(".net-name").allInnerTexts();
@@ -238,6 +238,16 @@ try {
     assert.match(await p.locator(".net-row").last().innerText(), /High fee/, "Ethereum's high fee sorts last");
     await p.getByRole("button", { name: /^Base(,|$)/ }).click();
     await p.getByText("on Base", { exact: true }).waitFor();
+  });
+
+  await step("the coin used last time is offered first next time", async () => {
+    const p = await newPage();
+    await open(p);
+    await p.getByRole("button", { name: /^BTC,/ }).click();
+    await p.getByText("on Bitcoin", { exact: true }).waitFor();
+    await open(p);
+    assert.match(await p.locator(".coin-row").first().innerText(), /BTC\s*Last used/);
+    await p.getByRole("button", { name: /^BTC, on Bitcoin, used last time/ }).waitFor();
   });
 
   await step("a coin on one network skips the network step", async () => {

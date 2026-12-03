@@ -29,16 +29,44 @@ export function groupAssets(options: PayOption[]): Asset[] {
 
 const capitalize = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 
+const LAST_KEY = "recieve:last-coin";
+const readLast = () => {
+  try {
+    return localStorage.getItem(LAST_KEY);
+  } catch {
+    return null;
+  }
+};
+const saveLast = (symbol: string) => {
+  try {
+    localStorage.setItem(LAST_KEY, symbol);
+  } catch {
+    /* private window: nothing to remember */
+  }
+};
+
+/** The short list on the first screen: the coin used last time, then the most used. */
+export function shortList(assets: Asset[], last: string | null, max = 5): Asset[] {
+  const lastAsset = last ? assets.find((a) => a.symbol === last) : undefined;
+  const popular = assets.filter((a) => POPULAR.includes(a.symbol));
+  const base = popular.length >= 3 ? popular : assets;
+  return [...(lastAsset ? [lastAsset] : []), ...base.filter((a) => a !== lastAsset)].slice(0, max);
+}
+
 /** First screen: the amount, who it goes to, and the coin. The network comes next. */
 export function Choose({ session, onChoose, busy, api }: { session: SessionView; onChoose: (o: PayOption) => void; busy: string | null; api: CheckoutApi }) {
   const assets = useMemo(() => groupAssets(session.options), [session.options]);
   const [sheet, setSheet] = useState<null | { asset: Asset | null }>(null);
-  const tiles = assets.filter((a) => POPULAR.includes(a.symbol)).slice(0, 6);
-  const shown = tiles.length >= 3 ? tiles : assets.slice(0, 6);
-  const chainCount = new Set(session.options.map((o) => o.chain)).size;
+  const [last] = useState(readLast);
+  const shown = useMemo(() => shortList(assets, last), [assets, last]);
+  const rest = assets.length - shown.length;
 
+  const choose = (o: PayOption) => {
+    saveLast(o.symbol);
+    onChoose(o);
+  };
   const pickAsset = (a: Asset) => {
-    if (a.options.length === 1) onChoose(a.options[0] as PayOption);
+    if (a.options.length === 1) choose(a.options[0] as PayOption);
     else setSheet({ asset: a });
   };
 
@@ -51,37 +79,48 @@ export function Choose({ session, onChoose, busy, api }: { session: SessionView;
         <div className="hero-sub">{session.reference}</div>
       </div>
 
-      <div className="sheet-card">
-        <div className="card-label">Pay with</div>
-        <div className="popular">
+      <div className="sheet-card pay-card">
+        <h2 className="card-label">Pay with</h2>
+        <ul className="coin-list">
           {shown.map((a) => {
             const one = a.options.length === 1 ? a.options[0] : null;
             const isBusy = a.options.some((o) => o.id === busy);
+            const isLast = a.symbol === last;
             return (
-              <button key={a.symbol} className="pop" onClick={() => pickAsset(a)} disabled={busy !== null} aria-label={`${a.symbol}, ${one ? `on ${one.chainName}` : `${a.options.length} networks`}`}>
-                <TokenGlyph symbol={a.symbol} size={34} />
-                <span className="pop-sym">{a.symbol}</span>
-                <span className="pop-net">{one ? one.chainName : `${a.options.length} networks`}</span>
-                {isBusy && <span className="pop-busy" aria-hidden="true" />}
-              </button>
+              <li key={a.symbol}>
+                <button className={`coin-row ${isBusy ? "is-busy" : ""}`} onClick={() => pickAsset(a)} disabled={busy !== null} aria-label={`${a.symbol}, ${one ? `on ${one.chainName}` : `${a.options.length} networks`}${isLast ? ", used last time" : ""}`}>
+                  <TokenGlyph symbol={a.symbol} size={36} />
+                  <span className="grow">
+                    <span className="coin-sym">
+                      {a.symbol}
+                      {isLast && <span className="tag">Last used</span>}
+                    </span>
+                    <span className="coin-name">{a.name}</span>
+                  </span>
+                  <span className="coin-net">{one ? one.chainName : `${a.options.length} networks`}</span>
+                  {isBusy ? <span className="btn-spinner dark" aria-label="Getting price" /> : <Chevron />}
+                </button>
+              </li>
             );
           })}
-        </div>
-        <button className="more-row" onClick={() => setSheet({ asset: null })} disabled={busy !== null}>
-          <span className="more-icon">
-            <SearchIcon />
-          </span>
-          <span className="grow">
-            <span className="more-title">More coins</span>
-            <span className="more-sub">
-              {assets.length} coins on {chainCount} networks
-            </span>
-          </span>
-          <Chevron />
-        </button>
+          {rest > 0 && (
+            <li>
+              <button className="coin-row more-row" onClick={() => setSheet({ asset: null })} disabled={busy !== null}>
+                <span className="more-icon">
+                  <SearchIcon />
+                </span>
+                <span className="grow">
+                  <span className="coin-sym">More coins</span>
+                  <span className="coin-name">{rest} more, or search</span>
+                </span>
+                <Chevron />
+              </button>
+            </li>
+          )}
+        </ul>
       </div>
 
-      {sheet && <PickSheet session={session} api={api} assets={assets} start={sheet.asset} busy={busy} onClose={() => setSheet(null)} onChoose={onChoose} />}
+      {sheet && <PickSheet session={session} api={api} assets={assets} start={sheet.asset} busy={busy} onClose={() => setSheet(null)} onChoose={choose} />}
     </section>
   );
 }

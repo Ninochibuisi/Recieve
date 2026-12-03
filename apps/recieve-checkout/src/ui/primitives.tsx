@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { CoinMark, chainMark, hasMark } from "./coins";
 import { haptic, useToast } from "./feedback";
 import { writeClipboard } from "./write-clipboard";
 
@@ -155,6 +156,13 @@ const hue = (s: string) => {
 const FIXED_HUE: Record<string, number> = { USDC: 214, USDT: 162, ETH: 232, WETH: 232, BTC: 33, WBTC: 33, cbBTC: 222, SOL: 275, BNB: 45, TRX: 355, POL: 268, AVAX: 2, LTC: 210, DOGE: 48, ARB: 205, OP: 355, DAI: 40 };
 
 export function TokenGlyph({ symbol, chain, size = 36 }: { symbol: string; chain?: string; size?: number }) {
+  if (hasMark(symbol))
+    return (
+      <span className="glyph has-mark" style={{ width: size, height: size }} aria-hidden="true">
+        <CoinMark symbol={symbol} size={size} />
+        {chain && <NetworkDot chain={chain} />}
+      </span>
+    );
   const h = FIXED_HUE[symbol] ?? hue(symbol);
   const letter = symbol.replace(/^(W|cb)(?=[A-Z]{3})/, "").slice(0, 1);
   return (
@@ -167,6 +175,13 @@ export function TokenGlyph({ symbol, chain, size = 36 }: { symbol: string; chain
 
 const CHAIN_HUE: Record<string, number> = { ethereum: 232, arbitrum: 205, base: 220, optimism: 355, polygon: 268, bsc: 45, avalanche: 2, unichain: 320, tron: 355, solana: 275, bitcoin: 33, litecoin: 210, dogecoin: 48 };
 export function NetworkDot({ chain }: { chain: string }) {
+  const mark = chainMark(chain);
+  if (mark)
+    return (
+      <span className="net-dot has-mark">
+        <CoinMark symbol={mark} size={14} />
+      </span>
+    );
   return <span className="net-dot" style={{ ["--h" as string]: CHAIN_HUE[chain] ?? 200 }} />;
 }
 
