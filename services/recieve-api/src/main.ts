@@ -5,7 +5,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { CHAINS, NATIVE, VERIFIED_TOKENS, sameAddress, type ChainId, type Token } from "@recieve/core";
-import { CatalogScreening, LivePrices, OnChainRoutes, ChainWatcher, XpubAddresses, buildSwap, defaultRpcs, quoteExactIn, transfersInTx } from "@recieve/chain";
+import { CatalogScreening, LivePrices, OnChainRoutes, ChainWatcher, RouterWatcher, XpubAddresses, buildFlushTx, buildSwap, buildWalletTx, defaultRpcs, forwarderAddress, quoteExactIn, transfersInTx } from "@recieve/chain";
 import { RecieveEngine, PayoutService } from "@recieve/engine";
 import { BlocklistScreening, HttpSigner, RefusingSigner, dnsResolver, httpsWebhooks } from "./adapters.js";
 import { openRuntime } from "./runtime.js";
@@ -35,7 +35,15 @@ async function main() {
     if (!q) throw new Error("no live route for this conversion right now");
     return buildSwap({ chain: r.chain, from: r.from, to: r.to, amountIn: r.amountIn, quote: q, slippageBps: 50, recipient: hot, deadline: Math.floor(Date.now() / 1000) + 180, floor: r.minOut });
   };
-  const signer = cfg.signerUrl && cfg.signerKey ? new HttpSigner(cfg.signerUrl, cfg.signerKey, fetch, prepareSwap) : new RefusingSigner();
+  // Tunnel pushes: the factory's flush, or flushSwap on a fresh live route never below the agreed minimum.
+  const prepareFlush = async (r: Parameters<typeof buildFlushTx>[2]) => {
+    const rpc = rpcs[r.chain];
+    const factory = cfg.tunnels[r.chain];
+    if (!rpc || !factory) throw new Error(`no node or tunnel on ${r.chain}`);
+    return buildFlushTx(rpc, factory, r);
+  };
+  const signer = cfg.signerUrl && cfg.signerKey ? new HttpSigner(cfg.signerUrl, cfg.signerKey, fetch, prepareSwap, prepareFlush) : new RefusingSigner();
+  const tunnel = { address: (chain: ChainId, intent: { ref: string; merchant: string; token: string }) => (cfg.tunnels[chain] && rpcs[chain] ? forwarderAddress(cfg.tunnels[chain] as string, intent) : null) };
   const screening = new BlocklistScreening(cfg.blocklistFile);
   if (screening.size === 0) console.warn("[recieve] no sanctions list loaded (RECIEVE_BLOCKLIST_FILE)");
 
@@ -52,8 +60,9 @@ async function main() {
     payTo,
     checkXpub,
     ...(vaults ? { vaults } : {}),
+    ...(Object.keys(cfg.tunnels).length ? { tunnel } : {}),
   };
-  const evmWatched = (Object.keys(cfg.xpubs) as ChainId[]).filter((c) => CHAINS[c].family === "evm" && rpcs[c] && cfg.hotWallets[c]);
+  const evmWatched = ([...new Set([...Object.keys(cfg.xpubs), ...Object.keys(cfg.tunnels)])] as ChainId[]).filter((c) => CHAINS[c].family === "evm" && rpcs[c] && (cfg.hotWallets[c] || cfg.tunnels[c]));
   const engine = new RecieveEngine(ports, { pepper: cfg.pepper, checkoutBase: cfg.checkoutOrigin, routers: cfg.routers, hotWallets: cfg.hotWallets, livemode: cfg.production }, store);
   const payouts = new PayoutService(engine, ports, store, payoutStore, { pepper: cfg.pepper, hotWallets: cfg.hotWallets });
 
@@ -77,7 +86,12 @@ async function main() {
     prices,
     checkoutOrigin: cfg.checkoutOrigin,
     depositChains: evmWatched,
-    walletChains: Object.keys(cfg.routers) as ChainId[],
+    walletChains: (Object.keys(cfg.routers) as ChainId[]).filter((c) => rpcs[c]),
+    walletTx: async (p) => {
+      const rpc = rpcs[p.chain];
+      if (!rpc) throw new Error(`no node on ${p.chain}`);
+      return buildWalletTx(rpc, p);
+    },
     priceable: () => priceable,
     slippageBps: 50,
     adminToken,
@@ -145,7 +159,16 @@ async function main() {
       }),
     ]),
   );
+  /** Wallet payments: the router's Paid events, followed until final. */
+  const routerWatchers = (Object.entries(cfg.routers) as [ChainId, string][])
+    .filter(([c]) => rpcs[c])
+    .map(([chain, router]) => new RouterWatcher(rpcs[chain]!, chain, router, { startWindow: Math.min(1_900, CHAINS[chain].confirmations * 2 + 50), finalDepth: CHAINS[chain].confirmations * 2 }));
+
   async function watchIncoming() {
+    for (const w of routerWatchers) {
+      const events = await w.poll().catch((err) => (console.error("[recieve] watching payments", (err as Error).message), []));
+      for (const e of events) await engine.ingestRouterEvent(e);
+    }
     const keys = [...(await engine.watchedDepositKeys()), ...(await payoutStore.topUpKeys())];
     for (const [chain, w] of watchers) {
       const mine = keys.filter((k) => k.startsWith(`${chain}:`)).map((k) => k.slice(chain.length + 1));
@@ -165,7 +188,10 @@ async function main() {
       const chain = s.settlementToken.chain;
       const rpc = rpcs[chain];
       if (!rpc) continue;
-      if (s.state === "converting") {
+      if (s.state === "converting" && s.tunnel) {
+        // Tunnel push: the transfers out of the forwarder, read from the chain by hash.
+        for (const h of s.conversion?.hashes ?? []) for (const t of await transfersInTx(rpc, chain, h).catch(() => [])) await engine.ingestTunnelTransfer(id, t);
+      } else if (s.state === "converting") {
         for (const h of s.conversion?.hashes ?? []) {
           const ts = await transfersInTx(rpc, chain, h).catch(() => []);
           const out = ts.find((t) => sameAddress(chain, t.token, s.settlementToken.address) && sameAddress(chain, t.to, engine.walletFor(chain, s.vault) ?? ""));

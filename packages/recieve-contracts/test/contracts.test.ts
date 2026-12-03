@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { FEE_BPS } from "@recieve/core";
-import { encodeFlush, encodeFlushSwap, encodeRouterPay, encodeRouterPayWithSwap, forwarderAddress, intentHash, PAID_TOPIC, FORWARDED_TOPIC } from "@recieve/chain";
+import { parsePaidLog, encodeFlush, encodeFlushSwap, encodeRouterPay, encodeRouterPayWithSwap, forwarderAddress, intentHash, PAID_TOPIC, FORWARDED_TOPIC } from "@recieve/chain";
 import { encodeFunctionData, getAddress, keccak256, encodeAbiParameters } from "viem";
 import { Chain, addr, events, type Art } from "./evm.js";
 
@@ -67,11 +67,34 @@ test("wallet payment in the merchant's token: 99.5% to the merchant, 0.5% to Rec
   assert.equal(ev.args.merchantAmount, USDC(128.355));
   assert.equal(ev.args.feeAmount, USDC(0.645));
   assert.equal(r.logs.find((l) => l.topics[0] === PAID_TOPIC)?.address, w.router.toLowerCase());
+  const raw = r.logs.find((l) => l.topics[0] === PAID_TOPIC)!;
+  const H = `0x${"ab".repeat(32)}`;
+  const parsed = parsePaidLog("arbitrum", { ...raw, blockNumber: "0x10", blockHash: H, transactionHash: `0x${"cd".repeat(32)}`, logIndex: "0x2" }, 0x30, H, true)!;
+  assert.deepEqual(
+    { ref: parsed.ref, payer: parsed.payer, merchant: parsed.merchant, token: parsed.token, merchantAmount: parsed.merchantAmount, feeAmount: parsed.feeAmount, depth: parsed.depth, canonical: parsed.canonical },
+    { ref: REF, payer: getAddress(CUSTOMER), merchant: getAddress(MERCHANT), token: getAddress(w.usdc), merchantAmount: USDC(128.355), feeAmount: USDC(0.645), depth: 0x20, canonical: true },
+    "the server reads the router's log exactly",
+  );
 
   await w.c.must(Token, w.usdc, "approve", [w.router, USDC(129)], CUSTOMER);
   const again = await w.c.raw(CUSTOMER, w.router, data as `0x${string}`);
   assert.equal(again.ok, false);
   assert.equal(again.error, "already paid", "a second click can't charge twice");
+});
+
+test("a stranger who copies a checkout's ref can't block the real payment", async () => {
+  const w = await world();
+  const STRANGER = addr(0x5e);
+  await w.c.must(Token, w.usdc, "mint", [STRANGER, USDC(1)], STRANGER);
+  await w.c.must(Token, w.usdc, "approve", [w.router, USDC(1)], STRANGER);
+  const deadline = w.c.time() + 600;
+  const grief = await w.c.raw(STRANGER, w.router, encodeRouterPay({ ref: REF, merchant: STRANGER, token: w.usdc, amount: 1n, deadline }) as `0x${string}`);
+  assert.ok(grief.ok, "the stranger's own payment goes through, to themselves");
+  await w.c.must(Token, w.usdc, "mint", [CUSTOMER, USDC(129)], CUSTOMER);
+  await w.c.must(Token, w.usdc, "approve", [w.router, USDC(129)], CUSTOMER);
+  const real = await w.c.raw(CUSTOMER, w.router, encodeRouterPay({ ref: REF, merchant: MERCHANT, token: w.usdc, amount: USDC(129), deadline }) as `0x${string}`);
+  assert.ok(real.ok, real.error);
+  assert.equal(await w.bal(w.usdc, MERCHANT), USDC(128.355));
 });
 
 test("wallet payment refuses an expired price and a missing allowance, and moves nothing", async () => {

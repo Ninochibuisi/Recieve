@@ -33,6 +33,8 @@ export function takeCheckoutToken(): string | null {
 
 class ApiError extends Error {}
 
+type WalletTx = { chainId: number; approvals: { token: string; spender: string; amount: string; data: string }[]; to: string; data: string; value: string };
+
 export function httpApi(token: string, base = ""): CheckoutApi {
   const call = async <T>(path: string, init: RequestInit = {}): Promise<T> => {
     const res = await fetch(`${base}${path}`, {
@@ -50,8 +52,23 @@ export function httpApi(token: string, base = ""): CheckoutApi {
   return {
     session: () => call<SessionView>("/v1/checkout"),
     quote: (optionId: string, mode: Mode) => call<QuoteView>("/v1/checkout/quote", { method: "POST", body: JSON.stringify({ option_id: optionId, mode }) }),
-    async payFromWallet() {
-      throw Object.assign(new Error("Paying from a connected wallet isn't available yet. Send to an address instead."), { code: -1 });
+    async payFromWallet(_quoteId, wallet, onStage) {
+      // The server builds the exact router call for this checkout's live quote.
+      const tx = await call<WalletTx>("/v1/checkout/pay-tx", { method: "POST", body: "{}" });
+      const hex = (n: string) => "0x" + BigInt(n).toString(16);
+      const chainId = (await wallet.provider.request({ method: "eth_chainId" })) as string;
+      if (BigInt(chainId) !== BigInt(tx.chainId)) throw Object.assign(new Error("Switch your wallet to the right network and try again."), { code: -1 });
+      if (tx.approvals.length) onStage("approving");
+      for (const a of tx.approvals) {
+        // Approve exactly this payment's amount, and only for the payment contract.
+        await wallet.provider.request({ method: "eth_sendTransaction", params: [{ from: wallet.account, to: a.token, data: a.data }] });
+      }
+      const hash = await wallet.provider.request({
+        method: "eth_sendTransaction",
+        params: [{ from: wallet.account, to: tx.to, data: tx.data, ...(tx.value !== "0" ? { value: hex(tx.value) } : {}) }],
+      });
+      onStage("sent");
+      return String(hash);
     },
     watch(_quoteId: string, onProgress: (p: Progress) => void) {
       let stopped = false;

@@ -9,8 +9,10 @@
  *    arrives can only be pushed on to the merchant.
  */
 import { keccak_256 } from "@noble/hashes/sha3";
-import { toChecksumAddress } from "@recieve/core";
+import { CHAINS, NATIVE, findVerified, toChecksumAddress, type ChainId, type RouterPaidEvent, type Token } from "@recieve/core";
 import { encAddress, encUint, selector } from "./abi.js";
+import type { JsonRpc } from "./rpc.js";
+import { quoteExactIn } from "./uniswap.js";
 
 const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
 const bytes = (h: string) => Uint8Array.from(Buffer.from(h.replace(/^0x/, ""), "hex"));
@@ -79,3 +81,139 @@ export function encodeRouterPayWithSwap(p: RouterPayment, tokenIn: string, amoun
 export const PAID_TOPIC = `0x${hex(keccak_256(new TextEncoder().encode("Paid(bytes32,address,address,address,uint256,uint256)")))}`;
 /** Topic of the factory's Forwarded event. */
 export const FORWARDED_TOPIC = `0x${hex(keccak_256(new TextEncoder().encode("Forwarded(bytes32,address,address,address,uint256,uint256,address,uint256)")))}`;
+
+/* ---------- watching the router ---------- */
+
+type RawLog = { address: string; topics: string[]; data: string; blockNumber: string; blockHash: string; transactionHash: string; logIndex: string; removed?: boolean };
+const isWord = (v: unknown): v is string => typeof v === "string" && /^0x[0-9a-fA-F]{64}$/.test(v);
+const wordAddress = (w: string) => toChecksumAddress(`0x${w.slice(-40)}`);
+
+/** Reads a router Paid log. Anything not shaped exactly right is dropped: a node's answer is input, not truth. */
+export function parsePaidLog(chain: ChainId, l: RawLog, head: number, blockHash: string, succeeded: boolean): RouterPaidEvent | null {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(l.address) || !Array.isArray(l.topics) || l.topics.length !== 4 || l.topics[0]?.toLowerCase() !== PAID_TOPIC) return null;
+  if (!l.topics.every(isWord) || !/^0x[0-9a-fA-F]{192}$/.test(l.data) || !isWord(l.transactionHash) || !isWord(l.blockHash)) return null;
+  const d = l.data.slice(2);
+  const blockNumber = Number(BigInt(l.blockNumber));
+  return {
+    chain,
+    emitter: toChecksumAddress(l.address),
+    ref: (l.topics[1] as string).toLowerCase(),
+    payer: wordAddress(l.topics[2] as string),
+    merchant: wordAddress(l.topics[3] as string),
+    token: wordAddress(`0x${d.slice(0, 64)}`),
+    merchantAmount: BigInt(`0x${d.slice(64, 128)}`),
+    feeAmount: BigInt(`0x${d.slice(128, 192)}`),
+    txHash: l.transactionHash.toLowerCase(),
+    logIndex: Number(BigInt(l.logIndex)),
+    depth: Math.max(0, head - blockNumber),
+    canonical: !l.removed && blockHash === l.blockHash.toLowerCase(),
+    succeeded,
+  };
+}
+
+/**
+ * Follows the router's Paid events on one chain: new blocks from a cursor,
+ * then the found payments until they're final, re-checking each block hash
+ * for reorgs. The router is a public contract, so asking for its logs tells
+ * a node nothing about any customer.
+ */
+export class RouterWatcher {
+  private cursor: number | null = null;
+  private readonly pending = new Map<string, { log: RawLog; blockNumber: number; succeeded: boolean }>();
+
+  constructor(
+    private readonly rpc: JsonRpc,
+    private readonly chain: ChainId,
+    private readonly router: string,
+    private readonly opts: { startWindow: number; finalDepth: number; maxBlocksPerPoll?: number },
+  ) {}
+
+  async poll(): Promise<RouterPaidEvent[]> {
+    const head = Number(BigInt(await this.rpc.call<string>("eth_blockNumber", [])));
+    const safe = head - 2;
+    const from = this.cursor === null ? Math.max(0, safe - this.opts.startWindow) : this.cursor + 1;
+    const to = Math.min(safe, from + (this.opts.maxBlocksPerPoll ?? 1_000) - 1);
+    if (from <= to) {
+      const logs = await this.rpc.call<RawLog[]>("eth_getLogs", [{ address: this.router, topics: [PAID_TOPIC], fromBlock: `0x${from.toString(16)}`, toBlock: `0x${to.toString(16)}` }]);
+      if (!Array.isArray(logs)) throw new Error("eth_getLogs returned a non-array");
+      for (const l of logs) {
+        if (!isWord(l.transactionHash)) continue;
+        const r = await this.rpc.call<{ status?: string } | null>("eth_getTransactionReceipt", [l.transactionHash]);
+        this.pending.set(`${l.transactionHash.toLowerCase()}:${l.logIndex}`, { log: l, blockNumber: Number(BigInt(l.blockNumber)), succeeded: r?.status === "0x1" });
+      }
+      this.cursor = to;
+    }
+    const hashes = new Map<number, string>();
+    const out: RouterPaidEvent[] = [];
+    for (const [k, p] of this.pending) {
+      if (!hashes.has(p.blockNumber)) {
+        const b = await this.rpc.call<{ hash?: string } | null>("eth_getBlockByNumber", [`0x${p.blockNumber.toString(16)}`, false]);
+        hashes.set(p.blockNumber, b?.hash?.toLowerCase() ?? "");
+      }
+      const e = parsePaidLog(this.chain, p.log, head, hashes.get(p.blockNumber) as string, p.succeeded);
+      if (!e) {
+        this.pending.delete(k);
+        continue;
+      }
+      out.push(e);
+      if (!e.canonical) {
+        this.pending.delete(k);
+        if (this.cursor !== null) this.cursor = Math.min(this.cursor, p.blockNumber - 1);
+      } else if (e.depth >= this.opts.finalDepth) this.pending.delete(k);
+    }
+    return out;
+  }
+}
+
+/* ---------- building the transactions ---------- */
+
+/** The route for a conversion: a live exchange quote's path, never below `minOut`. */
+async function routeFor(rpc: JsonRpc, chain: ChainId, from: Token, to: Token, amountIn: bigint, minOut: bigint): Promise<string> {
+  const q = await quoteExactIn(rpc, chain, from, to, amountIn);
+  if (!q) throw new Error("no live route for this conversion right now");
+  if (q.amountOut < minOut) throw new Error("the market is below this payment's minimum right now");
+  return q.path;
+}
+
+/**
+ * The customer's wallet transaction for a router payment: an exact allowance
+ * when paying with a token (never unlimited), then the payment itself.
+ */
+export async function buildWalletTx(
+  rpc: JsonRpc,
+  p: { chain: ChainId; router: string; ref: string; merchant: string; token: string; amount: bigint; deadline: number; tokenIn: Token; amountIn: bigint },
+): Promise<{ chainId: number; approvals: { token: string; spender: string; amount: string; data: string }[]; to: string; data: string; value: string }> {
+  const chainId = CHAINS[p.chain].evmChainId;
+  if (chainId === undefined) throw new RangeError(`${p.chain} is not an EVM chain`);
+  const payment: RouterPayment = { ref: p.ref, merchant: p.merchant, token: p.token, amount: p.amount, deadline: p.deadline };
+  const approve = (token: string, amount: bigint) => ({ token, spender: p.router, amount: amount.toString(), data: `0x${selector("approve(address,uint256)")}${encAddress(p.router)}${encUint(amount)}` });
+  const native = p.tokenIn.address === NATIVE;
+  if (!native && p.tokenIn.address.toLowerCase() === p.token.toLowerCase()) {
+    return { chainId, approvals: [approve(p.token, p.amount)], to: p.router, data: encodeRouterPay(payment), value: "0" };
+  }
+  const settlement = findVerified(p.chain, p.token);
+  if (!settlement) throw new Error("settlement token missing from catalog");
+  const path = await routeFor(rpc, p.chain, p.tokenIn, settlement, p.amountIn, p.amount);
+  const tokenIn = native ? "0x0000000000000000000000000000000000000000" : p.tokenIn.address;
+  return {
+    chainId,
+    approvals: native ? [] : [approve(p.tokenIn.address, p.amountIn)],
+    to: p.router,
+    data: encodeRouterPayWithSwap(payment, tokenIn, p.amountIn, path),
+    value: native ? p.amountIn.toString() : "0",
+  };
+}
+
+/** The relayer's call that pushes a forwarder's money on to the merchant. */
+export async function buildFlushTx(
+  rpc: JsonRpc,
+  factory: string,
+  r: { chain: ChainId; intent: Intent; tokenIn: Token; amountIn: bigint; minOut: bigint },
+): Promise<{ to: string; data: string; value: bigint }> {
+  if (r.tokenIn.address === NATIVE) throw new RangeError("address payments are tokens only");
+  if (r.tokenIn.address.toLowerCase() === r.intent.token.toLowerCase()) return { to: factory, data: encodeFlush(r.intent), value: 0n };
+  const settlement = findVerified(r.chain, r.intent.token);
+  if (!settlement) throw new Error("settlement token missing from catalog");
+  const path = await routeFor(rpc, r.chain, r.tokenIn, settlement, r.amountIn, r.minOut);
+  return { to: factory, data: encodeFlushSwap(r.intent, r.tokenIn.address, path, r.minOut), value: 0n };
+}

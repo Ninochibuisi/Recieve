@@ -198,6 +198,8 @@ Your money leaves your own Recieve wallet after a random wait of 30 minutes to 6
   "tx_hash": "0x...", "batch_id": "fwd_...", "batch_size": 3, "batch_amount": "512004100" } }
 ```
 
+Where Recieve runs the tunnel on your chain, the money doesn't wait: it goes from the customer's payment address straight to your wallet in one transfer, with no batch. Those events carry `"direct": true` and no batch fields. The fee is 0.5% either way.
+
 `amount` is this order's part. `batch_amount` is what the transfer carried in total; it equals the sum of `amount` over the orders with the same `batch_id`. Fulfil on `checkout.session.completed` as before: batching only changes when the money reaches you, not when the payment is final.
 
 ## Privacy

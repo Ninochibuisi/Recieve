@@ -93,3 +93,33 @@ test("receiving: every checkout gets its own address, and only allowed networks 
     assert.ok(n.etaSeconds > 0);
   }
 });
+
+test("paying from a wallet: the server hands back one exact approval and the router call for this checkout", async () => {
+  const { ROUTER } = await import("./harness.js");
+  const usdc = "0xaf88d065e77c8cC2239327C5EDb3A432268e5831";
+  const h = await harness({ wallet: true });
+  const m = await h.merchant();
+  const s = await h.session(m.api_key);
+  const headers = { "x-checkout-token": s.client_token };
+
+  const early = await h.app.inject({ method: "POST", url: "/v1/checkout/pay-tx", headers, payload: {} });
+  assert.equal(early.statusCode, 400, "no wallet quote yet");
+
+  const q = await h.app.inject({ method: "POST", url: "/v1/checkout/quote", headers, payload: { option_id: `arbitrum:${usdc}`, mode: "wallet" } });
+  assert.equal(q.statusCode, 200, q.body);
+  const r = await h.app.inject({ method: "POST", url: "/v1/checkout/pay-tx", headers, payload: {} });
+  assert.equal(r.statusCode, 200, r.body);
+  const tx = r.json();
+  assert.equal(tx.chainId, 42161);
+  assert.equal(tx.to, ROUTER);
+  assert.equal(tx.value, "0");
+  assert.equal(tx.approvals.length, 1);
+  assert.equal(tx.approvals[0].token, usdc);
+  assert.equal(tx.approvals[0].spender, ROUTER);
+  assert.equal(tx.approvals[0].amount, q.json().payAmount, "approves exactly what this payment needs, never unlimited");
+  assert.ok(tx.approvals[0].data.endsWith(BigInt(q.json().payAmount).toString(16).padStart(64, "0")));
+
+  h.advance(10 * 60_000);
+  const stale = await h.app.inject({ method: "POST", url: "/v1/checkout/pay-tx", headers, payload: {} });
+  assert.notEqual(stale.statusCode, 200, "an expired price is never sent to the wallet");
+});

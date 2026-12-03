@@ -27,6 +27,11 @@ export type ServerDeps = {
   /** Chains with a deployed router (wallet payments). */
   walletChains: ChainId[];
   /**
+   * Builds the wallet transaction for a router payment (a fresh exchange
+   * route when the coin needs converting). Absent: wallet payments are off.
+   */
+  walletTx?: (p: Awaited<ReturnType<RecieveEngine["walletPayment"]>>) => Promise<WalletTx>;
+  /**
    * Symbols that currently have enough agreeing live price sources. Tokens
    * that can't be priced aren't offered, so a customer never picks one that
    * would be refused. Undefined offers everything (tests).
@@ -40,6 +45,9 @@ export type ServerDeps = {
   trustProxy?: boolean;
   logger?: boolean;
 };
+
+/** What the customer's wallet sends: exact allowances first (never unlimited), then the payment. */
+export type WalletTx = { chainId: number; approvals: { token: string; spender: string; amount: string; data: string }[]; to: string; data: string; value: string };
 
 const STATUS: Record<EngineError["code"], number> = {
   UNAUTHORIZED: 401,
@@ -308,6 +316,12 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       expiresAt: new Date(q.expiresAt).getTime(),
       ...(q.depositAddress ? { depositAddress: q.depositAddress, uri: q.uri ?? null, addressExpiresAt: q.addressExpiresAt ? new Date(q.addressExpiresAt).getTime() : null } : {}),
     };
+  });
+
+  app.post("/v1/checkout/pay-tx", async (req) => {
+    const token = checkoutToken(req);
+    if (!deps.walletTx) throw new EngineError("QUOTE_REFUSED", "Paying from a connected wallet isn't available yet. Send to an address instead.");
+    return deps.walletTx(await deps.engine.walletPayment(token));
   });
 
   app.get("/v1/checkout/status", async (req) => {

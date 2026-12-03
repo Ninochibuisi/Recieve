@@ -1,5 +1,5 @@
 /** A simulated world for engine tests: fake chain, signer, wallets and webhooks. */
-import { CHAINS, NATIVE, findVerified, sessionRef, settlementAsset, type ChainId, type DepositTransfer, type RouterPaidEvent, type Token, type TokenFacts } from "@recieve/core";
+import { CHAINS, NATIVE, findVerified, toChecksumAddress, sessionRef, settlementAsset, type ChainId, type DepositTransfer, type RouterPaidEvent, type Token, type TokenFacts } from "@recieve/core";
 import { RecieveEngine, type EnginePorts, type EngineStore } from "../src/index.js";
 
 /* ---------- a simulated world ---------- */
@@ -9,19 +9,22 @@ export const HOT_TRON = "TPxHkrhCkT8gqx6k6MsVK6UvpFJuhKkkv9";
 export const HOT_ARB = "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65";
 export const MERCHANT_ADDR = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8";
 export const DEPOSIT_TRON = "TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf";
+/** A stand-in forwarder address for a checkout reference (the last 20 bytes, checksummed). */
+export const tunnelAddr = (ref: string) => toChecksumAddress(`0x${ref.slice(-40)}`);
 /** A stand-in company wallet for index i (a valid checksummed address). */
 export const vaultAddr = (i: number) => ["0x90F79bf6EB2c4f870365E785982E1f101E93b906", "0x976EA74026E726554dB657fA54763abd0C3a0aa9", "0x14dC79964da2C08b23698B3D3cc7Ca32193d9955"][i - 1] as string;
 export const usdcArb = settlementAsset("arbitrum", "USDC");
 export const usdtTron = settlementAsset("tron", "USDT");
 export const ethArb = findVerified("arbitrum", NATIVE) as Token;
 
-export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: number; flagged?: string[]; signerFails?: boolean; store?: EngineStore; allocate?: () => string; vaults?: boolean; delay?: [number, number]; float?: () => number } = {}) {
+export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: number; flagged?: string[]; signerFails?: boolean; store?: EngineStore; allocate?: () => string; vaults?: boolean; tunnel?: boolean; delay?: [number, number]; float?: () => number } = {}) {
   let t = new Date("2026-12-02T12:00:00Z").getTime();
   let n = 0;
   const sent: { url: string; headers: Record<string, string>; body: string }[] = [];
   const signerCalls: string[] = [];
   const convertCalls: Parameters<EnginePorts["signer"]["convert"]>[0][] = [];
   const forwardCalls: Parameters<EnginePorts["signer"]["forward"]>[0][] = [];
+  const flushCalls: Parameters<NonNullable<EnginePorts["signer"]["flush"]>>[0][] = [];
   let vaultN = 0;
   const ports: EnginePorts = {
     clock: { now: () => new Date(t) },
@@ -55,7 +58,16 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
         forwardCalls.push(p);
         return { txHash: forwardCalls.length === 1 ? "0xfwd1" : `0xfwd${forwardCalls.length}` };
       },
+      ...(opts.tunnel
+        ? {
+            async flush(r: Parameters<NonNullable<EnginePorts["signer"]["flush"]>>[0]) {
+              flushCalls.push(r);
+              return { txHash: `0xflush${flushCalls.length}` };
+            },
+          }
+        : {}),
     },
+    ...(opts.tunnel ? { tunnel: { address: (chain: ChainId, i: { ref: string }) => (chain === "arbitrum" ? tunnelAddr(i.ref) : null) } } : {}),
     ...(opts.vaults ? { vaults: { address: (chain: ChainId, i: number) => (chain === "tron" ? null : vaultAddr(i)), next: async () => ++vaultN } } : {}),
     resolver: { resolve: async () => (opts.privateWebhookIp ? ["169.254.169.254"] : ["93.184.215.14"]) },
     webhooks: {
@@ -87,6 +99,7 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
     signerCalls,
     convertCalls,
     forwardCalls,
+    flushCalls,
     advance: (ms: number) => (t += ms),
     now: () => new Date(t),
   };

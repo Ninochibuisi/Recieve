@@ -2,6 +2,7 @@
 import { PGlite } from "@electric-sql/pglite";
 import { findVerified, type Route, type Token, type TokenFacts } from "@recieve/core";
 import { RecieveEngine, PayoutService, SqlPayoutStore, SqlStore, type EnginePorts, type SqlClient } from "@recieve/engine";
+import { buildWalletTx } from "@recieve/chain";
 import { buildServer } from "../src/server.js";
 
 export const ORIGIN = "https://checkout.recieve.test";
@@ -15,7 +16,9 @@ function pglite(db: PGlite): SqlClient {
   return wrap(db);
 }
 
-export async function harness() {
+export const ROUTER = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
+
+export async function harness(opts: { wallet?: boolean } = {}) {
   const db = new PGlite();
   const store = new SqlStore(pglite(db));
   await store.migrate();
@@ -46,7 +49,7 @@ export async function harness() {
     resolver: { resolve: async () => ["93.184.215.14"] },
     webhooks: { post: async () => 200 },
   };
-  const engine = new RecieveEngine(ports, { pepper: "p".repeat(40), checkoutBase: ORIGIN, routers: {}, hotWallets: { arbitrum: "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65" } }, store);
+  const engine = new RecieveEngine(ports, { pepper: "p".repeat(40), checkoutBase: ORIGIN, routers: opts.wallet ? { arbitrum: ROUTER } : {}, hotWallets: { arbitrum: "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65" } }, store);
   const payouts = new PayoutService(engine, ports, store, payoutStore, { pepper: "p".repeat(40), hotWallets: { arbitrum: "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65" } });
   const app = buildServer({
     engine,
@@ -54,7 +57,9 @@ export async function harness() {
     prices: { price: async (s: string) => ({ ok: true as const, microUsd: s === "ARB" ? 120_000n : 1_000_000n, sources: 2, spreadBps: 1, sourceNames: ["test"] }) },
     checkoutOrigin: ORIGIN,
     depositChains: ["arbitrum"],
-    walletChains: [],
+    walletChains: opts.wallet ? ["arbitrum"] : [],
+    // Paying in the settlement token itself needs no route, so no node is asked.
+    ...(opts.wallet ? { walletTx: (p: Parameters<typeof buildWalletTx>[1]) => buildWalletTx({} as never, p) } : {}),
     slippageBps: 50,
     adminToken: ADMIN,
     production: false,

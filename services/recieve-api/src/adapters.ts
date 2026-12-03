@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { readFileSync } from "node:fs";
 import { request } from "node:https";
-import type { AddressScreeningPort, ChainId, ForwardPlan, SignerPort, Token } from "@recieve/core";
+import type { AddressScreeningPort, ChainId, ForwardPlan, SignerPort, Token, TunnelIntent } from "@recieve/core";
 import type { Resolver, SqlClient, WebhookTransport } from "@recieve/engine";
 
 /* ---------- signer ---------- */
@@ -22,6 +22,8 @@ export class HttpSigner implements SignerPort {
     private readonly fetchImpl: typeof fetch = fetch,
     /** Builds the exact swap from a fresh live quote. The signer re-checks it (verifySwap) before signing. */
     private readonly prepare?: (r: { chain: ChainId; from: Token; to: Token; amountIn: bigint; minOut: bigint; recipient: string }) => Promise<PreparedSwap>,
+    /** Builds the relayer's push for a tunnel forwarder. The signer decodes it before paying the network fee. */
+    private readonly prepareFlush?: (r: { chain: ChainId; intent: TunnelIntent; tokenIn: Token; amountIn: bigint; minOut: bigint }) => Promise<{ to: string; data: string; value: bigint }>,
   ) {
     if (!/^https:\/\//.test(url)) throw new Error("signer URL must be https");
     if (key.length < 32) throw new Error("signer key too short");
@@ -52,6 +54,16 @@ export class HttpSigner implements SignerPort {
   }
   forward(plan: ForwardPlan) {
     return this.post("/v1/forward", plan);
+  }
+  /**
+   * The relayer key pays only the network fee. The signer checks the call is
+   * the factory's flush or flushSwap for exactly this intent and minimum:
+   * the contract itself can only pay the merchant and Recieve's fixed fee.
+   */
+  async flush(r: { idempotencyKey: string; chain: ChainId; intent: TunnelIntent; tokenIn: Token; amountIn: bigint; minOut: bigint }) {
+    if (!this.prepareFlush) throw new Error("tunnel payments aren't set up on this server");
+    const tx = await this.prepareFlush(r);
+    return this.post("/v1/relay", { idempotencyKey: r.idempotencyKey, chain: r.chain, intent: r.intent, tokenIn: r.tokenIn.address, amountIn: r.amountIn, minOut: r.minOut, tx });
   }
 }
 

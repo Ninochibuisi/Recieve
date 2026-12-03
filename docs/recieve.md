@@ -126,23 +126,46 @@ API ──► signed webhook checkout.session.completed ──► merchant fulfi
 
 The merchant fulfils an order **only** from the signed webhook, or by looking the session up from its server. The browser message `completed` updates the screen and nothing else, because a customer can forge it.
 
-## Router contract (wallet mode)
+## The tunnel: Recieve never holds the money
 
-One small contract per EVM chain. It must hold nothing between transactions. Spec for phase 1; it ships only after an external audit.
+Two small contracts per EVM chain, in `packages/recieve-contracts`. Neither has an owner, an upgrade path, a pause switch or any way to withdraw. The fee is a constant in the bytecode: **0.5%** (`FEE_BPS = 50`), rounded down, taken in the same step that pays the merchant. The same constant is `FEE_BPS` in `@recieve/core`, so the quote, the contract and the books always agree.
 
-`pay(ref, merchant, settlementToken, merchantAmount, feeAmount, deadline, payToken, payAmount, swapTarget, swapData)`
+### Wallet payments: `RecieveRouter`
 
-Invariants:
+The customer's own transaction pays the merchant directly.
 
-1. Reverts after `deadline` (the quote expiry).
-2. `swapTarget` must be on an owner-managed allowlist of conversion venues. No arbitrary calls.
-3. Pulls exactly `payAmount` of `payToken` from the payer, using a permit or an exact approval, never unlimited.
-4. Measures the settlement token by **balance difference**, never by what the venue returns. Reverts if the difference is less than `merchantAmount + feeAmount`.
-5. Pays `merchantAmount` to `merchant` and `feeAmount` to the fee address, then returns every leftover of both tokens to the payer. That leftover is the unused price buffer.
-6. Emits `Paid(ref, payer, merchant, token, merchantAmount, feeAmount)`.
-7. Reentrancy guard, no upgradability without a timelock, pause switch for new payments only.
+- `pay(payment)`: the customer pays in the merchant's own token. The router pulls `amount` from the customer straight to the merchant (less the fee) and to the fee address. It never holds anything.
+- `payWithSwap(payment, tokenIn, amountIn, path)`: any other coin, or the network's own coin (`tokenIn` zero, sent as value and wrapped). One conversion through the exchange's router, which must return at least `amount` or the whole transaction reverts and the customer keeps their coin. The route must start at `tokenIn` and end at the merchant's token.
+- A payment can be made once, keyed on the whole payment (ref, merchant, token, amount). A stranger who copies a ref from a pending transaction can't block it by paying themselves first.
+- Reverts after the quote's `deadline`. Approvals the checkout asks for are exact, never unlimited.
+- Emits `Paid(ref, payer, merchant, token, merchantAmount, feeAmount)`. Recieve accepts it only from the router it deployed, for the expected merchant, token and amount, at full depth.
 
-Recieve accepts a `Paid` event only from the router address it deployed (`wrong_emitter` in `evaluateWalletPayment`), because anyone can emit a look-alike event from another contract.
+`POST /v1/checkout/pay-tx` returns the approvals and the router call for the checkout's live wallet quote, ready for the customer's wallet to sign.
+
+### Address payments: forwarders
+
+A checkout paid by sending to an address gets a one-time **forwarder** address. It is computed ahead of time from the factory, the checkout's ref, the merchant's address and the merchant's token (`forwarderAddress` in `@recieve/chain`). Nothing is deployed until money arrives.
+
+- `RecieveForwarderFactory.flush(intent)`: anyone may call. Deploys the forwarder if needed and sends its whole balance of the merchant's token to the merchant, less the fee.
+- `flushSwap(intent, tokenIn, path, minOut)`: only Recieve's relayer or the merchant. Converts the other token on the way, for at least `minOut`.
+- `rescue(intent, token)`: only the merchant. Takes a token with no conversion route as it is, less the fee. It can only go to the merchant.
+- The forwarder only passes tokens on. A checkout paying in a network's own coin uses an ordinary address instead.
+
+A merchant address still in its 24-hour change wait is never baked into a forwarder; that checkout uses the ordinary path. Settlement to another chain also uses the ordinary path.
+
+### How the server settles a tunnel payment
+
+1. The deposit to the forwarder is final (`paid`).
+2. The engine asks the signer's relayer to push it on (`signer.flush`, key `flush:<session id>`). The relayer key pays only the network fee and holds nothing.
+3. The session settles only on transfers **out of this checkout's forwarder, to the merchant, in our own push transaction**, that succeeded, are on the canonical chain and are deep enough. Then `payout.settled` is sent with `"direct": true`.
+
+### The signer's relay endpoint
+
+`POST /v1/relay`, HMAC-signed like the others: `{ idempotencyKey, chain, intent, tokenIn, amountIn, minOut, tx }`. The signer must decode `tx` and refuse unless it is a call to the configured factory's `flush` or `flushSwap` for exactly this `intent` and `minOut`, with no value.
+
+### Configuration
+
+`RECIEVE_ROUTER_<CHAIN>` and `RECIEVE_TUNNEL_FACTORY_<CHAIN>`. Leave both empty until the contracts have had an external audit and are deployed. Without them every payment uses the earlier custodial path.
 
 ## Security model
 
@@ -206,7 +229,7 @@ Amounts are integer cents in the API and integer base units on chain. Floats nev
 ## Open decisions
 
 - **Licensing for deposit mode.** It depends on where Recieve is incorporated. Deposit mode stays off in production until this is settled.
-- **Fee.** The fee is in basis points of the settlement amount, and the level isn't set yet. In deposit mode, the fee also has to cover stablecoin-to-stablecoin conversion, since customers are quoted at par.
+- **Fee.** Set: 0.5% of the settlement amount, fixed in the contracts and in `FEE_BPS`. In deposit mode it also covers stablecoin-to-stablecoin conversion, since customers are quoted at par.
 - **Conversion venues** for the router allowlist and the signer.
 - **Who absorbs conversion loss** in deposit mode when a volatile token arrives after its quote expires. Today it is converted at market and the session is decided on the result (`pending_conversion`).
 - **Separate repo.** Recieve lives here for now. Move it out if it gets its own team or release cycle.

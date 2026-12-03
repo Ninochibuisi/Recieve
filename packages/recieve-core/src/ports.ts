@@ -51,4 +51,21 @@ export interface SignerPort {
    */
   convert(request: { idempotencyKey: string; chain: ChainId; from: Token; to: Token; amountIn: bigint; minOut: bigint; recipient: string; vault?: number }): Promise<{ txHash: string }>;
   forward(plan: ForwardPlan): Promise<{ txHash: string }>;
+  /**
+   * Tunnel payments: asks the relayer key (network fees only, it holds no
+   * customer money) to push what arrived at a one-time forwarder address on
+   * to the merchant, converting `tokenIn` for at least `minOut` first when it
+   * isn't the merchant's own token. The contract only ever pays the merchant
+   * and Recieve's fixed fee.
+   */
+  flush?(request: { idempotencyKey: string; chain: ChainId; intent: TunnelIntent; tokenIn: Token; amountIn: bigint; minOut: bigint }): Promise<{ txHash: string }>;
+}
+
+/** What a one-time forwarder address is for: this checkout, this merchant, this token. */
+export type TunnelIntent = { ref: string; merchant: string; token: string };
+
+/** Payments that go straight to the merchant through the tunnel contracts. */
+export interface TunnelPort {
+  /** The one-time forwarder address for this intent on `chain`, or null when the chain has no tunnel. */
+  address(chain: ChainId, intent: TunnelIntent): string | null;
 }

@@ -42,6 +42,7 @@ import {
   parseApiKey,
   paymentUri,
   planForward,
+  canForwardTo,
   rejectionMessage,
   requestFingerprint,
   requiredSettlement,
@@ -72,6 +73,8 @@ import {
   type SignerPort,
   type Token,
   type TokenScreeningPort,
+  type TunnelIntent,
+  type TunnelPort,
   type VaultPort,
   type WebhookEvent,
   type WebhookEventType,
@@ -129,6 +132,12 @@ export type EnginePorts = {
    * chain. Without it, every company shares the hot wallet.
    */
   vaults?: VaultPort;
+  /**
+   * Tunnel payments: one-time forwarder addresses whose contract can only pay
+   * the merchant (and Recieve's fixed fee). Where a chain has a tunnel,
+   * address payments use it and Recieve never holds the money.
+   */
+  tunnel?: TunnelPort;
 };
 
 export type EngineConfig = {
@@ -240,6 +249,8 @@ export type Session = {
   payTo?: string;
   /** The company wallet this payment is converted into and paid out from. */
   vault?: number;
+  /** Paid through a one-time forwarder straight to the merchant; Recieve never holds it. */
+  tunnel?: { chain: ChainId; intent: TunnelIntent; transfers: ChainTransfer[] };
   /** "chain:address" of the deposit address, once one is assigned. */
   depositKey?: string;
   quote?: SessionQuote;
@@ -249,7 +260,7 @@ export type Session = {
   progress?: { have: number; need: number };
   /** Confirmed value received so far, for short payments. */
   receivedCents?: number;
-  conversion?: { hashes: string[]; attempts: number; amountIn: bigint; realizedOut?: bigint };
+  conversion?: { hashes: string[]; attempts: number; amountIn: bigint; realizedOut?: bigint; minOut?: bigint };
   forward?: {
     plan?: ForwardPlan;
     hashes: string[];
@@ -593,7 +604,10 @@ export class RecieveEngine {
     if (!c) throw new EngineError("INVALID_REQUEST", "unknown network");
     if (pick.mode === "wallet" && (!c.walletMode || !this.cfg.routers[pick.chain])) throw new EngineError("QUOTE_REFUSED", "Paying from a connected wallet isn't available on this network. Send to an address instead.");
     if (!isCheckoutChain(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This network isn't available for payments. Pick another one.");
-    if (pick.mode === "deposit" && !this.walletFor(pick.chain, s.vault)) throw new EngineError("QUOTE_REFUSED", "This network isn't available right now. Try another one.");
+    const m = (await this.store.getMerchant(s.merchantId)) as Merchant;
+    // A forwarder only passes tokens on: a native coin sent to one could never be moved.
+    const tunnel = pick.mode === "deposit" && pick.token !== NATIVE ? this.tunnelIntent(s, m, pick.chain, now) : null;
+    if (pick.mode === "deposit" && !tunnel && !this.walletFor(pick.chain, s.vault)) throw new EngineError("QUOTE_REFUSED", "This network isn't available right now. Try another one.");
 
     const facts = await this.ports.tokens.facts(pick.chain, pick.token);
     if (!facts) throw new EngineError("QUOTE_REFUSED", "We couldn't find that token on this network.");
@@ -632,13 +646,17 @@ export class RecieveEngine {
     if (pick.mode === "deposit") {
       // Reuse the address if this session already has one on this chain.
       const existing = s.quote?.mode === "deposit" && s.quote.token.chain === pick.chain ? s.quote.depositAddress : undefined;
-      const address = existing ?? (await this.ports.deposits.allocate(pick.chain, s.id)).address;
+      // Through the tunnel the address is the checkout's own forwarder, worked out from the contract.
+      const address = existing ?? (tunnel ? (this.ports.tunnel?.address(pick.chain, tunnel) as string) : (await this.ports.deposits.allocate(pick.chain, s.id)).address);
+      if (!existing) {
+        if (tunnel) s.tunnel = { chain: pick.chain, intent: tunnel, transfers: [] };
+        else delete s.tunnel;
+      }
       // One address, one checkout, ever. The database refuses a second owner too; this says why.
       const owner = await this.store.sessionIdBy("deposit", `${pick.chain}:${normalizeKey(pick.chain, address)}`);
       if (owner && owner !== s.id) throw new EngineError("BUSY", "couldn't assign a fresh address; try again");
       q.depositAddress = address;
-      const merchant = (await this.store.getMerchant(s.merchantId)) as Merchant;
-      q.uri = paymentUri({ token: payToken, to: address, amount: q.payAmount, label: merchant.name });
+      q.uri = paymentUri({ token: payToken, to: address, amount: q.payAmount, label: m.name });
       s.depositKey = `${pick.chain}:${normalizeKey(pick.chain, address)}`;
     }
     s.quote = q;
@@ -650,6 +668,36 @@ export class RecieveEngine {
       throw err;
     }
     return this.view(s);
+  }
+
+  /**
+   * What the customer's wallet must send for the current wallet quote: the
+   * router payment, fixed by the server. The router pays the merchant and
+   * Recieve's fee in the customer's own transaction.
+   */
+  async walletPayment(clientToken: string): Promise<{ chain: ChainId; router: string; ref: string; merchant: string; token: string; amount: bigint; deadline: number; tokenIn: Token; amountIn: bigint }> {
+    const id = await this.sessionIdByToken(clientToken);
+    const s = (await this.store.getSession(id))?.value;
+    if (!s) throw new EngineError("NOT_FOUND", "checkout not found");
+    const q = s.quote;
+    if (!q || q.mode !== "wallet") throw new EngineError("INVALID_REQUEST", "pick a token to pay from your wallet first");
+    if (s.state !== "awaiting_payment") throw new EngineError("SESSION_CLOSED", "this checkout can't take a payment now");
+    const now = this.ports.clock.now();
+    if (now >= q.expiresAt) throw new EngineError("QUOTE_REFUSED", "This price has expired. Pick the token again.");
+    const router = this.cfg.routers[q.token.chain];
+    if (!router) throw new EngineError("QUOTE_REFUSED", "Paying from a connected wallet isn't available on this network.");
+    const m = (await this.store.getMerchant(s.merchantId)) as Merchant;
+    return {
+      chain: q.token.chain,
+      router,
+      ref: s.ref,
+      merchant: s.payTo ?? m.settlement.address,
+      token: s.settlementToken.address,
+      amount: q.minOut,
+      deadline: Math.floor(q.expiresAt.getTime() / 1000),
+      tokenIn: q.token,
+      amountIn: q.payAmount,
+    };
   }
 
   /* ---------- chain events in ---------- */
@@ -753,7 +801,10 @@ export class RecieveEngine {
       if (q.mode === "wallet") this.evaluateWallet(s, q, now, (await this.store.getMerchant(s.merchantId)) as Merchant);
       else await this.evaluateDeposits(s, q, now);
     }
-    if (q.mode === "deposit") {
+    if (q.mode === "deposit" && s.tunnel) {
+      if (s.state === "paid") await this.startTunnel(s, q);
+      if (s.state === "converting") this.finishTunnel(s);
+    } else if (q.mode === "deposit") {
       if (s.state === "paid") await this.startConversion(s, q);
       if (s.state === "converting") this.finishConversion(s);
       if (s.state === "forwarding") await this.forward(s, now);
@@ -870,6 +921,75 @@ export class RecieveEngine {
   async watchedDepositKeys(): Promise<string[]> {
     const retireBefore = new Date(this.ports.clock.now().getTime() - this.cfg.lateWindowSeconds * 1000);
     return this.store.watchedDepositKeys(retireBefore);
+  }
+
+  /**
+   * The tunnel is used when this chain has one, the payment settles on the
+   * same chain, and the merchant's address is past its 24-hour wait. The
+   * forwarder fixes the destination for good, so a just-changed address is
+   * never baked into one.
+   */
+  private tunnelIntent(s: Session, m: Merchant, chain: ChainId, now: Date): TunnelIntent | null {
+    if (!this.ports.tunnel || !this.ports.signer.flush) return null;
+    if (s.settlementToken.chain !== chain) return null;
+    if (!canForwardTo(m.settlement, now)) return null;
+    const intent = { ref: s.ref, merchant: s.payTo ?? m.settlement.address, token: s.settlementToken.address };
+    return this.ports.tunnel.address(chain, intent) ? intent : null;
+  }
+
+  /** Asks the relayer to push the payment on. It can only reach the merchant; Recieve's fee is split off on chain. */
+  private async startTunnel(s: Session, q: SessionQuote): Promise<void> {
+    const conv = s.conversion as NonNullable<Session["conversion"]>;
+    const t = s.tunnel as NonNullable<Session["tunnel"]>;
+    if (conv.hashes.length > 0) return;
+    const same = isSameToken(q.token, s.settlementToken);
+    const minOut = same ? conv.amountIn : conv.amountIn >= q.payAmount ? q.minOut : (q.minOut * conv.amountIn) / q.payAmount;
+    try {
+      const flush = this.ports.signer.flush as NonNullable<SignerPort["flush"]>;
+      const { txHash } = await flush({ idempotencyKey: `flush:${s.id}`, chain: t.chain, intent: t.intent, tokenIn: q.token, amountIn: conv.amountIn, minOut });
+      conv.hashes.push(txHash);
+      conv.minOut = minOut;
+      this.apply(s, "conversion_started");
+    } catch (err) {
+      this.signerFailure(s, conv, err);
+    }
+  }
+
+  /**
+   * Settled when the chain shows the merchant's own token leaving the
+   * forwarder for the merchant, in the transaction we asked for, at depth.
+   */
+  private finishTunnel(s: Session): void {
+    const conv = s.conversion as NonNullable<Session["conversion"]>;
+    const t = s.tunnel as NonNullable<Session["tunnel"]>;
+    const forwarder = (s.quote as SessionQuote).depositAddress as string;
+    const ours = new Set(conv.hashes.map((h) => h.toLowerCase()));
+    const need = splitFee(conv.minOut ?? 0n, this.cfg.feeBps).merchant;
+    const hits = t.transfers.filter(
+      (x) => ours.has(x.txHash.toLowerCase()) && x.canonical && x.succeeded && sameAddress(t.chain, x.token, t.intent.token) && sameAddress(t.chain, x.from, forwarder),
+    );
+    const toMerchant = hits.filter((x) => sameAddress(t.chain, x.to, t.intent.merchant));
+    const paid = toMerchant.reduce((a, x) => a + x.amount, 0n);
+    const fee = hits.filter((x) => !sameAddress(t.chain, x.to, t.intent.merchant)).reduce((a, x) => a + x.amount, 0n);
+    const depth = toMerchant.reduce((d, x) => Math.min(d, x.depth), Number.MAX_SAFE_INTEGER);
+    if (toMerchant.length === 0 || paid < need || depth < CHAINS[t.chain].confirmations) return;
+    conv.realizedOut = paid + fee;
+    this.apply(s, "conversion_done");
+    if (this.apply(s, "forward_confirmed")) {
+      this.emit(s, "payout.settled", { chain: t.chain, to: t.intent.merchant, amount: paid.toString(), fee: fee.toString(), tx_hash: toMerchant[0]?.txHash, direct: true });
+    }
+  }
+
+  /** A transfer inside a tunnel push we asked for, read from the chain by transaction hash. */
+  async ingestTunnelTransfer(sessionId: string, x: ChainTransfer): Promise<boolean> {
+    const s = await this.mutate(sessionId, (s) => {
+      if (!s.tunnel) return false;
+      const i = s.tunnel.transfers.findIndex((y) => y.txHash === x.txHash && y.logIndex === x.logIndex);
+      if (i >= 0) s.tunnel.transfers[i] = x;
+      else s.tunnel.transfers.push(x);
+      return true;
+    });
+    return !!s?.tunnel;
   }
 
   private async startConversion(s: Session, q: SessionQuote): Promise<void> {

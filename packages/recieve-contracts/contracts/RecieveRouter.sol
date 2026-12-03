@@ -25,8 +25,14 @@ contract RecieveRouter is RecieveFee, OneAtATime {
     address public immutable swapRouter;
     address public immutable weth;
 
-    /// Each checkout can be paid once. A second attempt reverts, so a double click can't charge twice.
+    /// Each payment can be made once. A second attempt reverts, so a double click can't charge twice.
+    /// The key is the whole payment, not the checkout alone: a stranger who copies a checkout's ref
+    /// from a pending transaction can't block it by paying a token amount to themselves first.
     mapping(bytes32 => bool) public paid;
+
+    function paymentKey(Payment calldata p) public pure returns (bytes32) {
+        return keccak256(abi.encode(p.ref, p.merchant, p.token, p.amount));
+    }
 
     event Paid(bytes32 indexed ref, address indexed payer, address indexed merchant, address token, uint256 merchantAmount, uint256 feeAmount);
 
@@ -76,7 +82,8 @@ contract RecieveRouter is RecieveFee, OneAtATime {
     function _open(Payment calldata p) private {
         require(block.timestamp <= p.deadline, "price expired");
         require(p.merchant != address(0) && p.token != address(0) && p.amount > 0, "bad payment");
-        require(!paid[p.ref], "already paid");
-        paid[p.ref] = true;
+        bytes32 key = paymentKey(p);
+        require(!paid[key], "already paid");
+        paid[key] = true;
     }
 }

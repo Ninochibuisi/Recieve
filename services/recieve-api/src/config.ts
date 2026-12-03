@@ -22,6 +22,12 @@ export type Config = {
    */
   vaultXpubs: Partial<Record<ChainId, string>>;
   routers: Partial<Record<ChainId, string>>;
+  /**
+   * Tunnel forwarder factory per chain. Where set, address payments go to a
+   * one-time forwarder that can only pay the merchant, and Recieve never
+   * holds the money.
+   */
+  tunnels: Partial<Record<ChainId, string>>;
   signerUrl: string | null;
   signerKey: string | null;
   blocklistFile: string | null;
@@ -102,6 +108,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     }
   }
   for (const [c, x] of Object.entries(xpubs)) if (/^[xtyz]prv/.test(x)) throw new Error(`RECIEVE_XPUB_${c.toUpperCase()} is a private key: give the server an xpub only`);
+  for (const [k, v] of [...Object.entries(per("RECIEVE_ROUTER")), ...Object.entries(per("RECIEVE_TUNNEL_FACTORY"))]) if (!/^0x[0-9a-fA-F]{40}$/.test(v)) throw new Error(`the contract address for ${k} must be a 0x address`);
   for (const [c, x] of Object.entries(vaultXpubs)) if (/^[xtyz]prv/.test(x)) throw new Error(`RECIEVE_VAULT_XPUB_${c.toUpperCase()} is a private key: give the server an xpub only`);
   return {
     production,
@@ -113,6 +120,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     hotWallets,
     vaultXpubs,
     routers: per("RECIEVE_ROUTER"),
+    tunnels: per("RECIEVE_TUNNEL_FACTORY"),
     signerUrl: env.RECIEVE_SIGNER_URL || null,
     signerKey: env.RECIEVE_SIGNER_KEY || null,
     blocklistFile: env.RECIEVE_BLOCKLIST_FILE || null,
