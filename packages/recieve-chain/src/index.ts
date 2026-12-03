@@ -23,3 +23,4 @@ export function defaultRpcs(endpoints = DEFAULT_ENDPOINTS): Partial<Record<Chain
   return Object.fromEntries(Object.entries(endpoints).map(([c, e]) => [c, new JsonRpc(e as string[], { maxBytes: 8_000_000 })])) as Partial<Record<ChainId, JsonRpc>>;
 }
 export * from "./swap.js";
+export * from "./tunnel.js";

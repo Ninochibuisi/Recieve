@@ -82,6 +82,13 @@ export function buildQuote(req: QuoteRequest): QuoteResult {
 
 export type FeeSplit = { gross: bigint; fee: bigint; merchant: bigint };
 
+/**
+ * Recieve's fee: 0.5% of what the merchant receives. The same number is fixed
+ * in the payment contracts' code (FEE_BPS), so it can't drift: a test checks
+ * the two match.
+ */
+export const FEE_BPS = 50;
+
 /** Recieve's fee is taken from the settlement amount, rounded down. */
 export function splitFee(gross: bigint, feeBps: number): FeeSplit {
   if (gross < 0n) throw new RangeError("negative amount");

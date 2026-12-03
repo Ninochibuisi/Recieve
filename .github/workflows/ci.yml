@@ -28,6 +28,8 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      # The committed contract bytecode must be what the sources compile to.
+      - run: pnpm --filter @recieve/contracts build && git diff --exit-code packages/recieve-contracts/src/artifacts.json
 
   browser:
     name: Checkout and dashboard in a browser

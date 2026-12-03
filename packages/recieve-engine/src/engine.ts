@@ -53,6 +53,7 @@ import {
   take,
   transition,
   verifyApiKey,
+  FEE_BPS,
   LIMITS,
   type AddressScreeningPort,
   type Bucket,
@@ -170,7 +171,7 @@ export type EngineConfig = {
 };
 
 export const DEFAULT_CONFIG: Omit<EngineConfig, "pepper" | "checkoutBase" | "routers" | "hotWallets"> = Object.freeze({
-  feeBps: 50,
+  feeBps: FEE_BPS,
   slippageBps: 50,
   maxPriceImpactBps: 100,
   walletQuoteSeconds: 120,
