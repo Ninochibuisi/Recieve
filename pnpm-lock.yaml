@@ -21,7 +21,7 @@ importers:
         specifier: ^5.8.3
         version: 5.9.3
 
-  apps/covanto-admin:
+  apps/recieve-admin:
     dependencies:
       '@fontsource-variable/inter':
         specifier: 5.3.0
@@ -42,12 +42,12 @@ importers:
         specifier: 19.3.1
         version: 19.3.1(react@19.3.1)
     devDependencies:
-      '@covanto/api':
+      '@recieve/api':
         specifier: workspace:*
-        version: link:../../services/covanto-api
-      '@covanto/engine':
+        version: link:../../services/recieve-api
+      '@recieve/engine':
         specifier: workspace:*
-        version: link:../../packages/covanto-engine
+        version: link:../../packages/recieve-engine
       '@electric-sql/pglite':
         specifier: 0.5.16
         version: 0.5.16
@@ -67,14 +67,14 @@ importers:
         specifier: 8.3.8
         version: 8.3.8(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)
 
-  apps/covanto-checkout:
+  apps/recieve-checkout:
     dependencies:
-      '@covanto/core':
+      '@recieve/core':
         specifier: workspace:*
-        version: link:../../packages/covanto-core
-      '@covanto/js':
+        version: link:../../packages/recieve-core
+      '@recieve/js':
         specifier: workspace:*
-        version: link:../../packages/covanto-js
+        version: link:../../packages/recieve-js
       '@fontsource-variable/inter':
         specifier: 5.3.0
         version: 5.3.0
@@ -113,11 +113,11 @@ importers:
         specifier: 8.3.8
         version: 8.3.8(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)
 
-  packages/covanto-chain:
+  packages/recieve-chain:
     dependencies:
-      '@covanto/core':
+      '@recieve/core':
         specifier: workspace:*
-        version: link:../covanto-core
+        version: link:../recieve-core
       '@noble/curves':
         specifier: 2.4.0
         version: 2.4.0
@@ -135,7 +135,7 @@ importers:
         specifier: 2.4.0
         version: 2.4.0
 
-  packages/covanto-core:
+  packages/recieve-core:
     dependencies:
       '@noble/hashes':
         specifier: 1.8.0
@@ -145,42 +145,42 @@ importers:
         specifier: 23.0.0
         version: 23.0.0
 
-  packages/covanto-engine:
+  packages/recieve-engine:
     dependencies:
-      '@covanto/core':
+      '@recieve/core':
         specifier: workspace:*
-        version: link:../covanto-core
+        version: link:../recieve-core
     devDependencies:
       '@electric-sql/pglite':
         specifier: 0.5.16
         version: 0.5.16
 
-  packages/covanto-js:
+  packages/recieve-js:
     dependencies:
-      '@covanto/core':
+      '@recieve/core':
         specifier: workspace:*
-        version: link:../covanto-core
+        version: link:../recieve-core
 
-  packages/covanto-node:
+  packages/recieve-node:
     devDependencies:
-      '@covanto/api':
+      '@recieve/api':
         specifier: workspace:*
-        version: link:../../services/covanto-api
-      '@covanto/core':
+        version: link:../../services/recieve-api
+      '@recieve/core':
         specifier: workspace:*
-        version: link:../covanto-core
+        version: link:../recieve-core
 
-  services/covanto-api:
+  services/recieve-api:
     dependencies:
-      '@covanto/chain':
+      '@recieve/chain':
         specifier: workspace:*
-        version: link:../../packages/covanto-chain
-      '@covanto/core':
+        version: link:../../packages/recieve-chain
+      '@recieve/core':
         specifier: workspace:*
-        version: link:../../packages/covanto-core
-      '@covanto/engine':
+        version: link:../../packages/recieve-core
+      '@recieve/engine':
         specifier: workspace:*
-        version: link:../../packages/covanto-engine
+        version: link:../../packages/recieve-engine
       '@electric-sql/pglite':
         specifier: 0.5.16
         version: 0.5.16

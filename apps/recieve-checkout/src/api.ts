@@ -1,0 +1,97 @@
+/**
+ * What the checkout page needs from the Recieve API. The page holds no
+ * secrets: it knows only its session's client token, and every amount it
+ * shows comes from the server.
+ */
+import type { ChainId } from "@recieve/core/catalog";
+import type { Eip1193Provider } from "./wallet/wallet";
+
+export type Mode = "wallet" | "deposit";
+
+export type Network = {
+  id: ChainId;
+  name: string;
+  walletMode: boolean;
+  /** What sending here usually costs the customer. */
+  fee: "low" | "medium" | "high";
+  /** Typical time to confirm a payment of this size. */
+  etaSeconds: number;
+};
+
+export type PayOption = {
+  id: string;
+  chain: ChainId;
+  chainName: string;
+  address: string;
+  symbol: string;
+  name: string;
+  decimals: number;
+  stable: boolean;
+  popular: boolean;
+  modes: Mode[];
+};
+
+export type SessionView = {
+  id: string;
+  merchantName: string;
+  /** Verified domain, shown so the customer can see exactly who they pay. */
+  merchantDomain: string;
+  reference: string;
+  amountCents: number;
+  settlement: { symbol: string; chainName: string };
+  networks: Network[];
+  options: PayOption[];
+  returnUrl: string;
+};
+
+export type QuoteView = {
+  id: string;
+  option: PayOption;
+  mode: Mode;
+  /** Base units, as a string: bigint does not cross JSON. */
+  payAmount: string;
+  /** Price of one whole token in micro-dollars, for the rate line. */
+  unitPriceMicroUsd: string;
+  direct: boolean;
+  bufferBps: number;
+  expiresAt: number;
+  /** Deposit mode only. */
+  depositAddress?: string;
+  /** Wallet link for the QR code; null on networks without a standard. */
+  uri?: string | null;
+  /** When this address stops being offered (epoch ms). It belongs to this checkout only. */
+  addressExpiresAt?: number | null;
+};
+
+export type Progress =
+  | { step: "awaiting" }
+  | { step: "signing" }
+  | { step: "detected"; at: number }
+  | { step: "confirming"; have: number; need: number; etaSeconds: number; detectedAt: number }
+  | { step: "completed"; txHash: string; paidAt: number; detectedAt: number }
+  | { step: "review" }
+  | { step: "expired" }
+  | {
+      step: "underpaid";
+      receivedCents: number;
+      missingCents: number;
+      /** Where to send the rest, when the order can still be finished. */
+      topUp?: { address: string; symbol: string; chainName: string };
+    };
+
+export type TokenCheck = { ok: true; option: PayOption } | { ok: false; message: string };
+
+export interface CheckoutApi {
+  session(): Promise<SessionView>;
+  quote(optionId: string, mode: Mode): Promise<QuoteView>;
+  /**
+   * Wallet mode: builds the router payment for this quote and asks the
+   * customer's own wallet to send it. Rejects with the wallet's error (code
+   * 4001 when the customer declines). Returns the transaction hash.
+   */
+  payFromWallet(quoteId: string, wallet: { provider: Eip1193Provider; account: string }, onStage: (stage: "approving" | "sent") => void): Promise<string>;
+  /** Pushes progress until the session ends. Returns an unsubscribe. */
+  watch(quoteId: string, onProgress: (p: Progress) => void): () => void;
+  /** Wallet mode: any token, by contract address. */
+  checkToken(chain: ChainId, address: string): Promise<TokenCheck>;
+}

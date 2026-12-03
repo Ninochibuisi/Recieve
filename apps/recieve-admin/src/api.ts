@@ -1,0 +1,147 @@
+/** The dashboard's only way to the server: same origin, cookie session, its own header on every change. */
+import { browserSupportsWebAuthn, startAuthentication, startRegistration, type PublicKeyCredentialCreationOptionsJSON, type PublicKeyCredentialRequestOptionsJSON } from "@simplewebauthn/browser";
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export type Project = {
+  id: string;
+  name: string;
+  domain: string;
+  webhookUrl: string;
+  allowedOrigins: string[];
+  keyId: string;
+  webhookSecrets: number;
+  settlement: { chain: string; chainName: string; symbol: string; address: string; usableFrom: string };
+  freshAddresses: boolean;
+  paused: boolean;
+  createdAt: string | null;
+  payments30d?: number;
+  lastPaymentAt?: string | null;
+};
+
+export type SessionRow = { id: string; reference: string; amountCents: number; state: string; createdAt: string; paidWith: { chain: string; symbol: string; mode: string } | null; txHash: string | null };
+export type PayoutRow = { id: string; status: string; chain: string; symbol: string; to: string; amountCents: number; reference: string; createdAt: string; txHash: string | null; failure: string | null };
+export type Delivery = { id: string; type: string; created: number; status: "pending" | "delivered" | "dead"; attempts: number; lastError: string | null };
+export type Detail = {
+  project: Project;
+  sessions: SessionRow[];
+  balances: { chain: string; token: string; symbol: string; available: string; reserved: string }[];
+  payouts: PayoutRow[];
+  destinations: { id: string; chain: string; symbol: string; address: string; label?: string; usableFrom: string }[];
+  approvalKeySet: boolean;
+  deliveries: Delivery[];
+};
+export type Overview = {
+  projects: number;
+  paused: number;
+  payments24h: number;
+  settled7dCents: number;
+  open: number;
+  attention: { project: string; projectName: string; kind: string; id: string; note: string; at: string }[];
+  daily: { day: string; cents: number }[];
+};
+export type Activity = { at: string; action: string; by?: string; project?: string; detail?: string; ip: string };
+export type NewProject = { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: string; symbol: string; address: string; settlementXpub?: string };
+
+let onSignedOut: () => void = () => {};
+export const whenSignedOut = (fn: () => void) => (onSignedOut = fn);
+
+async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`/admin/api${path}`, {
+      method,
+      credentials: "same-origin",
+      headers: method === "POST" ? { "content-type": "application/json", "x-recieve-admin": "1" } : {},
+      body: body === undefined ? (method === "POST" ? "{}" : null) : JSON.stringify(body),
+    });
+  } catch {
+    throw new ApiError(0, "NETWORK", "Can't reach the server. Check your connection.");
+  }
+  const data = (await res.json().catch(() => null)) as { error?: { code: string; message: string } } | null;
+  if (!res.ok) {
+    if (res.status === 401 && !path.startsWith("/login") && data?.error?.message === "Sign in again.") onSignedOut();
+    throw new ApiError(res.status, data?.error?.code ?? "ERROR", data?.error?.message ?? "Something went wrong.");
+  }
+  return data as T;
+}
+
+export type Me = { signedIn: false } | { signedIn: true; mode: "full" | "recovery"; email: string };
+export type Security = { email: string; recoveryEmail: string | null; passkeys: { id: string; name: string; createdAt: string; lastUsedAt: string | null; synced: boolean }[]; recoveryCodesLeft: number; otherOwners: string[]; alerts: boolean };
+
+/* ---------- passkeys ---------- */
+
+/** Plain words for what browsers throw when a passkey prompt doesn't finish. */
+function passkeyError(e: unknown): ApiError {
+  if (e instanceof ApiError) return e;
+  const name = (e as { name?: string })?.name;
+  if (name === "NotAllowedError" || name === "AbortError") return new ApiError(0, "CANCELLED", "The passkey prompt was closed or timed out. Try again.");
+  if (name === "InvalidStateError") return new ApiError(0, "EXISTS", "This device already has a passkey here. Use another device or security key.");
+  if (name === "SecurityError") return new ApiError(0, "ORIGIN", "Passkeys only work on the dashboard's own address.");
+  return new ApiError(0, "PASSKEY", "This browser couldn't use a passkey. Try another browser or device.");
+}
+type Req = { flow: string; options: PublicKeyCredentialRequestOptionsJSON };
+type Reg = { flow: string; options: PublicKeyCredentialCreationOptionsJSON };
+async function touch(opts: Req) {
+  try {
+    return await startAuthentication({ optionsJSON: opts.options });
+  } catch (e) {
+    throw passkeyError(e);
+  }
+}
+async function create(opts: Reg) {
+  try {
+    return await startRegistration({ optionsJSON: opts.options });
+  } catch (e) {
+    throw passkeyError(e);
+  }
+}
+export const passkeysWork = () => browserSupportsWebAuthn();
+
+export const api = {
+  me: () => call<Me>("GET", "/me"),
+  signIn: async (email: string) => {
+    const o = await call<Req>("POST", "/login/options", { email });
+    return call<{ ok: true }>("POST", "/login/finish", { flow: o.flow, response: await touch(o) });
+  },
+  setupInfo: (token: string) => call<Reg & { email: string }>("POST", "/enroll/options", { token }),
+  setup: async (o: Reg, name: string) => call<{ ok: true }>("POST", "/enroll/finish", { flow: o.flow, response: await create(o), name }),
+  recover: (email: string, code: string, recoveryCode: string) => call<{ ok: true }>("POST", "/recover", { email, code, recoveryCode }),
+  /** A fresh passkey touch; returns a single-use proof for one change. */
+  stepUp: async () => {
+    const o = await call<Req>("POST", "/step-up/options");
+    return (await call<{ proof: string }>("POST", "/step-up/finish", { flow: o.flow, response: await touch(o) })).proof;
+  },
+  security: () => call<Security>("GET", "/security"),
+  addPasskey: async (name: string, proof?: string) => {
+    const o = await call<Reg>("POST", "/security/passkeys/options", proof ? { proof } : {});
+    return call<{ ok: true; signInAgain: boolean }>("POST", "/security/passkeys/finish", { flow: o.flow, response: await create(o), name });
+  },
+  removePasskey: (id: string, proof: string) => call<{ ok: true }>("POST", `/security/passkeys/${encodeURIComponent(id)}/remove`, { proof }),
+  setRecoveryEmail: (email: string | null, by: { proof: string } | { code: string }) => call<{ ok: true }>("POST", "/security/recovery-email", { email, ...by }),
+  newRecoveryCodes: (proof: string) => call<{ codes: string[] }>("POST", "/security/recovery-codes", { proof }),
+  logout: () => call<{ ok: true }>("POST", "/logout"),
+  overview: () => call<Overview>("GET", "/overview"),
+  options: () => call<{ publicUrl: string | null; settlement: { chain: string; chainName: string; symbol: string }[] }>("GET", "/options"),
+  projects: () => call<Project[]>("GET", "/projects"),
+  project: (id: string) => call<Detail>("GET", `/projects/${id}`),
+  create: (p: NewProject, proof: string) => call<{ project: Project; apiKey: string; webhookSecret: string }>("POST", "/projects", { ...p, proof }),
+  update: (id: string, p: { name?: string; webhookUrl?: string; allowedOrigins?: string[] }, proof: string) => call<Project>("POST", `/projects/${id}/update`, { ...p, proof }),
+  settlement: (id: string, address: string, proof: string) => call<Project>("POST", `/projects/${id}/settlement`, { address, proof }),
+  rotateKey: (id: string, proof: string) => call<{ apiKey: string }>("POST", `/projects/${id}/rotate-key`, { proof }),
+  rotateWebhookSecret: (id: string, proof: string) => call<{ webhookSecret: string }>("POST", `/projects/${id}/rotate-webhook-secret`, { proof }),
+  approvalKey: (id: string, proof: string) => call<{ approvalKey: string }>("POST", `/projects/${id}/approval-key`, { proof }),
+  pause: (id: string, paused: boolean, proof: string) => call<Project>("POST", `/projects/${id}/pause`, { paused, proof }),
+  redeliver: (id: string, event: string) => call<{ ok: true }>("POST", `/projects/${id}/webhooks/${event}/redeliver`),
+  approvePayout: (id: string, payout: string, approvalKey: string) => call<{ id: string; status: string }>("POST", `/projects/${id}/payouts/${payout}/approve`, { approvalKey }),
+  cancelPayout: (id: string, payout: string, proof: string) => call<{ id: string; status: string }>("POST", `/projects/${id}/payouts/${payout}/cancel`, { proof }),
+  activity: () => call<Activity[]>("GET", "/activity"),
+};

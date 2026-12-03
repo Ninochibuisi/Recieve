@@ -1,14 +1,14 @@
 {
-  "name": "covanto",
+  "name": "recieve",
   "version": "0.1.0",
   "private": true,
-  "description": "Covanto: private multi-asset crypto checkout",
+  "description": "Recieve: private multi-asset crypto checkout",
   "scripts": {
     "test": "pnpm -r test",
     "typecheck": "pnpm -r --if-present typecheck",
-    "build": "pnpm --filter @covanto/checkout --filter @covanto/admin build",
-    "e2e": "pnpm --filter @covanto/checkout e2e && pnpm --filter @covanto/admin e2e",
-    "covanto": "pnpm --silent --filter @covanto/api covanto"
+    "build": "pnpm --filter @recieve/checkout --filter @recieve/admin build",
+    "e2e": "pnpm --filter @recieve/checkout e2e && pnpm --filter @recieve/admin e2e",
+    "recieve": "pnpm --silent --filter @recieve/api recieve"
   },
   "devDependencies": {
     "@types/node": "^22.19.0",

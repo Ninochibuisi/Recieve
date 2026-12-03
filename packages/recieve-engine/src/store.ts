@@ -1,0 +1,420 @@
+/**
+ * Where the engine keeps its state.
+ *
+ * Two rules make this safe with several engine workers:
+ *  - Optimistic locking. Every session row has a version. A save says which
+ *    version it read; if someone else saved first, the save is refused
+ *    (ConflictError) and the caller reloads and retries. Two workers can
+ *    never both advance the same payment from the same state.
+ *  - Transactional outbox. Webhook events are written in the same
+ *    transaction as the session change that caused them, so an event is
+ *    never lost and never sent for a change that didn't commit.
+ *
+ * MemoryStore backs tests; SqlStore runs on Postgres (and PGlite in tests).
+ */
+import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
+import type { IdempotencyRecord, WebhookEvent } from "@recieve/core";
+import type { Merchant, Session } from "./engine.js";
+
+export type Outbox = {
+  id: string;
+  merchantId: string;
+  event: WebhookEvent;
+  attempts: number;
+  nextAt: Date;
+  status: "pending" | "delivered" | "dead";
+  lastError?: string;
+};
+
+export type Stored<T> = { value: T; version: number };
+
+export class ConflictError extends Error {
+  constructor(id: string) {
+    super(`session ${id} was changed by someone else`);
+    this.name = "ConflictError";
+  }
+}
+
+export interface EngineStore {
+  putMerchant(m: Merchant): Promise<void>;
+  getMerchant(id: string): Promise<Merchant | null>;
+  listMerchants(): Promise<Merchant[]>;
+  merchantByKeyId(keyId: string): Promise<Merchant | null>;
+
+  /** version null inserts; otherwise updates only if the row is still at that version. */
+  saveSession(s: Session, version: number | null, events: Outbox[]): Promise<number>;
+  getSession(id: string): Promise<Stored<Session> | null>;
+  sessionIdBy(index: "client_token" | "ref" | "deposit", key: string): Promise<string | null>;
+  /** A merchant's most recent sessions, newest first. */
+  sessionsFor(merchantId: string, limit: number): Promise<Session[]>;
+  /** Sessions that are not settled or refunded. */
+  openSessionIds(limit: number): Promise<string[]>;
+  /** "chain:address" deposit keys of sessions still waiting for or confirming a payment. */
+  /** Deposit addresses still watched. Closed checkouts that ended before `retireBefore` are retired. */
+  watchedDepositKeys(retireBefore?: Date): Promise<string[]>;
+
+  getIdempotency(key: string): Promise<IdempotencyRecord | null>;
+  putIdempotency(key: string, rec: IdempotencyRecord): Promise<void>;
+
+  /**
+   * Atomically claims due events for this worker: each claimed row's next
+   * attempt moves `leaseMs` into the future in the same step, so another
+   * worker can't take it. If this worker dies mid-send, the lease runs out
+   * and the event is retried (delivery is at least once; merchants
+   * de-duplicate on the event id).
+   */
+  claimOutbox(now: Date, limit: number, leaseMs: number): Promise<Outbox[]>;
+  /** Events not tied to a session change (payouts, balance credits). */
+  appendOutbox(events: Outbox[]): Promise<void>;
+  updateOutbox(o: Outbox): Promise<void>;
+  outboxFor(merchantId: string): Promise<Outbox[]>;
+}
+
+/* ---------- codec: JSON that keeps bigint and Date exact ---------- */
+
+export function encode(v: unknown): string {
+  return JSON.stringify(v, function (this: Record<string, unknown>, key, value) {
+    const raw = this[key];
+    if (typeof raw === "bigint") return { $b: raw.toString() };
+    if (raw instanceof Date) return { $d: raw.toISOString() };
+    return value;
+  });
+}
+
+export function decode<T>(text: string): T {
+  return JSON.parse(text, (_k, v) => {
+    if (v && typeof v === "object" && !Array.isArray(v)) {
+      const keys = Object.keys(v);
+      if (keys.length === 1 && keys[0] === "$b" && typeof v.$b === "string" && /^-?\d+$/.test(v.$b)) return BigInt(v.$b);
+      if (keys.length === 1 && keys[0] === "$d" && typeof v.$d === "string") return new Date(v.$d);
+    }
+    return v;
+  }) as T;
+}
+
+/** Index keys a session is found by. */
+export function sessionIndexes(s: Session): { client_token: string; ref: string; deposit: string | null } {
+  return { client_token: s.clientTokenHash, ref: s.ref, deposit: s.depositKey ?? null };
+}
+
+const TERMINAL = new Set(["settled", "refunded"]);
+
+/* ---------- in memory ---------- */
+
+export class MemoryStore implements EngineStore {
+  private merchants = new Map<string, string>();
+  private keyIndex = new Map<string, string>();
+  private sessions = new Map<string, { data: string; version: number; state: string }>();
+  private indexes = new Map<string, string>();
+  private idem = new Map<string, string>();
+  private outbox = new Map<string, string>();
+
+  async putMerchant(m: Merchant) {
+    for (const [k, id] of this.keyIndex) if (id === m.id) this.keyIndex.delete(k);
+    this.merchants.set(m.id, encode(m));
+    this.keyIndex.set(m.apiKey.keyId, m.id);
+  }
+  async getMerchant(id: string) {
+    const t = this.merchants.get(id);
+    return t ? decode<Merchant>(t) : null;
+  }
+  async merchantByKeyId(keyId: string) {
+    const id = this.keyIndex.get(keyId);
+    return id ? this.getMerchant(id) : null;
+  }
+  async listMerchants() {
+    return [...this.merchants.values()].map((t) => decode<Merchant>(t));
+  }
+  async sessionsFor(merchantId: string, limit: number) {
+    return [...this.sessions.values()].map((r) => decode<Session>(r.data)).filter((x) => x.merchantId === merchantId).sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()).slice(0, limit);
+  }
+
+  async saveSession(s: Session, version: number | null, events: Outbox[]) {
+    const cur = this.sessions.get(s.id);
+    if (version === null ? cur !== undefined : cur?.version !== version) throw new ConflictError(s.id);
+    const next = (version ?? 0) + 1;
+    for (const [kind, key] of Object.entries(sessionIndexes(s))) {
+      if (!key) continue;
+      const owner = this.indexes.get(`${kind}:${key}`);
+      if (owner && owner !== s.id) throw new Error(`${kind} already belongs to another session`);
+    }
+    this.sessions.set(s.id, { data: encode(s), version: next, state: s.state });
+    for (const [kind, key] of Object.entries(sessionIndexes(s))) if (key) this.indexes.set(`${kind}:${key}`, s.id);
+    for (const e of events) this.outbox.set(e.id, encode(e));
+    return next;
+  }
+  async getSession(id: string) {
+    const r = this.sessions.get(id);
+    return r ? { value: decode<Session>(r.data), version: r.version } : null;
+  }
+  async sessionIdBy(index: "client_token" | "ref" | "deposit", key: string) {
+    return this.indexes.get(`${index}:${key}`) ?? null;
+  }
+  async watchedDepositKeys(retireBefore?: Date) {
+    return [...this.sessions.values()]
+      .filter((r) => ["awaiting_payment", "confirming", "expired", "underpaid"].includes(r.state))
+      .map((r) => ({ state: r.state, s: decode<Session>(r.data) }))
+      .filter(({ state, s }) => stillWatched(state, s, retireBefore))
+      .map(({ s }) => s.depositKey)
+      .filter((k): k is string => !!k);
+  }
+  async openSessionIds(limit: number) {
+    return [...this.sessions.entries()].filter(([, r]) => !TERMINAL.has(r.state)).map(([id]) => id).slice(0, limit);
+  }
+
+  async getIdempotency(key: string) {
+    const t = this.idem.get(key);
+    return t ? decode<IdempotencyRecord>(t) : null;
+  }
+  async putIdempotency(key: string, rec: IdempotencyRecord) {
+    if (!this.idem.has(key)) this.idem.set(key, encode(rec));
+  }
+
+  async claimOutbox(now: Date, limit: number, leaseMs: number) {
+    const due = [...this.outbox.values()].map((t) => decode<Outbox>(t)).filter((o) => o.status === "pending" && o.nextAt <= now).slice(0, limit);
+    for (const o of due) this.outbox.set(o.id, encode({ ...o, nextAt: new Date(now.getTime() + leaseMs) }));
+    return due;
+  }
+  async updateOutbox(o: Outbox) {
+    this.outbox.set(o.id, encode(o));
+  }
+  async appendOutbox(events: Outbox[]) {
+    for (const e of events) if (!this.outbox.has(e.id)) this.outbox.set(e.id, encode(e));
+  }
+  async outboxFor(merchantId: string) {
+    return [...this.outbox.values()].map((t) => decode<Outbox>(t)).filter((o) => o.merchantId === merchantId);
+  }
+}
+
+/* ---------- encryption at rest ---------- */
+
+/**
+ * Encrypts what the database stores (payment records, merchant settings,
+ * webhook secrets, events) so a leaked backup or dump shows nothing about
+ * the business. AES-256-GCM, a fresh nonce per record, key id in each
+ * record so keys can be rotated: new writes use the first key, reads try
+ * the one named in the record.
+ */
+export interface Sealer {
+  seal(plain: string): string;
+  open(sealed: string): string;
+  /**
+   * A keyed hash for lookup columns (addresses, idempotency keys), so they can
+   * be found by exact value but not read. Stable across key rotation: it uses
+   * the oldest key still listed.
+   */
+  tag(value: string): string;
+}
+
+export class AesGcmSealer implements Sealer {
+  private readonly keys: Map<string, Buffer>;
+  private readonly current: string;
+  /** keys: id -> 32-byte key; the first is used for new writes. */
+  constructor(keys: [string, Buffer][]) {
+    if (keys.length === 0) throw new Error("at least one data key");
+    for (const [id, k] of keys) {
+      if (k.length !== 32) throw new Error(`data key ${id} must be 32 bytes`);
+      if (!/^[A-Za-z0-9_-]{1,16}$/.test(id)) throw new Error("data key ids are 1 to 16 safe characters");
+    }
+    this.keys = new Map(keys);
+    this.current = keys[0]![0];
+    this.tagKey = createHmac("sha256", keys[keys.length - 1]![1]).update("recieve lookup tags v1").digest();
+  }
+  private readonly tagKey: Buffer;
+  tag(value: string): string {
+    return `t_${createHmac("sha256", this.tagKey).update(value).digest("base64url")}`;
+  }
+  seal(plain: string): string {
+    const iv = randomBytes(12);
+    const c = createCipheriv("aes-256-gcm", this.keys.get(this.current)!, iv);
+    const ct = Buffer.concat([c.update(plain, "utf8"), c.final()]);
+    return JSON.stringify({ $enc: this.current, iv: iv.toString("base64"), ct: ct.toString("base64"), tag: c.getAuthTag().toString("base64") });
+  }
+  open(sealed: string): string {
+    const box = JSON.parse(sealed) as { $enc?: string; iv?: string; ct?: string; tag?: string };
+    if (!box.$enc) return sealed; // written before encryption was turned on
+    const key = this.keys.get(box.$enc);
+    if (!key) throw new Error(`no data key "${box.$enc}" to read this record`);
+    const d = createDecipheriv("aes-256-gcm", key, Buffer.from(box.iv!, "base64"));
+    d.setAuthTag(Buffer.from(box.tag!, "base64"));
+    return Buffer.concat([d.update(Buffer.from(box.ct!, "base64")), d.final()]).toString("utf8");
+  }
+}
+
+/** No encryption (tests, local development). */
+export const PLAIN: Sealer = {
+  tag: (x) => x,
+  seal: (x) => x,
+  open: (x) => {
+    if (x.includes('"$enc"') && typeof (JSON.parse(x) as { $enc?: unknown }).$enc === "string") throw new Error("these records are encrypted: start with the data key (RECIEVE_DATA_KEY)");
+    return x;
+  },
+};
+
+/* ---------- SQL (Postgres) ---------- */
+
+/** The slice of a Postgres client the store needs. Works with `pg` and PGlite. */
+export interface SqlClient {
+  query<R = Record<string, unknown>>(text: string, params?: unknown[]): Promise<{ rows: R[]; affectedRows?: number; rowCount?: number | null }>;
+  transaction<T>(fn: (tx: SqlClient) => Promise<T>): Promise<T>;
+}
+
+export const SCHEMA = `
+create table if not exists recieve_merchants (
+  id text primary key,
+  key_id text not null unique,
+  data jsonb not null
+);
+create table if not exists recieve_sessions (
+  id text primary key,
+  merchant_id text not null references recieve_merchants(id),
+  state text not null,
+  version integer not null,
+  client_token_hash text not null unique,
+  ref text not null unique,
+  deposit_key text unique,
+  data jsonb not null,
+  updated_at timestamptz not null default now()
+);
+create index if not exists recieve_sessions_open on recieve_sessions (updated_at) where state not in ('settled', 'refunded');
+create table if not exists recieve_idempotency (
+  key text primary key,
+  data jsonb not null,
+  created_at timestamptz not null default now()
+);
+create table if not exists recieve_outbox (
+  id text primary key,
+  merchant_id text not null,
+  status text not null,
+  next_at timestamptz not null,
+  data jsonb not null
+);
+create index if not exists recieve_outbox_due on recieve_outbox (next_at) where status = 'pending';
+`;
+
+const affected = (r: { affectedRows?: number; rowCount?: number | null }) => r.affectedRows ?? r.rowCount ?? 0;
+
+export class SqlStore implements EngineStore {
+  constructor(
+    private readonly db: SqlClient,
+    private readonly sealer: Sealer = PLAIN,
+  ) {}
+
+  private box(v: unknown): string {
+    return this.sealer.seal(encode(v));
+  }
+  private unbox<T>(t: string): T {
+    return decode<T>(this.sealer.open(t));
+  }
+  private dk(s: Session): string | null {
+    return s.depositKey ? this.sealer.tag(s.depositKey) : null;
+  }
+
+  async migrate(): Promise<void> {
+    for (const stmt of SCHEMA.split(";").map((x) => x.trim()).filter(Boolean)) await this.db.query(stmt);
+  }
+
+  async putMerchant(m: Merchant) {
+    await this.db.query(`insert into recieve_merchants (id, key_id, data) values ($1, $2, $3::jsonb) on conflict (id) do update set key_id = excluded.key_id, data = excluded.data`, [m.id, m.apiKey.keyId, this.box(m)]);
+  }
+  async getMerchant(id: string) {
+    const r = await this.db.query<{ data: unknown }>(`select data::text as data from recieve_merchants where id = $1`, [id]);
+    return r.rows[0] ? this.unbox<Merchant>(r.rows[0].data as string) : null;
+  }
+  async listMerchants() {
+    const r = await this.db.query<{ data: unknown }>(`select data::text as data from recieve_merchants order by id`);
+    return r.rows.map((x) => this.unbox<Merchant>(x.data as string));
+  }
+  async sessionsFor(merchantId: string, limit: number) {
+    const r = await this.db.query<{ data: string }>(`select data::text as data from recieve_sessions where merchant_id = $1 order by updated_at desc limit $2`, [merchantId, limit]);
+    return r.rows.map((x) => this.unbox<Session>(x.data));
+  }
+  async merchantByKeyId(keyId: string) {
+    const r = await this.db.query<{ data: unknown }>(`select data::text as data from recieve_merchants where key_id = $1`, [keyId]);
+    return r.rows[0] ? this.unbox<Merchant>(r.rows[0].data as string) : null;
+  }
+
+  async saveSession(s: Session, version: number | null, events: Outbox[]) {
+    const ix = sessionIndexes(s);
+    return this.db.transaction(async (tx) => {
+      let next: number;
+      if (version === null) {
+        await tx.query(
+          `insert into recieve_sessions (id, merchant_id, state, version, client_token_hash, ref, deposit_key, data) values ($1, $2, $3, 1, $4, $5, $6, $7::jsonb)`,
+          [s.id, s.merchantId, s.state, ix.client_token, ix.ref, this.dk(s), this.box(s)],
+        ).catch((err) => {
+          throw /duplicate key/.test(String(err)) ? new ConflictError(s.id) : err;
+        });
+        next = 1;
+      } else {
+        const r = await tx.query(
+          `update recieve_sessions set state = $3, version = version + 1, deposit_key = $4, data = $5::jsonb, updated_at = now() where id = $1 and version = $2`,
+          [s.id, version, s.state, this.dk(s), this.box(s)],
+        );
+        if (affected(r) !== 1) throw new ConflictError(s.id);
+        next = version + 1;
+      }
+      for (const e of events) {
+        await tx.query(`insert into recieve_outbox (id, merchant_id, status, next_at, data) values ($1, $2, $3, $4, $5::jsonb)`, [e.id, e.merchantId, e.status, e.nextAt.toISOString(), this.box(e)]);
+      }
+      return next;
+    });
+  }
+  async getSession(id: string) {
+    const r = await this.db.query<{ data: unknown; version: number }>(`select data::text as data, version from recieve_sessions where id = $1`, [id]);
+    const row = r.rows[0];
+    return row ? { value: this.unbox<Session>(row.data as string), version: Number(row.version) } : null;
+  }
+  async sessionIdBy(index: "client_token" | "ref" | "deposit", key: string) {
+    const col = { client_token: "client_token_hash", ref: "ref", deposit: "deposit_key" }[index];
+    const r = await this.db.query<{ id: string }>(`select id from recieve_sessions where ${col} = $1`, [index === "deposit" ? this.sealer.tag(key) : key]);
+    return r.rows[0]?.id ?? null;
+  }
+  async watchedDepositKeys(retireBefore?: Date) {
+    // the column only holds keyed hashes; the addresses themselves live inside the encrypted record
+    const r = await this.db.query<{ state: string; data: string }>(`select state, data::text as data from recieve_sessions where deposit_key is not null and state in ('awaiting_payment', 'confirming', 'expired', 'underpaid')`);
+    return r.rows
+      .map((x) => ({ state: x.state, s: this.unbox<Session>(x.data) }))
+      .filter(({ state, s }) => stillWatched(state, s, retireBefore))
+      .map(({ s }) => s.depositKey)
+      .filter((k): k is string => !!k);
+  }
+  async openSessionIds(limit: number) {
+    const r = await this.db.query<{ id: string }>(`select id from recieve_sessions where state not in ('settled', 'refunded') order by updated_at limit $1`, [limit]);
+    return r.rows.map((x) => x.id);
+  }
+
+  async getIdempotency(key: string) {
+    const r = await this.db.query<{ data: unknown }>(`select data::text as data from recieve_idempotency where key = $1`, [this.sealer.tag(key)]);
+    return r.rows[0] ? this.unbox<IdempotencyRecord>(r.rows[0].data as string) : null;
+  }
+  async putIdempotency(key: string, rec: IdempotencyRecord) {
+    await this.db.query(`insert into recieve_idempotency (key, data) values ($1, $2::jsonb) on conflict (key) do nothing`, [this.sealer.tag(key), this.box(rec)]);
+  }
+
+  async claimOutbox(now: Date, limit: number, leaseMs: number) {
+    const r = await this.db.query<{ data: unknown }>(
+      `update recieve_outbox set next_at = $3
+         where id in (select id from recieve_outbox where status = 'pending' and next_at <= $1 order by next_at limit $2 for update skip locked)
+       returning data::text as data`,
+      [now.toISOString(), limit, new Date(now.getTime() + leaseMs).toISOString()],
+    );
+    return r.rows.map((x) => this.unbox<Outbox>(x.data as string));
+  }
+  async appendOutbox(events: Outbox[]) {
+    for (const e of events) await this.db.query(`insert into recieve_outbox (id, merchant_id, status, next_at, data) values ($1, $2, $3, $4, $5::jsonb) on conflict (id) do nothing`, [e.id, e.merchantId, e.status, e.nextAt.toISOString(), this.box(e)]);
+  }
+  async updateOutbox(o: Outbox) {
+    await this.db.query(`update recieve_outbox set status = $2, next_at = $3, data = $4::jsonb where id = $1`, [o.id, o.status, o.nextAt.toISOString(), this.box(o)]);
+  }
+  async outboxFor(merchantId: string) {
+    const r = await this.db.query<{ data: unknown }>(`select data::text as data from recieve_outbox where merchant_id = $1 order by next_at`, [merchantId]);
+    return r.rows.map((x) => this.unbox<Outbox>(x.data as string));
+  }
+}
+
+/** Open checkouts are always watched; closed ones until their late-payment window ends. */
+function stillWatched(state: string, s: Session, retireBefore?: Date): boolean {
+  if (state === "awaiting_payment" || state === "confirming" || !retireBefore) return true;
+  return new Date(s.expiresAt) >= retireBefore;
+}
