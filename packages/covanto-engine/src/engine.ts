@@ -71,6 +71,7 @@ import {
   type SignerPort,
   type Token,
   type TokenScreeningPort,
+  type VaultPort,
   type WebhookEvent,
   type WebhookEventType,
 } from "@covanto/core";
@@ -121,6 +122,12 @@ export type EnginePorts = {
   payTo?: (merchant: Merchant) => Promise<string>;
   /** Checks a merchant's settlement xpub (public only, derives valid addresses). Throws if not. */
   checkXpub?: (chain: ChainId, xpub: string) => void;
+  /**
+   * One wallet per company. Payments are converted into the company's own
+   * wallet and paid out from it, so no two companies' money ever meets on
+   * chain. Without it, every company shares the hot wallet.
+   */
+  vaults?: VaultPort;
 };
 
 export type EngineConfig = {
@@ -150,6 +157,15 @@ export type EngineConfig = {
   dustCents: number;
   /** Give up on the conversion or forward after this many signer errors. */
   maxSignerAttempts: number;
+  /**
+   * A converted payment waits a random time in this range, then goes out to
+   * the company together with its other waiting payments in one transfer, so
+   * neither the amount nor the moment lines up with a single order.
+   */
+  forwardDelayMinSeconds: number;
+  forwardDelayMaxSeconds: number;
+  /** At most this many payments in one transfer. */
+  forwardBatchMax: number;
   livemode: boolean;
 };
 
@@ -165,6 +181,9 @@ export const DEFAULT_CONFIG: Omit<EngineConfig, "pepper" | "checkoutBase" | "rou
   toleranceBps: 200,
   dustCents: 100,
   maxSignerAttempts: 5,
+  forwardDelayMinSeconds: 30 * 60,
+  forwardDelayMaxSeconds: 6 * 3600,
+  forwardBatchMax: 50,
   livemode: false,
 });
 
@@ -184,6 +203,8 @@ export type Merchant = {
   settlement: SettlementAddress;
   /** When set, each payment settles to a fresh address derived from this xpub (privacy). */
   settlementXpub?: string;
+  /** This company's own wallet index on the signer's wallet branch. */
+  vault?: number;
   apiKey: { keyId: string; hash: string; revokedAt: Date | null };
   /** Paused projects can't start new checkouts; payments already under way still complete. */
   pausedAt?: Date;
@@ -216,6 +237,8 @@ export type Session = {
   ref: string;
   /** Where this payment settles: the merchant's fixed address, or a fresh one from its xpub. */
   payTo?: string;
+  /** The company wallet this payment is converted into and paid out from. */
+  vault?: number;
   /** "chain:address" of the deposit address, once one is assigned. */
   depositKey?: string;
   quote?: SessionQuote;
@@ -226,7 +249,16 @@ export type Session = {
   /** Confirmed value received so far, for short payments. */
   receivedCents?: number;
   conversion?: { hashes: string[]; attempts: number; amountIn: bigint; realizedOut?: bigint };
-  forward?: { plan?: ForwardPlan; hashes: string[]; attempts: number; transfers: ChainTransfer[] };
+  forward?: {
+    plan?: ForwardPlan;
+    hashes: string[];
+    attempts: number;
+    transfers: ChainTransfer[];
+    /** Not paid out before this; then it leaves with the company's other waiting payments. */
+    dueAt?: Date;
+    /** The transfer this payment went out in, and its own part of it. */
+    batch?: { id: string; members: string[]; share: bigint; fee: bigint };
+  };
   /** Customer paid again for the same session; the merchant refunds these. */
   duplicates: string[];
   notes: string[];
@@ -323,6 +355,7 @@ export class CovantoEngine {
       createdAt: now,
     };
     if (input.settlementXpub) merchant.settlementXpub = input.settlementXpub;
+    if (this.ports.vaults) merchant.vault = await this.ports.vaults.next();
     await this.store.putMerchant(merchant);
     return { merchant, apiKey: key.plaintext, webhookSecret: secret };
   }
@@ -436,7 +469,7 @@ export class CovantoEngine {
   /* ---------- sessions ---------- */
 
   async createSession(apiKey: string, body: { amount_cents: number; reference: string }, idempotencyKey: string): Promise<{ id: string; checkout_url: string; client_token: string; expires_at: string }> {
-    const m = await this.authenticate(apiKey);
+    let m = await this.authenticate(apiKey);
     this.limit(`create:${m.id}`, LIMITS.createSession);
     if (!/^[A-Za-z0-9_.:-]{8,128}$/.test(idempotencyKey)) throw new EngineError("INVALID_REQUEST", "idempotency key must be 8 to 128 safe characters");
     const fp = requestFingerprint("POST", "/v1/sessions", body);
@@ -447,6 +480,11 @@ export class CovantoEngine {
     if (!Number.isSafeInteger(body.amount_cents) || body.amount_cents < 100 || body.amount_cents > 100_000_000) throw new EngineError("INVALID_REQUEST", "amount_cents must be a whole number from 100 to 100000000");
     if (typeof body.reference !== "string" || body.reference.length < 1 || body.reference.length > 100) throw new EngineError("INVALID_REQUEST", "reference must be 1 to 100 characters");
 
+    if (this.ports.vaults && m.vault === undefined) {
+      // A company from before per-company wallets gets its own now.
+      m = { ...m, vault: await this.ports.vaults.next() };
+      await this.store.putMerchant(m);
+    }
     const now = this.ports.clock.now();
     const id = this.ports.random.id("sess");
     const tok = newClientToken();
@@ -463,6 +501,7 @@ export class CovantoEngine {
       clientTokenHash: tok.hash,
       ref: sessionRef(id),
       payTo: m.settlementXpub && this.ports.payTo ? await this.ports.payTo(m) : m.settlement.address,
+      ...(m.vault !== undefined ? { vault: m.vault } : {}),
       deposits: [],
       routerEvents: [],
       duplicates: [],
@@ -553,7 +592,7 @@ export class CovantoEngine {
     if (!c) throw new EngineError("INVALID_REQUEST", "unknown network");
     if (pick.mode === "wallet" && (!c.walletMode || !this.cfg.routers[pick.chain])) throw new EngineError("QUOTE_REFUSED", "Paying from a connected wallet isn't available on this network. Send to an address instead.");
     if (!isCheckoutChain(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This network isn't available for payments. Pick another one.");
-    if (pick.mode === "deposit" && !this.cfg.hotWallets[pick.chain]) throw new EngineError("QUOTE_REFUSED", "This network isn't available right now. Try another one.");
+    if (pick.mode === "deposit" && !this.walletFor(pick.chain, s.vault)) throw new EngineError("QUOTE_REFUSED", "This network isn't available right now. Try another one.");
 
     const facts = await this.ports.tokens.facts(pick.chain, pick.token);
     if (!facts) throw new EngineError("QUOTE_REFUSED", "We couldn't find that token on this network.");
@@ -682,19 +721,22 @@ export class CovantoEngine {
 
   /** Advances every open session and delivers due webhooks. Safe to run as often as wanted. */
   async tick(batch = 500): Promise<void> {
+    const waiting: Session[] = [];
     for (const id of await this.store.openSessionIds(batch)) {
       try {
-        await this.mutate(id, async (s) => {
+        const s = await this.mutate(id, async (s) => {
           try {
             await this.advance(s);
           } catch (err) {
             noteOnce(s, `advance failed: ${err instanceof Error ? err.message : String(err)}`);
           }
         });
+        if (s?.state === "forwarding" && !s.forward?.hashes.length) waiting.push(s);
       } catch (err) {
         if (!(err instanceof EngineError && err.code === "BUSY")) throw err; // another worker has it; next tick
       }
     }
+    await this.sendForwards(waiting, this.ports.clock.now());
     await this.deliverWebhooks();
   }
 
@@ -773,7 +815,7 @@ export class CovantoEngine {
       }
       if (hit) flagged.add(a);
     }
-    const hot = this.cfg.hotWallets[chainId];
+    const hot = this.walletFor(chainId, s.vault);
     const r = evaluateDeposit(
       { chain: chainId, amountCents: s.amountCents, toleranceCents: toleranceFor(s.amountCents, this.cfg), expiresAt: q.expiresAt < s.expiresAt ? s.expiresAt : q.expiresAt, quote: { token: q.token.address, payAmount: q.payAmount, expiresAt: q.expiresAt } },
       s.deposits,
@@ -840,7 +882,9 @@ export class CovantoEngine {
     if (conv.hashes.length > 0) return;
     const minOut = conv.amountIn >= q.payAmount ? q.minOut : (q.minOut * conv.amountIn) / q.payAmount;
     try {
-      const { txHash } = await this.ports.signer.convert({ idempotencyKey: `convert:${s.id}`, chain: q.token.chain, from: q.token, to: s.settlementToken, amountIn: conv.amountIn, minOut });
+      const w = this.wallet(q.token.chain, s.vault);
+      if (!w) throw new Error(`no wallet on ${q.token.chain}`);
+      const { txHash } = await this.ports.signer.convert({ idempotencyKey: `convert:${s.id}`, chain: q.token.chain, from: q.token, to: s.settlementToken, amountIn: conv.amountIn, minOut, recipient: w.address, ...(w.vault !== undefined ? { vault: w.vault } : {}) });
       conv.hashes.push(txHash);
       this.apply(s, "conversion_started");
     } catch (err) {
@@ -856,33 +900,189 @@ export class CovantoEngine {
     }
   }
 
+  /** The company's own wallet on `chain`, or the shared one when it has none there. */
+  walletFor(chain: ChainId, vault?: number): string | undefined {
+    return this.wallet(chain, vault)?.address;
+  }
+
+  private wallet(chain: ChainId, vault?: number): { address: string; vault?: number } | null {
+    if (vault !== undefined && this.ports.vaults) {
+      const address = this.ports.vaults.address(chain, vault);
+      if (address) return { address, vault };
+    }
+    const shared = this.cfg.hotWallets[chain];
+    return shared ? { address: shared } : null;
+  }
+
+  private forwardDelayMs(): number {
+    const lo = this.cfg.forwardDelayMinSeconds;
+    const hi = Math.max(lo, this.cfg.forwardDelayMaxSeconds);
+    return Math.round((lo + this.ports.random.float() * (hi - lo)) * 1000);
+  }
+
+  /** A converted payment waits for its batch; once sent, it settles when the chain shows our transfer at depth. */
   private async forward(s: Session, now: Date): Promise<void> {
-    const m = (await this.store.getMerchant(s.merchantId)) as Merchant;
     const fwd = (s.forward ??= { hashes: [], attempts: 0, transfers: [] });
-    const realized = (s.conversion as NonNullable<Session["conversion"]>).realizedOut as bigint;
     if (!fwd.plan) {
-      try {
-        fwd.plan = planForward(s.id, { ...m.settlement, address: s.payTo ?? m.settlement.address }, realized, this.cfg.feeBps, now);
-      } catch (err) {
-        if (err instanceof SettlementError && (err.code === "ADDRESS_LOCKED" || err.code === "TEST_TRANSFER_NEEDED")) {
-          noteOnce(s, `forward waiting: ${err.code}`);
-          return;
-        }
-        throw err;
+      fwd.dueAt ??= new Date(now.getTime() + this.forwardDelayMs());
+      return;
+    }
+    if (fwd.hashes.length === 0) return;
+    const from = fwd.plan.from ?? (this.cfg.hotWallets[fwd.plan.chain] as string);
+    if (evaluateForward(fwd.plan, from, fwd.hashes, fwd.transfers) === "settled" && this.apply(s, "forward_confirmed")) {
+      const b = fwd.batch;
+      this.emit(s, "payout.settled", {
+        chain: fwd.plan.chain,
+        to: fwd.plan.to,
+        amount: (b?.share ?? fwd.plan.merchantAmount).toString(),
+        fee: (b?.fee ?? fwd.plan.feeAmount).toString(),
+        tx_hash: fwd.hashes[0],
+        ...(b ? { batch_id: b.id, batch_size: b.members.length, batch_amount: fwd.plan.merchantAmount.toString() } : {}),
+      });
+    }
+  }
+
+  /**
+   * Pays companies in batches. Once the first of a company's waiting payments
+   * is due, all of them go out in one transfer from its own wallet, so the
+   * amount on chain is a sum of several orders and the time matches none.
+   */
+  private async sendForwards(waiting: Session[], now: Date): Promise<void> {
+    // Batches already formed but not sent: a signer retry, or a restart part-way.
+    const formed = new Map<string, Session>();
+    const fresh = new Map<string, Session[]>();
+    const merchants = new Map<string, Merchant | null>();
+    for (const s of waiting) {
+      const f = s.forward;
+      if (s.state !== "forwarding" || !f || f.hashes.length > 0) continue;
+      if (f.plan) {
+        if (!formed.has(f.plan.idempotencyKey)) formed.set(f.plan.idempotencyKey, s);
+        continue;
+      }
+      if (!f.dueAt || s.conversion?.realizedOut === undefined) continue;
+      if (!merchants.has(s.merchantId)) merchants.set(s.merchantId, await this.store.getMerchant(s.merchantId));
+      const m = merchants.get(s.merchantId);
+      if (!m) continue;
+      // Fresh addresses: any of them will do. A fixed address: only payments meant for the same one go together.
+      const dest = m.settlementXpub ? "fresh" : (s.payTo ?? m.settlement.address);
+      const key = `${s.merchantId}|${s.vault ?? "-"}|${s.settlementToken.chain}|${s.settlementToken.address}|${dest}`;
+      fresh.set(key, [...(fresh.get(key) ?? []), s]);
+    }
+    for (const s of formed.values()) {
+      const f = s.forward as NonNullable<Session["forward"]>;
+      await this.guard(() => this.sendBatch(f.plan as ForwardPlan, f.batch?.members ?? [s.id], f.batch?.id ?? s.id));
+    }
+    for (const group of fresh.values()) {
+      if (!group.some((s) => (s.forward?.dueAt as Date) <= now)) continue;
+      group.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+      for (let i = 0; i < group.length; i += this.cfg.forwardBatchMax) {
+        const part = group.slice(i, i + this.cfg.forwardBatchMax);
+        await this.guard(() => this.formBatch(merchants.get(part[0]!.merchantId) as Merchant, part, now));
       }
     }
-    if (fwd.hashes.length === 0) {
-      try {
-        fwd.hashes.push((await this.ports.signer.forward(fwd.plan)).txHash);
-      } catch (err) {
-        this.signerFailure(s, fwd, err);
-        return;
+  }
+
+  /** Another worker holding a session is not an error: the next tick picks it up. */
+  private async guard(fn: () => Promise<void>): Promise<void> {
+    try {
+      await fn();
+    } catch (err) {
+      if (!(err instanceof EngineError && err.code === "BUSY")) throw err;
+    }
+  }
+
+  private async formBatch(m: Merchant, group: Session[], now: Date): Promise<void> {
+    const first = group[0] as Session;
+    const parts = group.map((s) => splitFee(s.conversion?.realizedOut as bigint, this.cfg.feeBps));
+    const total = group.reduce((sum, s) => sum + (s.conversion?.realizedOut as bigint), 0n);
+    const id = this.ports.random.id("fwd");
+    let plan: ForwardPlan;
+    try {
+      plan = planForward(id, { ...m.settlement, address: first.payTo ?? m.settlement.address }, total, this.cfg.feeBps, now);
+    } catch (err) {
+      const note = err instanceof SettlementError && (err.code === "ADDRESS_LOCKED" || err.code === "TEST_TRANSFER_NEEDED") ? `forward waiting: ${err.code}` : `forward not planned: ${err instanceof Error ? err.message : String(err)}`;
+      for (const s of group) await this.mutate(s.id, (x) => noteOnce(x, note));
+      return;
+    }
+    plan.merchantAmount = parts.reduce((a, p) => a + p.merchant, 0n);
+    plan.feeAmount = parts.reduce((a, p) => a + p.fee, 0n);
+    const w = this.wallet(plan.chain, first.vault);
+    if (!w) {
+      for (const s of group) await this.mutate(s.id, (x) => noteOnce(x, `forward waiting: no wallet on ${plan.chain}`));
+      return;
+    }
+    plan.from = w.address;
+    if (w.vault !== undefined) plan.vault = w.vault;
+    const members = group.map((s) => s.id);
+    // Every payment records the batch before anything is sent, so a restart sends exactly this batch again.
+    for (const [i, s] of group.entries()) {
+      const share = parts[i] as { merchant: bigint; fee: bigint };
+      await this.mutate(s.id, (x) => {
+        if (x.state !== "forwarding" || !x.forward || x.forward.plan) return false;
+        x.forward.plan = plan;
+        x.forward.batch = { id, members, share: share.merchant, fee: share.fee };
+        return true;
+      });
+    }
+    await this.sendBatch(plan, members, id);
+  }
+
+  /**
+   * Sends a batch once every payment in it carries it. A payment that belongs
+   * to a different batch means two workers raced: this batch is released
+   * unsent and its payments are batched again on the next tick.
+   */
+  private async sendBatch(plan: ForwardPlan, members: string[], batchId: string): Promise<void> {
+    const key = plan.idempotencyKey;
+    let conflict = false;
+    for (const id of members) {
+      const x = (await this.store.getSession(id))?.value;
+      const k = x?.forward?.plan?.idempotencyKey;
+      if (k === key) continue;
+      if (!x || k !== undefined || x.state !== "forwarding" || x.conversion?.realizedOut === undefined) {
+        conflict = true;
+        continue;
       }
+      // Recorded before a restart cut the batch short: finish recording it.
+      const share = splitFee(x.conversion.realizedOut, this.cfg.feeBps);
+      await this.mutate(id, (y) => {
+        if (y.state !== "forwarding" || !y.forward || y.forward.plan) return false;
+        y.forward.plan = plan;
+        y.forward.batch = { id: batchId, members, share: share.merchant, fee: share.fee };
+        return true;
+      });
+      const again = (await this.store.getSession(id))?.value;
+      if (again?.forward?.plan?.idempotencyKey !== key) conflict = true;
     }
-    const hot = this.cfg.hotWallets[fwd.plan.chain] as string;
-    if (evaluateForward(fwd.plan, hot, fwd.hashes, fwd.transfers) === "settled" && this.apply(s, "forward_confirmed")) {
-      this.emit(s, "payout.settled", { chain: fwd.plan.chain, to: fwd.plan.to, amount: fwd.plan.merchantAmount.toString(), fee: fwd.plan.feeAmount.toString(), tx_hash: fwd.hashes[0] });
+    if (conflict || members.length === 0) {
+      for (const id of members)
+        await this.mutate(id, (y) => {
+          if (!y.forward || y.forward.plan?.idempotencyKey !== key || y.forward.hashes.length > 0) return false;
+          delete y.forward.plan;
+          delete y.forward.batch;
+          noteOnce(y, "forward batch released after a conflict; batching again");
+          return true;
+        });
+      return;
     }
+    let txHash: string;
+    try {
+      txHash = (await this.ports.signer.forward(plan)).txHash;
+    } catch (err) {
+      for (const id of members)
+        await this.mutate(id, (y) => {
+          if (!y.forward || y.forward.plan?.idempotencyKey !== key || y.forward.hashes.length > 0) return false;
+          this.signerFailure(y, y.forward, err);
+          return true;
+        });
+      return;
+    }
+    for (const id of members)
+      await this.mutate(id, (y) => {
+        if (!y.forward || y.forward.plan?.idempotencyKey !== key || y.forward.hashes.includes(txHash)) return false;
+        y.forward.hashes.push(txHash);
+        return true;
+      });
   }
 
   private signerFailure(s: Session, rec: { attempts: number }, err: unknown): void {

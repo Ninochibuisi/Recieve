@@ -21,7 +21,7 @@ export class HttpSigner implements SignerPort {
     private readonly key: string,
     private readonly fetchImpl: typeof fetch = fetch,
     /** Builds the exact swap from a fresh live quote. The signer re-checks it (verifySwap) before signing. */
-    private readonly prepare?: (r: { chain: ChainId; from: Token; to: Token; amountIn: bigint; minOut: bigint }) => Promise<PreparedSwap>,
+    private readonly prepare?: (r: { chain: ChainId; from: Token; to: Token; amountIn: bigint; minOut: bigint; recipient: string }) => Promise<PreparedSwap>,
   ) {
     if (!/^https:\/\//.test(url)) throw new Error("signer URL must be https");
     if (key.length < 32) throw new Error("signer key too short");
@@ -44,8 +44,9 @@ export class HttpSigner implements SignerPort {
     return { txHash: json.txHash };
   }
 
-  convert(r: { idempotencyKey: string; chain: ChainId; from: Token; to: Token; amountIn: bigint; minOut: bigint }) {
-    const intent = { idempotencyKey: r.idempotencyKey, chain: r.chain, from: r.from.address, to: r.to.address, amountIn: r.amountIn, minOut: r.minOut };
+  convert(r: { idempotencyKey: string; chain: ChainId; from: Token; to: Token; amountIn: bigint; minOut: bigint; recipient: string; vault?: number }) {
+    // The signer derives the company wallet at `vault` itself and refuses a swap paying anywhere else.
+    const intent = { idempotencyKey: r.idempotencyKey, chain: r.chain, from: r.from.address, to: r.to.address, amountIn: r.amountIn, minOut: r.minOut, recipient: r.recipient, vault: r.vault ?? null };
     if (!this.prepare) return this.post("/v1/convert", intent);
     return this.prepare(r).then((tx) => this.post("/v1/convert", { ...intent, tx }));
   }

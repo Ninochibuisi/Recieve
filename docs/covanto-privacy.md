@@ -14,6 +14,8 @@ A single transfer: the amount, the token, the time, the sending and receiving ad
 | **Lookup values** (deposit addresses, idempotency keys, top-up addresses) | Stored as keyed hashes, so they can be matched exactly but not read or listed | same |
 | **Which addresses are yours, from the nodes we read** | Private watching: nodes are asked for every transfer of a token in a block range, and our addresses are matched on our own server. Receipts are fetched per block. The node operator never learns which addresses or transactions we care about. | `COVANTO_PRIVATE_WATCH=1` (default); `ChainWatcher` |
 | **Your revenue total** | Every payment uses a fresh deposit address, and with a settlement xpub every payment also settles to a **fresh address of yours**. There is no single address whose history adds up to your revenue. | `--settle-xpub` |
+| **Which companies use Covanto, and how they relate** | Each company has its **own wallet**. Its payments are converted into it and paid out from it; no two companies' money ever passes through the same address. | `COVANTO_VAULT_XPUB_<CHAIN>` |
+| **Which payout belongs to which order** | Payouts wait a **random 30 minutes to 6 hours**, then a company's waiting payments go out **together in one transfer**. The amount on chain is a sum of several orders and the time matches none of them. | `forwardDelayMinSeconds`, `forwardDelayMaxSeconds` |
 | **Who can create projects** | Nobody over the internet. Projects are added on the server with the CLI; HTTP onboarding is off. | `COVANTO_ALLOW_ONBOARDING=0` (default) |
 | **Data leaving the server** | No analytics, no third-party price APIs (prices come from chain), no external logging. Webhooks go only to your own projects. | |
 
@@ -32,16 +34,45 @@ What it gives you:
 
 What it doesn't give you:
 
-- **It isn't anonymity.** Every transfer is still public. When funds move on from deposit addresses into the hot wallet, chain analysis firms can group those addresses together. Spacing and batching forwards (below) makes that harder, not impossible.
+- **It isn't anonymity.** Every transfer is still public. When funds move on from deposit addresses into a company's wallet, chain analysis firms can group those addresses together. Separate company wallets, random waits and batched payouts (below) make that much harder, not impossible.
 - **A retired address is still yours.** Anything sent to it later sits in your wallet, not in an order. It is found when retired addresses are checked and handled as a refund.
 
 
+## Each company's money, kept apart
+
+```
+customer ─▶ deposit address ─(signer)─▶ Company A's wallet ─(signer, batched, random wait)─▶ Company A
+customer ─▶ deposit address ─(signer)─▶ Company B's wallet ─(signer, batched, random wait)─▶ Company B
+```
+
+- **Own wallet per company.** Company n's wallet is child n of the signer's company-wallet branch. Covanto holds only the public key of that branch, so it can name the address but never spend from it. Finding Company A's wallet tells nobody anything about Company B.
+- **The signer checks the company.** Each swap and payout names the company index. The signer derives that wallet from its own key (`isVaultAddress` in `packages/covanto-chain/src/derive.ts`) and refuses a swap that pays anywhere else or a payout that leaves from anywhere else. A compromised API can't move one company's money through another's wallet.
+- **No pile to watch.** A company's wallet empties to the company in every batch. Only Covanto's fee stays behind.
+- **Batched, at random times.** A payment waits a random 30 minutes to 6 hours. When the first of a company's waiting payments is due, all of them leave in one transfer (at most 50). Your webhook still gets one `payout.settled` per order, with its own amount and the batch it went out in.
+- **Batches are safe to retry.** Every payment in a batch records the batch before anything is sent, and the signer is asked with one key per batch. A retry or a restart sends that same batch again, never a second one.
+
+## Settle into a custodian or exchange account
+
+This is what most businesses do, and the strongest step on top of the above. Set a company's settlement address to its **deposit address at a regulated custodian or exchange** (owner dashboard, the project page, "Change the settlement address"). Those deposit addresses empty into the custodian's shared wallets, which hold many clients' money together, so from the chain nobody can tell which funds are yours or what you hold. Your balance then lives on the custodian's private books, not on a public chain.
+
+- Use the custodian's address for that network and coin exactly. A wrong network can't be recovered.
+- The usual 24-hour wait and first test transfer still apply when the address changes.
+- With a custodian, leave the settlement xpub unset: the custodian address stays the same and that is fine, because its history isn't yours alone.
+
+## What this can't hide, and shouldn't
+
+- **Regulators and courts.** They can ask Covanto, custodians and banks for records, and those records exist. This setup keeps your business private from competitors and onlookers, not from lawful requests.
+- **Mixers and privacy pools.** Covanto doesn't use them. USDC and USDT can be frozen by their issuers after touching one, exchanges flag or freeze such funds, and some have been sanctioned. One bad hop could lock a company's money.
+
+## What can still link things
 
 | Link | Why | What to do |
 | --- | --- | --- |
-| The **hot wallet** | All conversions and forwards pass through it, so it is visible as a busy address | Use one hot wallet per project or rotate it; it never holds your name |
-| **Forwarding patterns** | A deposit followed by a forward minutes later links the two addresses | Batch forwards (several payments in one transfer at set times), or sweep only when you need the money |
-| **Where you spend it** | Moving settled funds to an exchange account in your name links them to you | Keep a buffer between settlement addresses and any named account |
+| **Covanto's fee** | It stays in each company wallet; collecting it from every wallet to one place would link them | Collect rarely, into a custodian account, never all wallets at the same time |
+| **Same address on every EVM chain** | One branch key for all EVM chains gives a company the same wallet address on each | Give each chain its own `COVANTO_VAULT_XPUB_<CHAIN>` |
+| **A company with few orders** | A batch of one is still one order's amount less the fee | Longer waits (`forwardDelayMaxSeconds`) let more payments gather |
+| **Balance payouts** | Payouts from a Covanto balance still leave from the shared hot wallet | Use settlement payouts for routine income |
+| **Where you spend it** | Moving settled funds to a named account links them to you | Settle into a custodian account (above) |
 | **The nodes' view of us** | Private watching hides addresses; the node still sees our IP and which tokens we follow | Run your own node, or reach public nodes through a proxy |
 | **Your checkout domain** | The domain is public; customers see it | Use a neutral domain if the checkout shouldn't name the business |
 

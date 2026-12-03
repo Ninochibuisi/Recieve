@@ -81,3 +81,16 @@ export class XpubAddresses implements DepositAddressPort {
     return { address: this.derive(chain, index), derivationIndex: index };
   }
 }
+
+/**
+ * The signer's check before moving any company's money: is `address` really
+ * company wallet `index` on the signer's own company-wallet branch? The
+ * signer derives it from its own key; it never takes Covanto's word for it.
+ * A swap paying anywhere else, or a payout leaving from anywhere else, is refused.
+ */
+export function isVaultAddress(chain: ChainId, branchXpub: string, index: number, address: string): boolean {
+  if (!Number.isInteger(index) || index < 0 || index >= 2 ** 31) return false;
+  const d = new XpubAddresses({ [chain]: branchXpub }, async () => 0);
+  const own = d.derive(chain, index);
+  return CHAINS[chain].family === "evm" ? own.toLowerCase() === address.toLowerCase() : own === address;
+}

@@ -113,6 +113,7 @@ async function main(argv: string[]): Promise<number> {
       random: { id: (p: string) => `${p}_${Date.now().toString(36)}${randomBytes(10).toString("hex")}`.slice(0, 40), float: () => Math.random() },
       payTo: rt.payTo,
       checkXpub: rt.checkXpub,
+      ...(rt.vaults ? { vaults: rt.vaults } : {}),
     } as Partial<EnginePorts>,
     { get: (t, k) => (k in t ? t[k as keyof typeof t] : deny) },
   ) as EnginePorts;

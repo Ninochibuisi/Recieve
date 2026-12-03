@@ -116,7 +116,7 @@ All **Built**. The checkout page is served by the API with `frame-ancestors` set
 
 ## 6. Conversion and privacy
 
-- **Built:** conversions are swaps built from a fresh live quote with a hard minimum (never below the customer's agreed price less margin), a three-minute deadline, output straight to the hot wallet and an exact allowance (`buildSwap`). Live test: a real swap simulated on Arbitrum returns the quoted amount; a worse price and a late run both revert.
+- **Built:** conversions are swaps built from a fresh live quote with a hard minimum (never below the customer's agreed price less margin), a three-minute deadline, output straight to the company's own wallet (the signer re-derives it from the company index) and an exact allowance (`buildSwap`). Live test: a real swap simulated on Arbitrum returns the quoted amount; a worse price and a late run both revert.
 - **Built:** the signer-side check decodes every swap and refuses anything but the known router, one swap, the agreed tokens and amount, a minimum at or above the agreed one, a near deadline and output to its own wallet (`verifySwap`). Tests: *the signer's check accepts exactly what was asked and nothing else*.
 - **Built:** records are encrypted at rest with rotatable AES-256-GCM keys; lookup columns hold keyed hashes (`AesGcmSealer`). Production refuses to start without `COVANTO_DATA_KEY`. Tests in `privacy.test.ts`; the Postgres suites run encrypted.
 - **Built:** private chain watching: nodes never see our addresses or transactions (`ChainWatcher`, `private: true`). Tests in `watcher.test.ts`.

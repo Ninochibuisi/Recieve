@@ -17,7 +17,7 @@ import { buildServer } from "./server.js";
 
 async function main() {
   const cfg = loadConfig();
-  const { store, payoutStore, counter, owner, payTo, checkXpub, where, encrypted } = await openRuntime(cfg);
+  const { store, payoutStore, counter, owner, payTo, checkXpub, vaults, where, encrypted } = await openRuntime(cfg);
   console.log(`[covanto] records in ${where}; encrypted at rest: ${encrypted ? "yes" : "no (set COVANTO_DATA_KEY)"}`);
 
   const rpcs = defaultRpcs();
@@ -26,11 +26,11 @@ async function main() {
   console.log(`[covanto] price feeds verified on chain: ${verified.verified}${verified.dropped.length ? `; dropped: ${verified.dropped.join("; ")}` : ""}`);
 
   const deposits = new XpubAddresses(cfg.xpubs, (c) => counter.next(c));
-  // Conversions: the exact swap is built from a fresh live quote, never below the agreed minimum, paying our hot wallet.
-  const prepareSwap = async (r: { chain: ChainId; from: Token; to: Token; amountIn: bigint; minOut: bigint }) => {
+  // Conversions: the exact swap is built from a fresh live quote, never below the agreed minimum, paying the company's own wallet.
+  const prepareSwap = async (r: { chain: ChainId; from: Token; to: Token; amountIn: bigint; minOut: bigint; recipient: string }) => {
     const rpc = rpcs[r.chain];
-    const hot = cfg.hotWallets[r.chain];
-    if (!rpc || !hot) throw new Error(`no node or hot wallet on ${r.chain}`);
+    const hot = r.recipient;
+    if (!rpc || !hot) throw new Error(`no node or wallet on ${r.chain}`);
     const q = await quoteExactIn(rpc, r.chain, r.from, r.to, r.amountIn);
     if (!q) throw new Error("no live route for this conversion right now");
     return buildSwap({ chain: r.chain, from: r.from, to: r.to, amountIn: r.amountIn, quote: q, slippageBps: 50, recipient: hot, deadline: Math.floor(Date.now() / 1000) + 180, floor: r.minOut });
@@ -51,6 +51,7 @@ async function main() {
     webhooks: httpsWebhooks,
     payTo,
     checkXpub,
+    ...(vaults ? { vaults } : {}),
   };
   const evmWatched = (Object.keys(cfg.xpubs) as ChainId[]).filter((c) => CHAINS[c].family === "evm" && rpcs[c] && cfg.hotWallets[c]);
   const engine = new CovantoEngine(ports, { pepper: cfg.pepper, checkoutBase: cfg.checkoutOrigin, routers: cfg.routers, hotWallets: cfg.hotWallets, livemode: cfg.production }, store);
@@ -167,7 +168,7 @@ async function main() {
       if (s.state === "converting") {
         for (const h of s.conversion?.hashes ?? []) {
           const ts = await transfersInTx(rpc, chain, h).catch(() => []);
-          const out = ts.find((t) => sameAddress(chain, t.token, s.settlementToken.address) && sameAddress(chain, t.to, cfg.hotWallets[chain] ?? ""));
+          const out = ts.find((t) => sameAddress(chain, t.token, s.settlementToken.address) && sameAddress(chain, t.to, engine.walletFor(chain, s.vault) ?? ""));
           if (out) await engine.ingestConversionResult(id, { txHash: h, outAmount: out.amount, depth: out.depth, canonical: out.canonical, succeeded: out.succeeded });
         }
       }

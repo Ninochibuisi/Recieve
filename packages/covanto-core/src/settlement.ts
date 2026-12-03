@@ -75,6 +75,13 @@ export type ForwardPlan = {
   to: string;
   merchantAmount: bigint;
   feeAmount: bigint;
+  /**
+   * The company's own wallet the funds leave from, and its index on the
+   * signer's wallet branch. The signer derives that index itself and refuses
+   * the plan if the two don't match. Absent: Covanto's shared wallet.
+   */
+  from?: string;
+  vault?: number;
 };
 
 export function planForward(sessionId: string, dest: SettlementAddress, realizedOut: bigint, feeBps: number, now: Date): ForwardPlan {

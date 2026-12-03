@@ -4,7 +4,7 @@
  */
 import { PGlite } from "@electric-sql/pglite";
 import pg from "pg";
-import type { ChainId } from "@covanto/core";
+import type { ChainId, VaultPort } from "@covanto/core";
 import { XpubAddresses } from "@covanto/chain";
 import { AesGcmSealer, PLAIN, SqlPayoutStore, SqlStore, type Merchant, type Sealer, type SqlClient } from "@covanto/engine";
 import { sqlCounter } from "./adapters.js";
@@ -68,6 +68,12 @@ export async function openRuntime(cfg: Config) {
     d.derive(chain, 0);
   };
 
-  return { db, store, payoutStore, counter, owner, payTo, checkXpub, where, encrypted: sealer !== PLAIN };
+  // Each company's own wallet: child n of the signer's company-wallet branch, from public keys only.
+  const vaultKeys = new XpubAddresses(cfg.vaultXpubs, async () => 0);
+  const vaults: VaultPort | undefined = Object.keys(cfg.vaultXpubs).length
+    ? { address: (chain, index) => (vaultKeys.supports(chain) ? vaultKeys.derive(chain, index) : null), next: () => counter.next("vault") }
+    : undefined;
+
+  return { db, store, payoutStore, counter, owner, payTo, checkXpub, vaults, where, encrypted: sealer !== PLAIN };
 }
 

@@ -21,6 +21,18 @@ export interface AddressScreeningPort {
   isFlagged(chain: ChainId, address: string): Promise<boolean>;
 }
 
+/**
+ * One wallet per company, derived from the signer's wallet branch by public
+ * key only. Each company's money is kept apart on chain, so finding one
+ * company's wallet tells nobody anything about another's.
+ */
+export interface VaultPort {
+  /** The company wallet at `index` on `chain`, or null when this chain has no wallet branch. */
+  address(chain: ChainId, index: number): string | null;
+  /** Next unused company index. Never reused. */
+  next(): Promise<number>;
+}
+
 export interface DepositAddressPort {
   /** Next unused deposit address, derived from an xpub. Never reused. */
   allocate(chain: ChainId, sessionId: string): Promise<{ address: string; derivationIndex: number }>;
@@ -31,6 +43,12 @@ export interface DepositAddressPort {
  * only thing that moves funds. Covanto can ask; it cannot force.
  */
 export interface SignerPort {
-  convert(request: { idempotencyKey: string; chain: ChainId; from: Token; to: Token; amountIn: bigint; minOut: bigint }): Promise<{ txHash: string }>;
+  /**
+   * Swaps a payment on its deposit address and pays the result to
+   * `recipient`: the company's own wallet at index `vault` on the signer's
+   * wallet branch. The signer derives that index itself and refuses the swap
+   * if the recipient isn't it. Without `vault`, the shared wallet.
+   */
+  convert(request: { idempotencyKey: string; chain: ChainId; from: Token; to: Token; amountIn: bigint; minOut: bigint; recipient: string; vault?: number }): Promise<{ txHash: string }>;
   forward(plan: ForwardPlan): Promise<{ txHash: string }>;
 }

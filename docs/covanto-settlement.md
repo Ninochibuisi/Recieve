@@ -5,9 +5,9 @@ A customer pays with whatever they hold (ETH, ARB, LINK, USDT...). You receive o
 ## The steps, deposit mode (built)
 
 ```
-customer ──ETH──▶ deposit address ──(signer)──▶ exchange pool ──USDC──▶ hot wallet ──(signer)──▶ your wallet
-             1. watched           3. swap, exact route,          4. confirmed      5. forwarded, less fee
-                 until final         minimum, deadline              on chain
+customer ──ETH──▶ deposit address ──(signer)──▶ exchange pool ──USDC──▶ your company wallet ──(signer)──▶ your wallet
+             1. watched           3. swap, exact route,          4. confirmed           5. batched, random
+                 until final         minimum, deadline              on chain                wait, less fee
 ```
 
 1. **Quote.** The checkout prices the token from at least two agreeing live sources (on-chain oracles plus the exchange's own quoter). The customer is shown an exact amount, valid for a short time.
@@ -15,11 +15,11 @@ customer ──ETH──▶ deposit address ──(signer)──▶ exchange poo
 3. **Convert.** The API asks the exchange's quoter what the amount is worth right now and builds the swap (`packages/covanto-chain/src/swap.ts`):
    - it follows the quoted route exactly: one pool, or two pools through the wrapped native coin;
    - it sets a **minimum out** that is never below what the customer's quote promised less the margin; if the market has moved below that, no swap is built and it retries later;
-   - it pays the output **straight to our hot wallet**;
+   - it pays the output **straight to the company's own wallet** (one per company, see `docs/covanto-privacy.md`);
    - it carries a **deadline** of three minutes, so it can't be held back and run later at a worse price;
    - tokens get an **exact** allowance for that one swap, never an unlimited one.
-4. **The signer checks before signing** (`verifySwap`). It decodes the transaction and refuses anything that isn't: the known exchange router, one swap, the agreed tokens and amount, a minimum at or above the agreed one, a near deadline, output to its own hot wallet, and an exact allowance. A compromised API still can't send funds elsewhere or accept a worse price.
-5. **Confirm and forward.** The swap's own transfer to the hot wallet is read from the chain by transaction hash. Only then is the settlement asset forwarded to your wallet, or to a fresh address of yours when the project has a settlement xpub.
+4. **The signer checks before signing** (`verifySwap`). It decodes the transaction and refuses anything that isn't: the known exchange router, one swap, the agreed tokens and amount, a minimum at or above the agreed one, a near deadline, output to that company's own wallet (derived by the signer from its own key at the named index), and an exact allowance. A compromised API still can't send funds elsewhere or accept a worse price.
+5. **Confirm and forward.** The swap's own transfer to the company wallet is read from the chain by transaction hash. The payment then waits a random 30 minutes to 6 hours and leaves with the company's other waiting payments in one transfer, to your wallet, or to a fresh address of yours when the project has a settlement xpub. It counts as paid out only when the chain shows that transfer, from your company wallet, at depth.
 
 **Proof on the live chain:** `packages/covanto-chain/test/live.test.ts` builds a real swap of 0.1 ETH to USDC on Arbitrum and runs it as a simulation against the current chain state. It returns exactly the quoted amount (for example 167.614155 USDC). The same transaction with a 3% better quote than reality reverts ("too little received"), and with a passed deadline reverts ("transaction too old").
 

@@ -9,18 +9,23 @@ export const HOT_TRON = "TPxHkrhCkT8gqx6k6MsVK6UvpFJuhKkkv9";
 export const HOT_ARB = "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65";
 export const MERCHANT_ADDR = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8";
 export const DEPOSIT_TRON = "TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf";
+/** A stand-in company wallet for index i (a valid checksummed address). */
+export const vaultAddr = (i: number) => ["0x90F79bf6EB2c4f870365E785982E1f101E93b906", "0x976EA74026E726554dB657fA54763abd0C3a0aa9", "0x14dC79964da2C08b23698B3D3cc7Ca32193d9955"][i - 1] as string;
 export const usdcArb = settlementAsset("arbitrum", "USDC");
 export const usdtTron = settlementAsset("tron", "USDT");
 export const ethArb = findVerified("arbitrum", NATIVE) as Token;
 
-export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: number; flagged?: string[]; signerFails?: boolean; store?: EngineStore; allocate?: () => string } = {}) {
+export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: number; flagged?: string[]; signerFails?: boolean; store?: EngineStore; allocate?: () => string; vaults?: boolean; delay?: [number, number]; float?: () => number } = {}) {
   let t = new Date("2026-12-02T12:00:00Z").getTime();
   let n = 0;
   const sent: { url: string; headers: Record<string, string>; body: string }[] = [];
   const signerCalls: string[] = [];
+  const convertCalls: Parameters<EnginePorts["signer"]["convert"]>[0][] = [];
+  const forwardCalls: Parameters<EnginePorts["signer"]["forward"]>[0][] = [];
+  let vaultN = 0;
   const ports: EnginePorts = {
     clock: { now: () => new Date(t) },
-    random: { id: (p) => `${p}_${String(++n).padStart(10, "0")}`, float: () => 0 },
+    random: { id: (p) => `${p}_${String(++n).padStart(10, "0")}`, float: opts.float ?? (() => 0) },
     tokens: {
       async facts(chain, address) {
         const token = findVerified(chain, address);
@@ -41,14 +46,17 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
     signer: {
       async convert(r) {
         signerCalls.push(`convert:${r.idempotencyKey}:${r.amountIn}`);
+        convertCalls.push(r);
         if (opts.signerFails) throw new Error("policy refused");
         return { txHash: "0xconv1" };
       },
       async forward(p) {
         signerCalls.push(`forward:${p.idempotencyKey}:${p.to}:${p.merchantAmount}`);
-        return { txHash: "0xfwd1" };
+        forwardCalls.push(p);
+        return { txHash: forwardCalls.length === 1 ? "0xfwd1" : `0xfwd${forwardCalls.length}` };
       },
     },
+    ...(opts.vaults ? { vaults: { address: (chain: ChainId, i: number) => (chain === "tron" ? null : vaultAddr(i)), next: async () => ++vaultN } } : {}),
     resolver: { resolve: async () => (opts.privateWebhookIp ? ["169.254.169.254"] : ["93.184.215.14"]) },
     webhooks: {
       async post(url, _ip, headers, body) {
@@ -62,6 +70,8 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
     checkoutBase: "https://checkout.covanto.test",
     routers: { arbitrum: ROUTER },
     hotWallets: { tron: HOT_TRON, arbitrum: HOT_ARB },
+    forwardDelayMinSeconds: opts.delay?.[0] ?? 0,
+    forwardDelayMaxSeconds: opts.delay?.[1] ?? 0,
   }, opts.store);
   const reg = await engine.registerMerchant({
     name: "Northwind Audio",
@@ -75,6 +85,8 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
     reg,
     sent,
     signerCalls,
+    convertCalls,
+    forwardCalls,
     advance: (ms: number) => (t += ms),
     now: () => new Date(t),
   };

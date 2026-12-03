@@ -68,3 +68,14 @@ test("chains sharing an xpub share one counter, so no address is handed to two c
   await a.allocate("tron");
   assert.equal(counters.size, 2, "one counter for the shared EVM xpub, one for Tron's");
 });
+
+test("the signer accepts a company wallet only at its own index on its own branch", async () => {
+  const { isVaultAddress } = await import("../src/index.js");
+  const branch = xpub("m/44'/60'/0'/2");
+  const a = new XpubAddresses({ arbitrum: branch }, async () => 0);
+  const one = a.derive("arbitrum", 1);
+  assert.equal(isVaultAddress("arbitrum", branch, 1, one), true);
+  assert.equal(isVaultAddress("arbitrum", branch, 2, one), false, "another company's index");
+  assert.equal(isVaultAddress("arbitrum", xpub("m/44'/60'/0'/0"), 1, one), false, "another branch");
+  assert.equal(isVaultAddress("arbitrum", branch, -1, one), false);
+});

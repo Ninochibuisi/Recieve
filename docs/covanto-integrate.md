@@ -189,6 +189,17 @@ Fund payouts by sending USDC to `await covanto.balance.topUpAddress("arbitrum")`
 | `expired` | Nothing arrived in time; a late payment still completes it | Offer a new checkout |
 | `held`, `failed`, `refunded` | Needs a person, or returned | Check the project's records |
 
+## Payouts arrive in batches
+
+Your money leaves your own Covanto wallet after a random wait of 30 minutes to 6 hours, together with your other waiting payments, in one transfer. You still get one `payout.settled` per order:
+
+```json
+{ "type": "payout.settled", "data": { "session_id": "sess_...", "amount": "128305250", "fee": "644750",
+  "tx_hash": "0x...", "batch_id": "fwd_...", "batch_size": 3, "batch_amount": "512004100" } }
+```
+
+`amount` is this order's part. `batch_amount` is what the transfer carried in total; it equals the sum of `amount` over the orders with the same `batch_id`. Fulfil on `checkout.session.completed` as before: batching only changes when the money reaches you, not when the payment is final.
+
 ## Privacy
 
 What stays private to you, and what a public chain always shows, is covered in `docs/covanto-privacy.md`.

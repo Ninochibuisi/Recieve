@@ -157,7 +157,7 @@ The full threat model, with real incidents and sources, is in [`covanto-security
 - Only chain events count: a log at confirmation depth on a canonical block. A status flag, a venue callback or an "I've paid" button is never enough.
 - Events are deduplicated by transaction hash and log index, so a watcher replay can't double count.
 - A reorg that removes a counted payment is reported (`reorged`), not silently kept.
-- A forward counts as settled only when the transaction the signer broadcast, sent from the hot wallet, lands at depth. Any other transfer to the merchant doesn't count.
+- A forward counts as settled only when the transaction the signer broadcast, sent from that company's own wallet (or the shared hot wallet for balance payouts), lands at depth. Any other transfer to the merchant doesn't count.
 - Senders are screened against sanctions lists. Flagged funds are held for review and never credited.
 
 **Tokens**
