@@ -6,14 +6,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { FEE_BPS } from "@recieve/core";
-import { parsePaidLog, encodeFlush, encodeFlushSwap, encodeRouterPay, encodeRouterPayWithSwap, forwarderAddress, intentHash, PAID_TOPIC, FORWARDED_TOPIC } from "@recieve/chain";
+import { checkRelay, parsePaidLog, encodeFlush, encodeFlushSwap, encodeRouterPay, encodeRouterPayWithSwap, forwarderAddress, intentHash, PAID_TOPIC, FORWARDED_TOPIC } from "@recieve/chain";
 import { encodeFunctionData, getAddress, keccak256, encodeAbiParameters } from "viem";
 import { Chain, addr, events, type Art } from "./evm.js";
 
 const arts = JSON.parse(readFileSync(new URL("../src/artifacts.json", import.meta.url), "utf8")) as Record<"RecieveRouter" | "RecieveForwarderFactory" | "RecieveForwarder", Art>;
-const mocks = JSON.parse(readFileSync(new URL("./mocks.json", import.meta.url), "utf8")) as Record<"MockToken" | "MockSwapRouter", Art>;
+const mocks = JSON.parse(readFileSync(new URL("./mocks.json", import.meta.url), "utf8")) as Record<"MockToken" | "MockSwapRouter" | "MockFeed", Art>;
 const { RecieveRouter: Router, RecieveForwarderFactory: Factory, RecieveForwarder: Forwarder } = arts;
-const { MockToken: Token, MockSwapRouter: Swap } = mocks;
+const { MockToken: Token, MockSwapRouter: Swap, MockFeed: Feed } = mocks;
 
 const TREASURY = addr(0x7e);
 const RELAYER = addr(0x9e);
@@ -30,12 +30,32 @@ async function world() {
   const usdt = await c.deploy(Token, [true]);
   const link = await c.deploy(Token, [false]);
   const weth = await c.deploy(Token, [false]);
+  for (const t of [usdc, usdt]) await c.must(Token, t, "setDecimals", [6], CUSTOMER);
   const swap = await c.deploy(Swap);
   await c.must(Token, usdc, "mint", [swap, USDC(1_000_000)], CUSTOMER);
+  // Market prices, USD with 8 decimals like Chainlink: USDC $1, USDT $1, LINK $20.
+  const feed = async (usd: number) => {
+    const f = await c.deploy(Feed, [8]);
+    await c.must(Feed, f, "set", [BigInt(Math.round(usd * 1e8)), BigInt(c.time()), BigInt(c.time())], CUSTOMER);
+    return f;
+  };
+  const feeds = { usdc: await feed(1), usdt: await feed(1), link: await feed(20) };
+  const sequencer = await c.deploy(Feed, [0]);
+  await c.must(Feed, sequencer, "set", [0n, BigInt(c.time() - 86_400), BigInt(c.time())], CUSTOMER);
   const router = await c.deploy(Router, [TREASURY, swap, weth]);
-  const factory = await c.deploy(Factory, [TREASURY, swap, RELAYER]);
+  const factory = await c.deploy(Factory, [
+    TREASURY,
+    swap,
+    RELAYER,
+    sequencer,
+    [
+      { token: usdc, feed: feeds.usdc, maxAge: 86_400 },
+      { token: usdt, feed: feeds.usdt, maxAge: 86_400 },
+      { token: link, feed: feeds.link, maxAge: 86_400 },
+    ],
+  ]);
   const bal = async (t: string, who: string) => c.read<bigint>(Token, t, "balanceOf", [who]);
-  return { c, usdc, usdt, link, weth, swap, router, factory, bal };
+  return { c, usdc, usdt, link, weth, swap, router, factory, bal, feeds, sequencer };
 }
 
 const path = (a: string, b: string) => `0x${a.slice(2)}0001f4${b.slice(2)}` as `0x${string}`;
@@ -241,4 +261,83 @@ test("tokens that return nothing (like USDT) work end to end", async () => {
   const p = { ref: keccak256("0x09"), merchant: MERCHANT, token: w.usdt, amount: USDC(129), deadline: w.c.time() + 60 };
   assert.ok((await w.c.raw(CUSTOMER, w.router, encodeRouterPay(p) as `0x${string}`)).ok);
   assert.equal(await w.bal(w.usdt, MERCHANT), USDC(128.355 * 2));
+});
+
+test("a stolen relayer key can't sell a customer's coin below the market price", async () => {
+  const w = await world();
+  // The market: 1 LINK = $20. The thief's route pays 1% of that, and the thief sets the minimum to 1.
+  await w.c.must(Swap, w.swap, "setRate", [20n, 100n * 10n ** 12n], CUSTOMER);
+  const intent = { ref: REF, merchant: MERCHANT, token: w.usdc as `0x${string}` };
+  const at = forwarderAddress(w.factory, intent);
+  await w.c.must(Token, w.link, "mint", [at, 5n * E18], CUSTOMER);
+  const theft = encodeFlushSwap(intent, w.link, path(w.link, w.usdc), 1n) as `0x${string}`;
+  assert.equal(await w.c.read(Factory, w.factory, "marketFloor", [w.link, 5n * E18, w.usdc]), USDC(98), "$100 of LINK must fetch at least $98");
+  const r = await w.c.raw(RELAYER, w.factory, theft);
+  assert.equal(r.ok, false, "the contract refuses it");
+  assert.equal(await w.bal(w.usdc, MERCHANT), 0n);
+  assert.equal(await w.bal(w.link, at), 5n * E18, "the coin stays put for a fair conversion");
+
+  // At a fair price the same relayer call goes through, whatever minimum it names.
+  await w.c.must(Swap, w.swap, "setRate", [199n, 10n * 10n ** 12n], CUSTOMER);
+  assert.ok((await w.c.raw(RELAYER, w.factory, theft)).ok);
+  assert.equal(await w.bal(w.usdc, MERCHANT), (USDC(99.5) * 9_950n) / 10_000n);
+});
+
+test("the market floor refuses old prices, unknown coins and a network that's down", async () => {
+  const w = await world();
+  const intent = { ref: REF, merchant: MERCHANT, token: w.usdc as `0x${string}` };
+  const at = forwarderAddress(w.factory, intent);
+  await w.c.must(Swap, w.swap, "setRate", [20n, 10n ** 12n], CUSTOMER);
+  await w.c.must(Token, w.link, "mint", [at, E18], CUSTOMER);
+  await w.c.must(Token, w.weth, "mint", [at, E18], CUSTOMER);
+  const swapCall = (tokenIn: string) => encodeFlushSwap(intent, tokenIn, path(tokenIn, w.usdc), 1n) as `0x${string}`;
+
+  assert.equal((await w.c.raw(RELAYER, w.factory, swapCall(w.weth))).error, "no market price for this coin");
+  w.c.setTime(w.c.time() + 86_401);
+  assert.equal((await w.c.raw(RELAYER, w.factory, swapCall(w.link))).error, "market price too old");
+  await w.c.must(Feed, w.feeds.link, "set", [20n * 10n ** 8n, BigInt(w.c.time()), BigInt(w.c.time())], CUSTOMER);
+  await w.c.must(Feed, w.feeds.usdc, "set", [10n ** 8n, BigInt(w.c.time()), BigInt(w.c.time())], CUSTOMER);
+  await w.c.must(Feed, w.sequencer, "set", [1n, BigInt(w.c.time()), BigInt(w.c.time())], CUSTOMER);
+  assert.equal((await w.c.raw(RELAYER, w.factory, swapCall(w.link))).error, "the network is down");
+  await w.c.must(Feed, w.sequencer, "set", [0n, BigInt(w.c.time() - 60), BigInt(w.c.time())], CUSTOMER);
+  assert.equal((await w.c.raw(RELAYER, w.factory, swapCall(w.link))).error, "the network just restarted");
+  w.c.setTime(w.c.time() + 3_600);
+  await w.c.must(Feed, w.feeds.link, "set", [20n * 10n ** 8n, BigInt(w.c.time()), BigInt(w.c.time())], CUSTOMER);
+  await w.c.must(Feed, w.feeds.usdc, "set", [10n ** 8n, BigInt(w.c.time()), BigInt(w.c.time())], CUSTOMER);
+  assert.ok((await w.c.raw(RELAYER, w.factory, swapCall(w.link))).ok, "a fresh price, a running network: it goes through");
+
+  // The merchant may still sell a coin with no feed, at a price they choose: it's their money.
+  assert.ok((await w.c.raw(MERCHANT, w.factory, swapCall(w.weth))).ok);
+});
+
+test("the factory's price feeds are fixed at deployment and can't be set twice", async () => {
+  const w = await world();
+  const f = await w.c.read<{ feed: string }>(Factory, w.factory, "feedOf", [w.link]);
+  assert.equal(getAddress(f.feed), getAddress(w.feeds.link));
+  assert.ok(!Factory.abi.some((x) => x.type === "function" && /set|owner|update/i.test(x.name)), "no function can change them");
+  await assert.rejects(w.c.deploy(Factory, [TREASURY, w.swap, RELAYER, w.sequencer, [{ token: w.link, feed: w.feeds.link, maxAge: 60 }, { token: w.link, feed: w.feeds.usdc, maxAge: 60 }]]), /bad feed/);
+});
+
+test("the signer's relay check: only the exact push for this checkout and minimum gets the relayer's signature", () => {
+  const F = "0x1111111111111111111111111111111111111111";
+  const usdc = "0xaf88d065e77c8cC2239327C5EDb3A432268e5831";
+  const usdt = "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9";
+  const intent = { ref: REF, merchant: MERCHANT, token: usdc };
+  const route = path(usdt, usdc);
+  const ok = (r: ReturnType<typeof checkRelay>) => r.ok;
+  assert.ok(ok(checkRelay(F, { intent, tokenIn: usdc, minOut: 1n, tx: { to: F, data: encodeFlush(intent), value: 0n } })));
+  assert.ok(ok(checkRelay(F, { intent, tokenIn: usdt, minOut: USDC(99), tx: { to: F, data: encodeFlushSwap(intent, usdt, route, USDC(99)), value: "0" } })));
+
+  const refused = {
+    "another contract": checkRelay(F, { intent, tokenIn: usdc, minOut: 1n, tx: { to: addr(0x22), data: encodeFlush(intent), value: 0n } }),
+    "value attached": checkRelay(F, { intent, tokenIn: usdc, minOut: 1n, tx: { to: F, data: encodeFlush(intent), value: 1n } }),
+    "another merchant": checkRelay(F, { intent, tokenIn: usdc, minOut: 1n, tx: { to: F, data: encodeFlush({ ...intent, merchant: STRANGER }), value: 0n } }),
+    "a lower minimum": checkRelay(F, { intent, tokenIn: usdt, minOut: USDC(99), tx: { to: F, data: encodeFlushSwap(intent, usdt, route, USDC(1)), value: 0n } }),
+    "no minimum": checkRelay(F, { intent, tokenIn: usdt, minOut: 0n, tx: { to: F, data: encodeFlushSwap(intent, usdt, route, 0n), value: 0n } }),
+    "a route to another coin": checkRelay(F, { intent, tokenIn: usdt, minOut: USDC(99), tx: { to: F, data: encodeFlushSwap(intent, usdt, path(usdt, STRANGER), USDC(99)), value: 0n } }),
+    "a rescue": checkRelay(F, { intent, tokenIn: usdc, minOut: 1n, tx: { to: F, data: encodeFunctionData({ abi: Factory.abi, functionName: "rescue", args: [intent, usdt] }), value: 0n } }),
+    "a long detour": checkRelay(F, { intent, tokenIn: usdt, minOut: USDC(99), tx: { to: F, data: encodeFlushSwap(intent, usdt, `0x${usdt.slice(2)}${("0001f4" + STRANGER.slice(2)).repeat(4)}0001f4${usdc.slice(2)}`, USDC(99)), value: 0n } }),
+    "extra bytes": checkRelay(F, { intent, tokenIn: usdc, minOut: 1n, tx: { to: F, data: `${encodeFlush(intent)}00`, value: 0n } }),
+  };
+  for (const [what, r] of Object.entries(refused)) assert.equal(r.ok, false, `${what} must be refused`);
 });

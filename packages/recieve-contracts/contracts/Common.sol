@@ -8,6 +8,12 @@ interface IERC20 {
     function balanceOf(address who) external view returns (uint256);
 }
 
+/// A Chainlink price feed (answers in USD) or the network's sequencer-uptime feed.
+interface IFeed {
+    function latestRoundData() external view returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound);
+    function decimals() external view returns (uint8);
+}
+
 /// Uniswap SwapRouter02, exact input through a fixed route.
 interface ISwapRouter02 {
     struct ExactInputParams {

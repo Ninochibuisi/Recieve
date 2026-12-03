@@ -45,5 +45,5 @@ const main = {
   RecieveForwarder: pick("RecieveForwarder.sol", "RecieveForwarder"),
 };
 writeFileSync(join(root, "src/artifacts.json"), `${JSON.stringify(main, null, 1)}\n`);
-writeFileSync(join(root, "test/mocks.json"), `${JSON.stringify({ MockToken: pick("test/Mocks.sol", "MockToken"), MockSwapRouter: pick("test/Mocks.sol", "MockSwapRouter") }, null, 1)}\n`);
+writeFileSync(join(root, "test/mocks.json"), `${JSON.stringify({ MockToken: pick("test/Mocks.sol", "MockToken"), MockSwapRouter: pick("test/Mocks.sol", "MockSwapRouter"), MockFeed: pick("test/Mocks.sol", "MockFeed"), FakeRouter: pick("test/Attackers.sol", "FakeRouter"), FakeUSDC: pick("test/Attackers.sol", "FakeUSDC") }, null, 1)}\n`);
 console.log(`compiled with ${main.compiler}`);

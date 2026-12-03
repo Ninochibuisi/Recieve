@@ -6,6 +6,11 @@ contract MockToken {
     mapping(address => uint256) public balanceOf;
     mapping(address => mapping(address => uint256)) public allowance;
     bool public immutable returnsNothing; // behaves like USDT
+    uint8 public decimals = 18;
+
+    function setDecimals(uint8 d) external {
+        decimals = d;
+    }
 
     event Transfer(address indexed from, address indexed to, uint256 value);
 
@@ -49,6 +54,28 @@ contract MockToken {
     function deposit() external payable {
         balanceOf[msg.sender] += msg.value;
         emit Transfer(address(0), msg.sender, msg.value);
+    }
+}
+
+/// A Chainlink-style feed whose answer and age the test sets.
+contract MockFeed {
+    uint8 public immutable decimals;
+    int256 public answer;
+    uint256 public startedAt;
+    uint256 public updatedAt;
+
+    constructor(uint8 d) {
+        decimals = d;
+    }
+
+    function set(int256 a, uint256 started, uint256 updated) external {
+        answer = a;
+        startedAt = started;
+        updatedAt = updated;
+    }
+
+    function latestRoundData() external view returns (uint80, int256, uint256, uint256, uint80) {
+        return (1, answer, startedAt, updatedAt, 1);
     }
 }
 

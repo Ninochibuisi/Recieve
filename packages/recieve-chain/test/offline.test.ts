@@ -175,3 +175,10 @@ test("another chain is priced from the oracles less a conversion margin", async 
   assert.equal(r.crossChain, true);
   assert.equal(r.expectedOut, 59_760_000n); // $60 less 0.4%
 });
+
+test("node addresses: https anywhere, plain http only to this machine", () => {
+  assert.doesNotThrow(() => new JsonRpc(["https://arb1.arbitrum.io/rpc"]));
+  assert.doesNotThrow(() => new JsonRpc(["http://127.0.0.1:8545"]));
+  assert.doesNotThrow(() => new JsonRpc(["http://localhost:8545/rpc"]));
+  for (const bad of ["http://arb1.arbitrum.io/rpc", "http://10.0.0.5:8545", "http://127.0.0.1.evil.com", "http://localhost@evil.com", "ftp://127.0.0.1"]) assert.throws(() => new JsonRpc([bad]), RangeError, bad);
+});

@@ -32,7 +32,8 @@ export class JsonRpc {
     opts: RpcOptions = {},
   ) {
     if (endpoints.length === 0) throw new RangeError("at least one endpoint");
-    for (const e of endpoints) if (!/^https:\/\/[a-z0-9.-]+(\/[\w./-]*)?$/i.test(e)) throw new RangeError(`endpoint must be a plain https URL: ${e}`);
+    // https, or plain http only to a node on this same machine (never across a network).
+    for (const e of endpoints) if (!/^https:\/\/[a-z0-9.-]+(\/[\w./-]*)?$/i.test(e) && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?(\/[\w./-]*)?$/i.test(e)) throw new RangeError(`endpoint must be a plain https URL, or http to this machine: ${e}`);
     this.timeoutMs = opts.timeoutMs ?? 6_000;
     this.maxBytes = opts.maxBytes ?? 1_000_000;
     this.fetchImpl = opts.fetchImpl ?? fetch;

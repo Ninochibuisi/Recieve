@@ -217,3 +217,31 @@ export async function buildFlushTx(
   const path = await routeFor(rpc, r.chain, r.tokenIn, settlement, r.amountIn, r.minOut);
   return { to: factory, data: encodeFlushSwap(r.intent, r.tokenIn.address, path, r.minOut), value: 0n };
 }
+
+/* ---------- the signer's check ---------- */
+
+export type RelayCheck = { ok: true; kind: "flush" | "flushSwap"; path?: string } | { ok: false; reason: string };
+
+/**
+ * Run by the signer before its relayer key pays the network fee for a push:
+ * the call must be exactly the factory's flush, or flushSwap for this intent,
+ * this coin and this minimum, with no value. Anything else is refused, so a
+ * compromised API can't spend the relayer on another call or a lower minimum.
+ */
+export function checkRelay(factory: string, r: { intent: Intent; tokenIn: string; minOut: bigint; tx: { to: string; data: string; value: bigint | string } }): RelayCheck {
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  if (!/^0x[0-9a-fA-F]{40}$/.test(r.tx.to) || !same(r.tx.to, factory)) return { ok: false, reason: "not the tunnel factory" };
+  if (BigInt(r.tx.value) !== 0n) return { ok: false, reason: "a push never carries value" };
+  const data = r.tx.data.toLowerCase();
+  if (same(r.tokenIn, r.intent.token)) return data === encodeFlush(r.intent).toLowerCase() ? { ok: true, kind: "flush" } : { ok: false, reason: "not a flush for this checkout" };
+  if (r.minOut <= 0n) return { ok: false, reason: "a conversion needs a minimum" };
+  // flushSwap(intent, tokenIn, path, minOut): 4-byte selector, 6 head words, then the path's length and bytes.
+  const body = data.slice(10);
+  if (!/^[0-9a-f]*$/.test(body) || body.length < 64 * 7) return { ok: false, reason: "not a flushSwap" };
+  const len = Number(BigInt(`0x${body.slice(64 * 6, 64 * 7)}`));
+  if (len < 43 || len > 20 + 23 * 3 || (len - 20) % 23 !== 0) return { ok: false, reason: "route has the wrong shape" };
+  const path = `0x${body.slice(64 * 7, 64 * 7 + len * 2)}`;
+  if (!same(path.slice(0, 42), r.tokenIn) || !same(`0x${path.slice(-40)}`, r.intent.token)) return { ok: false, reason: "route doesn't run from the coin paid to the merchant's coin" };
+  if (data !== encodeFlushSwap(r.intent, r.tokenIn, path, r.minOut).toLowerCase()) return { ok: false, reason: "not a flushSwap for this checkout and minimum" };
+  return { ok: true, kind: "flushSwap", path };
+}

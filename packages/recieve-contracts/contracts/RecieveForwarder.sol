@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.30;
 
-import {ISwapRouter02, OneAtATime, RecieveFee, SafeToken} from "./Common.sol";
+import {IFeed, ISwapRouter02, OneAtATime, RecieveFee, SafeToken} from "./Common.sol";
 
 /// What one payment address is for. Its address is worked out from this in
 /// advance, so the customer can pay before anything is deployed there.
@@ -15,9 +15,10 @@ struct Intent {
 ///
 /// Whatever arrives here can only go to the merchant, less Recieve's 0.5%
 /// fee. Nobody holds a key to it: not Recieve, not the merchant. Recieve's
-/// relayer only pays the network fee to push the money on, and chooses the
-/// conversion's minimum price; the merchant can do both too, so a payment
-/// never depends on Recieve staying online.
+/// relayer only pays the network fee to push the money on. A conversion it
+/// sends can never pay the merchant more than 2% below the on-chain market
+/// price, so even a stolen relayer key can't sell a customer's coin cheaply.
+/// The merchant can do all of it too, so a payment never depends on Recieve.
 contract RecieveForwarder is RecieveFee {
     using SafeToken for address;
 
@@ -94,19 +95,78 @@ contract RecieveForwarder is RecieveFee {
 }
 
 /// Creates the one-time payment addresses and is the only way to move what
-/// arrives at them. It holds nothing itself and has no owner.
+/// arrives at them. It holds nothing itself and has no owner. Its price feeds
+/// are fixed when it is deployed; nobody can change them afterwards.
 contract RecieveForwarderFactory is OneAtATime {
     address public immutable implementation;
     address public immutable treasury;
     address public immutable relayer;
 
+    /// A conversion sent by the relayer must pay at least the market value less this.
+    uint256 public constant MAX_BELOW_MARKET_BPS = 200;
+    /// After the network's sequencer comes back, prices settle for this long before they're trusted.
+    uint256 public constant SEQUENCER_GRACE = 3600;
+
+    struct PriceFeed {
+        address token;
+        address feed; // Chainlink, USD per token
+        uint32 maxAge; // seconds; older answers are refused
+    }
+
+    /// The network's sequencer-uptime feed (zero where there is none).
+    address public immutable sequencerFeed;
+    mapping(address => PriceFeed) private _feeds;
+
     event Forwarded(bytes32 indexed ref, address indexed merchant, address indexed forwarder, address token, uint256 merchantAmount, uint256 feeAmount, address tokenIn, uint256 amountIn);
 
-    constructor(address treasury_, address swapRouter_, address relayer_) {
+    constructor(address treasury_, address swapRouter_, address relayer_, address sequencerFeed_, PriceFeed[] memory feeds_) {
         require(treasury_ != address(0) && swapRouter_ != address(0) && relayer_ != address(0), "missing address");
         treasury = treasury_;
         relayer = relayer_;
+        // The implementation must be this contract's first creation (nonce 1): addresses are worked out from it off chain.
         implementation = address(new RecieveForwarder(treasury_, swapRouter_));
+        sequencerFeed = sequencerFeed_;
+        for (uint256 k = 0; k < feeds_.length; k++) {
+            PriceFeed memory f = feeds_[k];
+            require(f.token != address(0) && f.feed != address(0) && f.maxAge > 0 && _feeds[f.token].feed == address(0), "bad feed");
+            _feeds[f.token] = f;
+        }
+    }
+
+    function feedOf(address token) external view returns (PriceFeed memory) {
+        return _feeds[token];
+    }
+
+    /// The least `amountIn` of `tokenIn` may convert to in `tokenOut`: its market value less 2%.
+    function marketFloor(address tokenIn, uint256 amountIn, address tokenOut) public view returns (uint256) {
+        if (sequencerFeed != address(0)) {
+            (, int256 down, uint256 since, , ) = IFeed(sequencerFeed).latestRoundData();
+            require(down == 0, "the network is down");
+            require(block.timestamp > since + SEQUENCER_GRACE, "the network just restarted");
+        }
+        (uint256 pIn, uint256 dIn) = _price(tokenIn);
+        (uint256 pOut, uint256 dOut) = _price(tokenOut);
+        // out = amountIn * pIn / pOut, rescaled from tokenIn's units to tokenOut's.
+        int256 e = int256(_decimals(tokenOut) + dOut) - int256(_decimals(tokenIn) + dIn);
+        uint256 v = e >= 0 ? (amountIn * pIn * 10 ** uint256(e)) / pOut : (amountIn * pIn) / (pOut * 10 ** uint256(-e));
+        return (v * (10_000 - MAX_BELOW_MARKET_BPS)) / 10_000;
+    }
+
+    function _price(address token) private view returns (uint256 price, uint256 decimals) {
+        PriceFeed memory f = _feeds[token];
+        require(f.feed != address(0), "no market price for this coin");
+        (, int256 answer, , uint256 updatedAt, ) = IFeed(f.feed).latestRoundData();
+        require(answer > 0, "no market price for this coin");
+        require(updatedAt + f.maxAge >= block.timestamp, "market price too old");
+        return (uint256(answer), IFeed(f.feed).decimals());
+    }
+
+    function _decimals(address token) private view returns (uint256) {
+        (bool ok, bytes memory ret) = token.staticcall(abi.encodeWithSignature("decimals()"));
+        require(ok && ret.length >= 32, "not a token");
+        uint256 d = abi.decode(ret, (uint256));
+        require(d <= 36, "not a token");
+        return d;
     }
 
     function _salt(Intent calldata i) private pure returns (bytes32) {
@@ -146,10 +206,16 @@ contract RecieveForwarderFactory is OneAtATime {
         emit Forwarded(i.ref, i.merchant, address(f), i.token, net, fee, i.token, before);
     }
 
-    /// Another token arrived: Recieve's relayer or the merchant converts it, choosing the minimum.
+    /// Another token arrived: Recieve's relayer or the merchant converts it.
+    /// The relayer's conversion must also beat the market floor; the merchant
+    /// may accept any price for their own money.
     function flushSwap(Intent calldata i, address tokenIn, bytes calldata path, uint256 minOut) external oneAtATime {
         require(msg.sender == relayer || msg.sender == i.merchant, "relayer or merchant only");
         RecieveForwarder f = _deploy(i);
+        if (msg.sender != i.merchant) {
+            uint256 floor = marketFloor(tokenIn, _bal(tokenIn, address(f)), i.token);
+            if (minOut < floor) minOut = floor;
+        }
         (uint256 amountIn, uint256 net, uint256 fee) = f.flushSwap(i, tokenIn, path, minOut);
         emit Forwarded(i.ref, i.merchant, address(f), i.token, net, fee, tokenIn, amountIn);
     }
