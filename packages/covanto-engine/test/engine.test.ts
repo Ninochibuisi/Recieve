@@ -291,3 +291,41 @@ test("deposit mode: a little short within the allowance counts as paid; extra is
   const done = w2.sent.map((h) => JSON.parse(h.body)).find((e) => e.type === "checkout.session.completed");
   assert.equal(done.data.overpaid_cents, 200);
 });
+
+test("a deposit address belongs to one checkout, ever: a repeated address is refused", async () => {
+  const w = await world(); // the test allocator always returns the same address
+  const a = await newCheckout(w);
+  await w.engine.quote(a.client_token, { chain: "tron", token: usdtTron.address, mode: "deposit" });
+  // switching coin on the same network inside the same checkout keeps its own address
+  const again = await w.engine.quote(a.client_token, { chain: "tron", token: usdtTron.address, mode: "deposit" });
+  assert.equal(again.quote?.depositAddress, DEPOSIT_TRON);
+  const b = await newCheckout(w);
+  await assert.rejects(w.engine.quote(b.client_token, { chain: "tron", token: usdtTron.address, mode: "deposit" }), (e: EngineError) => e.code === "BUSY");
+});
+
+test("the address expires with its checkout, is watched 7 more days for late payments, then retired", async () => {
+  const w = await world();
+  const s = await newCheckout(w);
+  const q = await w.engine.quote(s.client_token, { chain: "tron", token: usdtTron.address, mode: "deposit" });
+  assert.equal(q.quote?.addressExpiresAt, q.expiresAt, "the address is offered only while the checkout is open");
+  const key = (await w.engine.session(s.id))!.depositKey!;
+  assert.deepEqual(await w.engine.watchedDepositKeys(), [key]);
+
+  w.advance(2 * 3600_000);
+  await w.engine.tick();
+  assert.equal((await w.engine.checkout(s.client_token)).state, "expired");
+  assert.deepEqual(await w.engine.watchedDepositKeys(), [key], "still watched: a payment may be on its way");
+
+  w.advance(6 * 86_400_000);
+  assert.deepEqual(await w.engine.watchedDepositKeys(), [key]);
+  w.advance(2 * 86_400_000);
+  assert.deepEqual(await w.engine.watchedDepositKeys(), [], "retired after the late-payment window");
+});
+
+test("only the allowed networks can be paid on", async () => {
+  const w = await world();
+  const s = await newCheckout(w);
+  for (const chain of ["unichain", "dogecoin"] as ChainId[]) {
+    await assert.rejects(w.engine.quote(s.client_token, { chain, token: NATIVE, mode: "deposit" }), (e: EngineError) => e.code === "QUOTE_REFUSED" && /isn't available/.test(e.message));
+  }
+});

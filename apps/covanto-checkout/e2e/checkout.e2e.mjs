@@ -65,6 +65,11 @@ const open = async (p, q = "") => {
   await p.goto(`${B}/?session=sess_demo000001${q}`);
   await p.locator(".due-amount").waitFor();
 };
+/** Coin first, then the network, the way customers now pick. */
+const pick = async (p, sym, net) => {
+  await p.getByRole("button", { name: new RegExp(`^${sym},`) }).click();
+  await p.getByRole("button", { name: new RegExp(`^${net}(,|$)`) }).click();
+};
 const moreCoins = async (p) => {
   await p.getByRole("button", { name: /More coins/ }).click();
   await p.locator(".coin-sheet").waitFor();
@@ -74,7 +79,7 @@ try {
   await step("wallet: connect, both checks pass, pay, receipt", async () => {
     const p = await newPage();
     await open(p);
-    await p.getByRole("button", { name: "ETH on Ethereum" }).click();
+    await pick(p, "ETH", "Ethereum");
     await p.getByRole("button", { name: /Demo wallet/ }).click();
     await toast(p, "Demo wallet connected");
     await p.locator(".check-text", { hasText: "On Ethereum" }).waitFor();
@@ -89,11 +94,11 @@ try {
   await step("wallet: a returning customer reconnects silently; wrong network blocks pay until switched", async () => {
     const p = await newPage();
     await open(p);
-    await p.getByRole("button", { name: "ETH on Ethereum" }).click();
+    await pick(p, "ETH", "Ethereum");
     await p.getByRole("button", { name: /Demo wallet/ }).click();
     await p.locator(".checks li:last-child.ok").waitFor();
     await open(p);
-    await p.getByRole("button", { name: "USDC on Arbitrum" }).click();
+    await pick(p, "USDC", "Arbitrum");
     await p.getByText("Your wallet is on Ethereum").waitFor({ timeout: 6000 });
     assert.equal(await p.locator(".btn-black.btn-lg").isDisabled(), true);
     await p.getByRole("button", { name: "Switch to Arbitrum" }).click();
@@ -107,6 +112,8 @@ try {
     await moreCoins(p);
     await p.getByPlaceholder(/Search, or paste/).fill("pepe");
     await p.locator(".token").first().click();
+    const net = p.locator(".net-row").first();
+    if (await net.isVisible({ timeout: 1500 }).catch(() => false)) await net.click();
     await p.getByRole("button", { name: /Demo wallet/ }).click();
     const sw = p.getByRole("button", { name: /^Switch to / });
     await sw.waitFor({ timeout: 6000 });
@@ -120,7 +127,7 @@ try {
   await step("wallet: a declined connection is explained, nothing sent", async () => {
     const p = await newPage();
     await open(p, "&demo-reject");
-    await p.getByRole("button", { name: "ETH on Ethereum" }).click();
+    await pick(p, "ETH", "Ethereum");
     await p.getByRole("button", { name: /Demo wallet/ }).click();
     await p.getByText("You closed the request in your wallet").waitFor();
   });
@@ -128,7 +135,7 @@ try {
   await step("address: QR, copy confirms itself, paste check catches a swapped address", async () => {
     const p = await newPage();
     await open(p);
-    await p.getByRole("button", { name: "USDT on Tron" }).click();
+    await pick(p, "USDT", "Tron");
     await p.locator(".qr").waitFor();
     await p.getByRole("button", { name: /^Copy address/ }).click();
     await toast(p, "Address copied");
@@ -178,7 +185,7 @@ try {
     await p.getByRole("button", { name: "Pay with crypto" }).click();
     const f = p.frameLocator('iframe[title="Checkout"]');
     await f.locator(".due-amount").waitFor();
-    await f.getByRole("button", { name: "USDC on Arbitrum" }).click();
+    await pick(f, "USDC", "Arbitrum");
     await f.getByRole("button", { name: /Demo wallet/ }).click();
     await f.locator(".checks").waitFor();
     const sw = f.getByRole("button", { name: /^Switch to / });
@@ -205,7 +212,7 @@ try {
       await moreCoins(p);
       assert.equal(await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), 0, `${w}px coin sheet overflow`);
       await p.getByRole("button", { name: "Close" }).click();
-      await p.getByRole("button", { name: "ETH on Ethereum" }).click();
+      await pick(p, "ETH", "Ethereum");
       await p.getByRole("button", { name: /Demo wallet/ }).click();
       await p.locator(".checks li:last-child.ok").waitFor();
       assert.equal(await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), 0, `${w}px overflow`);
@@ -218,10 +225,40 @@ try {
     }
   });
 
+  await step("coin first, then network: one USDC, its networks with fee and time, cheapest first", async () => {
+    const p = await newPage();
+    await open(p);
+    assert.equal(await p.locator(".pop", { hasText: "USDC" }).count(), 1, "USDC appears once");
+    await p.getByRole("button", { name: /^USDC,/ }).click();
+    await p.getByRole("heading", { name: "Choose a network" }).waitFor();
+    const names = await p.locator(".net-name").allInnerTexts();
+    assert.ok(names.length >= 4, `networks: ${names}`);
+    assert.ok(!names.some((n) => /Unichain|Dogecoin/.test(n)), "only the allowed networks");
+    assert.match(await p.locator(".net-row").first().innerText(), /Low fee/);
+    assert.match(await p.locator(".net-row").last().innerText(), /High fee/, "Ethereum's high fee sorts last");
+    await p.getByRole("button", { name: /^Base(,|$)/ }).click();
+    await p.getByText("on Base", { exact: true }).waitFor();
+  });
+
+  await step("a coin on one network skips the network step", async () => {
+    const p = await newPage();
+    await open(p);
+    await p.getByRole("button", { name: /^BTC,/ }).click();
+    await p.locator(".qr").waitFor();
+    await p.getByText("on Bitcoin", { exact: true }).waitFor();
+  });
+
+  await step("the address is for this payment only and shows when it expires", async () => {
+    const p = await newPage();
+    await open(p);
+    await pick(p, "USDT", "Tron");
+    await p.getByText(/For this payment only\. Expires in 5\d:\d\d/).waitFor();
+  });
+
   await step("switching between wallet and address keeps the same coin", async () => {
     const p = await newPage();
     await open(p);
-    await p.getByRole("button", { name: "USDC on Arbitrum" }).click();
+    await pick(p, "USDC", "Arbitrum");
     await p.getByRole("button", { name: "Send to an address instead" }).click();
     await p.locator(".qr").waitFor();
     await p.getByText("on Arbitrum", { exact: true }).waitFor();

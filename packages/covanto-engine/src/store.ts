@@ -50,7 +50,8 @@ export interface EngineStore {
   /** Sessions that are not settled or refunded. */
   openSessionIds(limit: number): Promise<string[]>;
   /** "chain:address" deposit keys of sessions still waiting for or confirming a payment. */
-  watchedDepositKeys(): Promise<string[]>;
+  /** Deposit addresses still watched. Closed checkouts that ended before `retireBefore` are retired. */
+  watchedDepositKeys(retireBefore?: Date): Promise<string[]>;
 
   getIdempotency(key: string): Promise<IdempotencyRecord | null>;
   putIdempotency(key: string, rec: IdempotencyRecord): Promise<void>;
@@ -149,8 +150,13 @@ export class MemoryStore implements EngineStore {
   async sessionIdBy(index: "client_token" | "ref" | "deposit", key: string) {
     return this.indexes.get(`${index}:${key}`) ?? null;
   }
-  async watchedDepositKeys() {
-    return [...this.sessions.values()].filter((r) => ["awaiting_payment", "confirming", "expired", "underpaid"].includes(r.state)).map((r) => decode<Session>(r.data).depositKey).filter((k): k is string => !!k);
+  async watchedDepositKeys(retireBefore?: Date) {
+    return [...this.sessions.values()]
+      .filter((r) => ["awaiting_payment", "confirming", "expired", "underpaid"].includes(r.state))
+      .map((r) => ({ state: r.state, s: decode<Session>(r.data) }))
+      .filter(({ state, s }) => stillWatched(state, s, retireBefore))
+      .map(({ s }) => s.depositKey)
+      .filter((k): k is string => !!k);
   }
   async openSessionIds(limit: number) {
     return [...this.sessions.entries()].filter(([, r]) => !TERMINAL.has(r.state)).map(([id]) => id).slice(0, limit);
@@ -364,10 +370,14 @@ export class SqlStore implements EngineStore {
     const r = await this.db.query<{ id: string }>(`select id from covanto_sessions where ${col} = $1`, [index === "deposit" ? this.sealer.tag(key) : key]);
     return r.rows[0]?.id ?? null;
   }
-  async watchedDepositKeys() {
+  async watchedDepositKeys(retireBefore?: Date) {
     // the column only holds keyed hashes; the addresses themselves live inside the encrypted record
-    const r = await this.db.query<{ data: string }>(`select data::text as data from covanto_sessions where deposit_key is not null and state in ('awaiting_payment', 'confirming', 'expired', 'underpaid')`);
-    return r.rows.map((x) => this.unbox<Session>(x.data).depositKey).filter((k): k is string => !!k);
+    const r = await this.db.query<{ state: string; data: string }>(`select state, data::text as data from covanto_sessions where deposit_key is not null and state in ('awaiting_payment', 'confirming', 'expired', 'underpaid')`);
+    return r.rows
+      .map((x) => ({ state: x.state, s: this.unbox<Session>(x.data) }))
+      .filter(({ state, s }) => stillWatched(state, s, retireBefore))
+      .map(({ s }) => s.depositKey)
+      .filter((k): k is string => !!k);
   }
   async openSessionIds(limit: number) {
     const r = await this.db.query<{ id: string }>(`select id from covanto_sessions where state not in ('settled', 'refunded') order by updated_at limit $1`, [limit]);
@@ -401,4 +411,10 @@ export class SqlStore implements EngineStore {
     const r = await this.db.query<{ data: unknown }>(`select data::text as data from covanto_outbox where merchant_id = $1 order by next_at`, [merchantId]);
     return r.rows.map((x) => this.unbox<Outbox>(x.data as string));
   }
+}
+
+/** Open checkouts are always watched; closed ones until their late-payment window ends. */
+function stillWatched(state: string, s: Session, retireBefore?: Date): boolean {
+  if (state === "awaiting_payment" || state === "confirming" || !retireBefore) return true;
+  return new Date(s.expiresAt) >= retireBefore;
 }

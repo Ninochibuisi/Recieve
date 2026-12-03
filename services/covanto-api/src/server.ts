@@ -13,7 +13,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { CHAINS, NATIVE, VERIFIED_TOKENS, isSameToken, settlementAsset, take, type Bucket, type ChainId, type Token } from "@covanto/core";
+import { CHAINS, FEE_LEVEL, NATIVE, VERIFIED_TOKENS, confirmationsFor, etaSeconds, isCheckoutChain, isSameToken, settlementAsset, take, type Bucket, type ChainId, type Token } from "@covanto/core";
 import type { LivePrices } from "@covanto/chain";
 import { EngineError, type CheckoutView, type CovantoEngine, type PayoutService, type Session } from "@covanto/engine";
 
@@ -91,6 +91,7 @@ export function checkoutOptions(deps: Pick<ServerDeps, "depositChains" | "wallet
   const POPULAR = new Set(["USDC", "USDT", "ETH", "BTC"]);
   const priced = deps.priceable?.();
   return VERIFIED_TOKENS.filter((t) => {
+    if (!isCheckoutChain(t.chain)) return false;
     if (priced && t.class !== "usd-stable" && !priced.has(t.symbol)) return false;
     const deposit = deps.depositChains.includes(t.chain) && t.address !== NATIVE && CHAINS[t.chain].family === "evm";
     const wallet = deps.walletChains.includes(t.chain);
@@ -272,7 +273,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   app.get("/v1/checkout", async (req) => {
     const v = await deps.engine.checkout(checkoutToken(req));
     const options = currentOptions();
-    const networks = [...new Set(options.map((o) => o.chain))].map((id) => ({ id, name: CHAINS[id].name, walletMode: deps.walletChains.includes(id) }));
+    const networks = [...new Set(options.map((o) => o.chain))].map((id) => ({ id, name: CHAINS[id].name, walletMode: deps.walletChains.includes(id), fee: FEE_LEVEL[id], etaSeconds: etaSeconds(id, confirmationsFor(id, v.amountCents)) }));
     return {
       id: v.id,
       merchantName: v.merchant.name,
@@ -305,7 +306,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       direct,
       bufferBps: direct || (mode === "deposit" && opt.stable) ? 0 : deps.slippageBps,
       expiresAt: new Date(q.expiresAt).getTime(),
-      ...(q.depositAddress ? { depositAddress: q.depositAddress, uri: q.uri ?? null } : {}),
+      ...(q.depositAddress ? { depositAddress: q.depositAddress, uri: q.uri ?? null, addressExpiresAt: q.addressExpiresAt ? new Date(q.addressExpiresAt).getTime() : null } : {}),
     };
   });
 

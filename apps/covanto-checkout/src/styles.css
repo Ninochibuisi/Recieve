@@ -515,3 +515,27 @@ p { margin: 0; }
 /* the pay button stays in reach: pinned to the bottom while the details scroll under it */
 .wallet-panel { display: contents; }
 .dock { position: sticky; bottom: 0; z-index: 4; margin: 0 calc(-1 * var(--pad)); padding: 12px var(--pad) calc(12px + env(safe-area-inset-bottom)); background: linear-gradient(to bottom, color-mix(in srgb, var(--surface) 0%, transparent), var(--surface) 28%); }
+
+/* ---------- coin, then network ---------- */
+.net-count { flex: none; font-size: 12.5px; color: var(--text-3); white-space: nowrap; }
+.sheet-head { gap: 10px; }
+.sheet-head-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.2; }
+.sheet-sub { font-size: 13px; color: var(--text-3); }
+.sheet-sub b { color: var(--text-1); }
+.net-note { font-size: 13px; color: var(--text-2); line-height: 1.45; padding: 10px 12px; border-radius: var(--r-sm); background: var(--surface-2); }
+.net-list { list-style: none; margin: 0 -8px; padding: 0; display: flex; flex-direction: column; gap: 2px; min-height: 0; overflow-y: auto; }
+.net-row { width: 100%; display: flex; align-items: center; gap: 12px; padding: 12px 8px; border: 0; border-radius: var(--r-md); background: transparent; text-align: left; transition: background 0.12s ease; }
+.net-row:hover:not(:disabled), .net-row.is-busy { background: var(--surface-2); }
+.net-row:disabled { cursor: progress; }
+.net-name { display: flex; align-items: center; gap: 8px; font-family: var(--display); font-weight: 600; color: var(--text-1); }
+.net-meta { display: block; font-size: 12.5px; color: var(--text-3); margin-top: 2px; }
+.fee { flex: none; font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: var(--pill); white-space: nowrap; }
+.fee-low { background: var(--success-bg); color: var(--success); }
+.fee-medium { background: var(--surface-2); color: var(--text-2); }
+.fee-high { background: var(--warning-bg); color: var(--warning); }
+
+/* the address is single use and says when it stops */
+.single-use { display: block; font-size: 12.5px; color: var(--text-2); text-align: center; }
+.single-use svg { color: var(--text-3); display: inline-block; vertical-align: -2px; margin-right: 4px; }
+.expired-card { gap: 6px; text-align: center; box-shadow: 0 0 0 1px var(--danger-border); background: var(--danger-bg); color: var(--danger); }
+.expired-card p { font-size: 13.5px; line-height: 1.45; }

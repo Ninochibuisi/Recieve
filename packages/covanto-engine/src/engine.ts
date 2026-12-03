@@ -13,6 +13,7 @@
  */
 import {
   CHAINS,
+  isCheckoutChain,
   NATIVE,
   SettlementError,
   allPublic,
@@ -137,6 +138,12 @@ export type EngineConfig = {
   walletQuoteSeconds: number;
   depositQuoteSeconds: number;
   sessionSeconds: number;
+  /**
+   * How long after a checkout closes its address is still watched, so a
+   * payment already on its way (a slow exchange withdrawal) is still matched.
+   * After this the address is retired: never shown, never reused, not watched.
+   */
+  lateWindowSeconds: number;
   /** Short payments within the smaller of these two still count as paid. */
   toleranceCents: number;
   toleranceBps: number;
@@ -153,6 +160,7 @@ export const DEFAULT_CONFIG: Omit<EngineConfig, "pepper" | "checkoutBase" | "rou
   walletQuoteSeconds: 120,
   depositQuoteSeconds: 900,
   sessionSeconds: 3600,
+  lateWindowSeconds: 7 * 86_400,
   toleranceCents: 100,
   toleranceBps: 200,
   dustCents: 100,
@@ -251,7 +259,7 @@ export type CheckoutView = {
   settlement: { symbol: string; chain: ChainId };
   state: SessionState;
   expiresAt: string;
-  quote?: { mode: PaymentMode; chain: ChainId; token: string; symbol: string; decimals: number; payAmount: string; expiresAt: string; depositAddress?: string; uri?: string | null };
+  quote?: { mode: PaymentMode; chain: ChainId; token: string; symbol: string; decimals: number; payAmount: string; expiresAt: string; depositAddress?: string; uri?: string | null; addressExpiresAt?: string };
   progress?: { have: number; need: number; etaSeconds: number };
   payment?: { txHash: string; chain: ChainId };
   /** Set while the session is short: what has arrived and what is still missing. */
@@ -516,7 +524,8 @@ export class CovantoEngine {
         decimals: s.quote.token.decimals,
         payAmount: s.quote.payAmount.toString(),
         expiresAt: s.quote.expiresAt.toISOString(),
-        ...(s.quote.depositAddress ? { depositAddress: s.quote.depositAddress, uri: s.quote.uri ?? null } : {}),
+        // The address is for this checkout only and stops being offered when the checkout closes.
+        ...(s.quote.depositAddress ? { depositAddress: s.quote.depositAddress, uri: s.quote.uri ?? null, addressExpiresAt: s.expiresAt.toISOString() } : {}),
       };
     }
     if (s.progress && s.quote) view.progress = { ...s.progress, etaSeconds: etaSeconds(s.quote.token.chain, Math.max(0, s.progress.need - s.progress.have)) };
@@ -543,6 +552,7 @@ export class CovantoEngine {
     const c = CHAINS[pick.chain];
     if (!c) throw new EngineError("INVALID_REQUEST", "unknown network");
     if (pick.mode === "wallet" && (!c.walletMode || !this.cfg.routers[pick.chain])) throw new EngineError("QUOTE_REFUSED", "Paying from a connected wallet isn't available on this network. Send to an address instead.");
+    if (!isCheckoutChain(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This network isn't available for payments. Pick another one.");
     if (pick.mode === "deposit" && !this.cfg.hotWallets[pick.chain]) throw new EngineError("QUOTE_REFUSED", "This network isn't available right now. Try another one.");
 
     const facts = await this.ports.tokens.facts(pick.chain, pick.token);
@@ -583,6 +593,9 @@ export class CovantoEngine {
       // Reuse the address if this session already has one on this chain.
       const existing = s.quote?.mode === "deposit" && s.quote.token.chain === pick.chain ? s.quote.depositAddress : undefined;
       const address = existing ?? (await this.ports.deposits.allocate(pick.chain, s.id)).address;
+      // One address, one checkout, ever. The database refuses a second owner too; this says why.
+      const owner = await this.store.sessionIdBy("deposit", `${pick.chain}:${normalizeKey(pick.chain, address)}`);
+      if (owner && owner !== s.id) throw new EngineError("BUSY", "couldn't assign a fresh address; try again");
       q.depositAddress = address;
       const merchant = (await this.store.getMerchant(s.merchantId)) as Merchant;
       q.uri = paymentUri({ token: payToken, to: address, amount: q.payAmount, label: merchant.name });
@@ -808,6 +821,12 @@ export class CovantoEngine {
         break;
     }
     if (r.status === "paid") s.conversion ??= { hashes: [], attempts: 0, amountIn: countedAmount(s, q, r) };
+  }
+
+  /** Addresses to watch now: open checkouts, plus closed ones still inside the late-payment window. */
+  async watchedDepositKeys(): Promise<string[]> {
+    const retireBefore = new Date(this.ports.clock.now().getTime() - this.cfg.lateWindowSeconds * 1000);
+    return this.store.watchedDepositKeys(retireBefore);
   }
 
   private async startConversion(s: Session, q: SessionQuote): Promise<void> {

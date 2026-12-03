@@ -145,7 +145,7 @@ async function main() {
     ]),
   );
   async function watchIncoming() {
-    const keys = [...(await store.watchedDepositKeys()), ...(await payoutStore.topUpKeys())];
+    const keys = [...(await engine.watchedDepositKeys()), ...(await payoutStore.topUpKeys())];
     for (const [chain, w] of watchers) {
       const mine = keys.filter((k) => k.startsWith(`${chain}:`)).map((k) => k.slice(chain.length + 1));
       const transfers = await w.poll(mine).catch((err) => (console.error(`[covanto] watching ${chain}`, (err as Error).message), []));

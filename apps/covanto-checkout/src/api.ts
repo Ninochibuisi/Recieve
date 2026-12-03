@@ -8,7 +8,15 @@ import type { Eip1193Provider } from "./wallet/wallet";
 
 export type Mode = "wallet" | "deposit";
 
-export type Network = { id: ChainId; name: string; walletMode: boolean };
+export type Network = {
+  id: ChainId;
+  name: string;
+  walletMode: boolean;
+  /** What sending here usually costs the customer. */
+  fee: "low" | "medium" | "high";
+  /** Typical time to confirm a payment of this size. */
+  etaSeconds: number;
+};
 
 export type PayOption = {
   id: string;
@@ -51,6 +59,8 @@ export type QuoteView = {
   depositAddress?: string;
   /** Wallet link for the QR code; null on networks without a standard. */
   uri?: string | null;
+  /** When this address stops being offered (epoch ms). It belongs to this checkout only. */
+  addressExpiresAt?: number | null;
 };
 
 export type Progress =

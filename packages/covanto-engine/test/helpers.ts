@@ -13,7 +13,7 @@ export const usdcArb = settlementAsset("arbitrum", "USDC");
 export const usdtTron = settlementAsset("tron", "USDT");
 export const ethArb = findVerified("arbitrum", NATIVE) as Token;
 
-export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: number; flagged?: string[]; signerFails?: boolean; store?: EngineStore } = {}) {
+export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: number; flagged?: string[]; signerFails?: boolean; store?: EngineStore; allocate?: () => string } = {}) {
   let t = new Date("2026-12-02T12:00:00Z").getTime();
   let n = 0;
   const sent: { url: string; headers: Record<string, string>; body: string }[] = [];
@@ -37,7 +37,7 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
       },
     },
     screening: { isFlagged: async (_c, a) => (opts.flagged ?? []).includes(a) },
-    deposits: { allocate: async () => ({ address: DEPOSIT_TRON, derivationIndex: 1 }) },
+    deposits: { allocate: async () => ({ address: opts.allocate ? opts.allocate() : DEPOSIT_TRON, derivationIndex: 1 }) },
     signer: {
       async convert(r) {
         signerCalls.push(`convert:${r.idempotencyKey}:${r.amountIn}`);

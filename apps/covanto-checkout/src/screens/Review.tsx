@@ -4,7 +4,7 @@ import type { Mode, QuoteView, SessionView } from "../api";
 import { Qr } from "../ui/Qr";
 import { CHAINS } from "@covanto/core/catalog";
 import { CopyField, PasteCheck } from "../ui/clipboard";
-import { AddressBlock, CountdownRing, mmss, useNow } from "../ui/primitives";
+import { AddressBlock, CountdownRing, LockIcon, mmss, useNow } from "../ui/primitives";
 import type { Connection } from "../wallet/wallet";
 import { WalletPanel } from "./WalletPanel";
 import { Breakdown, ToPill } from "../ui/sheet";
@@ -82,6 +82,8 @@ export function Review({
   }, [quote.expiresAt]);
 
   const evm = CHAINS[quote.option.chain].family === "evm";
+  const addressLeft = quote.addressExpiresAt ? Math.max(0, Math.ceil((quote.addressExpiresAt - now) / 1000)) : null;
+  const addressExpired = addressLeft === 0;
 
   return (
     <section className="flow">
@@ -120,7 +122,14 @@ export function Review({
         </p>
       )}
 
-      {deposit && quote.depositAddress && (
+      {deposit && quote.depositAddress && addressExpired && (
+        <div className="sheet-card expired-card" role="alert">
+          <b>This address has expired</b>
+          <p>Don't send anything to it. Go back and start again for a new one. If you already sent your payment, it is still matched to your order.</p>
+        </div>
+      )}
+
+      {deposit && quote.depositAddress && !addressExpired && (
         <>
           <div className="sheet-card send-card">
             <div className="qr-wrap">
@@ -150,6 +159,11 @@ export function Review({
               }
               footer={<p className="hint">From an exchange? Add its withdrawal fee on top so the full amount arrives.</p>}
             />
+            {addressLeft !== null && (
+              <p className="single-use">
+                <LockIcon /> For this payment only. Expires in <b className="num">{mmss(addressLeft)}</b>, then it can't be used again.
+              </p>
+            )}
             <p className="caution small">
               Send only <b>{quote.option.symbol}</b> on <b>{quote.option.chainName}</b>. Anything else can't be recovered.
             </p>

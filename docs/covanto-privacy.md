@@ -19,7 +19,23 @@ A single transfer: the amount, the token, the time, the sending and receiving ad
 
 The tests prove it: `privacy.test.ts` dumps every table after a full payment and checks that no reference, name, amount, address or secret appears; `watcher.test.ts` records everything sent to the node and checks our addresses never appear in it.
 
-## What can still link activity, and what to do about it
+## Why every payment gets its own address, and why it expires
+
+This is how BitPay, Coinbase Commerce and NOWPayments work too: an address per invoice, valid for a set window.
+
+What it gives you:
+
+- **Exact matching.** A payment is matched by the address it arrived at. No memo, no "send exactly 129.01" tricks, no mix-ups between two customers paying the same amount.
+- **Customers don't see each other.** A customer who looks up their address on a block explorer sees their own payment only, not your other customers or your revenue.
+- **Old copies can't be paid.** A screenshot, an old QR code or an address pasted into an exchange's address book stops being offered after an hour and is retired after a week. Nobody pays an expired price to an address that no longer belongs to an order.
+- **Less to aim at.** Address-poisoning scams send tiny look-alike transfers to addresses that are in use. A short-lived address gives them little time, and look-alike senders are refused anyway.
+
+What it doesn't give you:
+
+- **It isn't anonymity.** Every transfer is still public. When funds move on from deposit addresses into the hot wallet, chain analysis firms can group those addresses together. Spacing and batching forwards (below) makes that harder, not impossible.
+- **A retired address is still yours.** Anything sent to it later sits in your wallet, not in an order. It is found when retired addresses are checked and handled as a refund.
+
+
 
 | Link | Why | What to do |
 | --- | --- | --- |

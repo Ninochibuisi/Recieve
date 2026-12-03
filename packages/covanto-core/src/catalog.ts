@@ -123,6 +123,36 @@ export const CHAINS: Readonly<Record<ChainId, Chain>> = Object.freeze({
 
 export const CHAIN_IDS = Object.keys(CHAINS) as ChainId[];
 
+/**
+ * Networks customers may pay on. Each has years of operation without long
+ * outages, withdrawals from the large exchanges, and deep dollar stablecoin
+ * liquidity. Unichain (too new) and Dogecoin (little payment use, long
+ * confirmation times) stay in the catalog but are not offered.
+ * Change the list here and nowhere else.
+ */
+export const CHECKOUT_CHAINS: readonly ChainId[] = Object.freeze(["ethereum", "arbitrum", "base", "optimism", "polygon", "bsc", "avalanche", "tron", "solana", "bitcoin", "litecoin"] as ChainId[]);
+
+export function isCheckoutChain(id: string): id is ChainId {
+  return (CHECKOUT_CHAINS as readonly string[]).includes(id);
+}
+
+/** What sending on this network usually costs the customer, from a wallet or an exchange. Display only. */
+export const FEE_LEVEL: Readonly<Record<ChainId, "low" | "medium" | "high">> = Object.freeze({
+  ethereum: "high",
+  arbitrum: "low",
+  base: "low",
+  optimism: "low",
+  polygon: "low",
+  bsc: "low",
+  avalanche: "low",
+  unichain: "low",
+  tron: "medium",
+  solana: "low",
+  bitcoin: "medium",
+  litecoin: "low",
+  dogecoin: "low",
+});
+
 export function chain(id: string): Chain {
   const c = (CHAINS as Record<string, Chain | undefined>)[id];
   if (!c) throw new RangeError(`unknown chain ${id}`);

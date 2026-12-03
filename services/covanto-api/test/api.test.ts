@@ -70,3 +70,26 @@ test("receiving: a short stablecoin payment shows what arrived and offers a top-
   const st = await h.app.inject({ method: "GET", url: "/v1/checkout/status", headers: { "x-checkout-token": s.client_token } });
   assert.deepEqual(st.json(), { state: "underpaid", progress: { step: "underpaid", receivedCents: 12_000, missingCents: 900, topUp: { address, symbol: "USDC", chainName: "Arbitrum" } } });
 });
+
+test("receiving: every checkout gets its own address, and only allowed networks are offered", async () => {
+  const h = await harness();
+  const m = await h.merchant();
+  const usdc = "0xaf88d065e77c8cC2239327C5EDb3A432268e5831";
+  const seen = new Set<string>();
+  for (let i = 0; i < 5; i++) {
+    const s = await h.session(m.api_key);
+    const q = await h.app.inject({ method: "POST", url: "/v1/checkout/quote", headers: { "x-checkout-token": s.client_token }, payload: { option_id: `arbitrum:${usdc}`, mode: "deposit" } });
+    const body = q.json();
+    assert.ok(body.addressExpiresAt > Date.now(), "the page is told when the address stops working");
+    seen.add(body.depositAddress);
+  }
+  assert.equal(seen.size, 5, "no address is ever handed out twice");
+
+  const s = await h.session(m.api_key);
+  const view = (await h.app.inject({ method: "GET", url: "/v1/checkout", headers: { "x-checkout-token": s.client_token } })).json();
+  assert.ok(view.options.every((o: { chain: string }) => o.chain !== "unichain" && o.chain !== "dogecoin"));
+  for (const n of view.networks) {
+    assert.match(n.fee, /^(low|medium|high)$/);
+    assert.ok(n.etaSeconds > 0);
+  }
+});

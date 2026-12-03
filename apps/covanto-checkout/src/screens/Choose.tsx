@@ -1,26 +1,46 @@
 import { formatUsd } from "@covanto/core/amounts";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { CheckoutApi, PayOption, SessionView } from "../api";
+import type { CheckoutApi, Network, PayOption, SessionView } from "../api";
 import { useToast } from "../ui/feedback";
-import { Chevron, CloseIcon, SearchIcon, TokenGlyph } from "../ui/primitives";
+import { BackIcon, Chevron, CloseIcon, SearchIcon, TokenGlyph, humanEta } from "../ui/primitives";
 import { ToPill } from "../ui/sheet";
 
-const POPULAR_PICKS: [string, string][] = [
-  ["USDC", "arbitrum"],
-  ["USDT", "tron"],
-  ["ETH", "ethereum"],
-  ["BTC", "bitcoin"],
-  ["SOL", "solana"],
-  ["BNB", "bsc"],
-];
+/** One coin, on every network it can be paid on. */
+export type Asset = { symbol: string; name: string; options: PayOption[] };
 
-/** First screen: the amount, who it goes to, and the coin to pay with. One tap to continue. */
+const POPULAR = ["USDC", "USDT", "ETH", "BTC", "SOL", "BNB"];
+const FEE_RANK = { low: 0, medium: 1, high: 2 } as const;
+const FEE_TEXT = { low: "Low fee", medium: "Medium fee", high: "High fee" } as const;
+
+/** Groups the options by coin: USDC once, with all its networks under it. */
+export function groupAssets(options: PayOption[]): Asset[] {
+  const by = new Map<string, Asset>();
+  for (const o of options) {
+    const a = by.get(o.symbol) ?? { symbol: o.symbol, name: o.name, options: [] };
+    a.options.push(o);
+    by.set(o.symbol, a);
+  }
+  const rank = (a: Asset) => {
+    const p = POPULAR.indexOf(a.symbol);
+    return p >= 0 ? p : a.options[0]?.stable ? 50 : 100;
+  };
+  return [...by.values()].sort((a, b) => rank(a) - rank(b) || a.symbol.localeCompare(b.symbol));
+}
+
+const capitalize = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+
+/** First screen: the amount, who it goes to, and the coin. The network comes next. */
 export function Choose({ session, onChoose, busy, api }: { session: SessionView; onChoose: (o: PayOption) => void; busy: string | null; api: CheckoutApi }) {
-  const [sheet, setSheet] = useState(false);
-  const all = session.options;
-  const popular = POPULAR_PICKS.map(([sym, chain]) => all.find((o) => o.symbol === sym && o.chain === chain)).filter((o): o is PayOption => !!o);
-  const tiles = popular.length >= 3 ? popular : all.slice(0, 6);
-  const chainCount = new Set(all.map((o) => o.chain)).size;
+  const assets = useMemo(() => groupAssets(session.options), [session.options]);
+  const [sheet, setSheet] = useState<null | { asset: Asset | null }>(null);
+  const tiles = assets.filter((a) => POPULAR.includes(a.symbol)).slice(0, 6);
+  const shown = tiles.length >= 3 ? tiles : assets.slice(0, 6);
+  const chainCount = new Set(session.options.map((o) => o.chain)).size;
+
+  const pickAsset = (a: Asset) => {
+    if (a.options.length === 1) onChoose(a.options[0] as PayOption);
+    else setSheet({ asset: a });
+  };
 
   return (
     <section className="flow">
@@ -34,39 +54,102 @@ export function Choose({ session, onChoose, busy, api }: { session: SessionView;
       <div className="sheet-card">
         <div className="card-label">Pay with</div>
         <div className="popular">
-          {tiles.map((o) => (
-            <button key={o.id} className="pop" onClick={() => onChoose(o)} disabled={busy !== null} aria-label={`${o.symbol} on ${o.chainName}`}>
-              <TokenGlyph symbol={o.symbol} chain={o.chain} size={32} />
-              <span className="pop-sym">{o.symbol}</span>
-              <span className="pop-net">{o.chainName}</span>
-              {busy === o.id && <span className="pop-busy" aria-hidden="true" />}
-            </button>
-          ))}
+          {shown.map((a) => {
+            const one = a.options.length === 1 ? a.options[0] : null;
+            const isBusy = a.options.some((o) => o.id === busy);
+            return (
+              <button key={a.symbol} className="pop" onClick={() => pickAsset(a)} disabled={busy !== null} aria-label={`${a.symbol}, ${one ? `on ${one.chainName}` : `${a.options.length} networks`}`}>
+                <TokenGlyph symbol={a.symbol} size={34} />
+                <span className="pop-sym">{a.symbol}</span>
+                <span className="pop-net">{one ? one.chainName : `${a.options.length} networks`}</span>
+                {isBusy && <span className="pop-busy" aria-hidden="true" />}
+              </button>
+            );
+          })}
         </div>
-        <button className="more-row" onClick={() => setSheet(true)} disabled={busy !== null}>
+        <button className="more-row" onClick={() => setSheet({ asset: null })} disabled={busy !== null}>
           <span className="more-icon">
             <SearchIcon />
           </span>
           <span className="grow">
             <span className="more-title">More coins</span>
             <span className="more-sub">
-              {all.length} coins and tokens on {chainCount} networks
+              {assets.length} coins on {chainCount} networks
             </span>
           </span>
           <Chevron />
         </button>
       </div>
 
-      {sheet && <CoinSheet session={session} api={api} busy={busy} onClose={() => setSheet(false)} onChoose={onChoose} />}
+      {sheet && <PickSheet session={session} api={api} assets={assets} start={sheet.asset} busy={busy} onClose={() => setSheet(null)} onChoose={onChoose} />}
     </section>
   );
 }
 
-/** Every coin, searchable, in a sheet over the page. */
-function CoinSheet({ session, api, busy, onClose, onChoose }: { session: SessionView; api: CheckoutApi; busy: string | null; onClose: () => void; onChoose: (o: PayOption) => void }) {
+/** A sheet over the page: every coin, then the networks for the one picked. */
+function PickSheet({
+  session,
+  api,
+  assets,
+  start,
+  busy,
+  onClose,
+  onChoose,
+}: {
+  session: SessionView;
+  api: CheckoutApi;
+  assets: Asset[];
+  start: Asset | null;
+  busy: string | null;
+  onClose: () => void;
+  onChoose: (o: PayOption) => void;
+}) {
+  const [asset, setAsset] = useState<Asset | null>(start);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div className="scrim" onClick={onClose}>
+      <div className="coin-sheet" role="dialog" aria-modal="true" aria-label={asset ? `Choose a network for ${asset.symbol}` : "Choose a coin"} onClick={(e) => e.stopPropagation()}>
+        {asset ? (
+          <NetworkStep
+            session={session}
+            asset={asset}
+            busy={busy}
+            onBack={start ? null : () => setAsset(null)}
+            onClose={onClose}
+            onChoose={onChoose}
+          />
+        ) : (
+          <CoinStep session={session} api={api} assets={assets} busy={busy} onClose={onClose} onAsset={(a) => (a.options.length === 1 ? onChoose(a.options[0] as PayOption) : setAsset(a))} onChoose={onChoose} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CoinStep({
+  session,
+  api,
+  assets,
+  busy,
+  onClose,
+  onAsset,
+  onChoose,
+}: {
+  session: SessionView;
+  api: CheckoutApi;
+  assets: Asset[];
+  busy: string | null;
+  onClose: () => void;
+  onAsset: (a: Asset) => void;
+  onChoose: (o: PayOption) => void;
+}) {
   const notify = useToast();
   const [query, setQuery] = useState("");
-  const [network, setNetwork] = useState("all");
   const [checking, setChecking] = useState(false);
   const [rejected, setRejected] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -74,23 +157,18 @@ function CoinSheet({ session, api, busy, onClose, onChoose }: { session: Session
   const walletAvailable = session.options.some((o) => o.modes.includes("wallet"));
   const isAddress = walletAvailable && /^0x[0-9a-fA-F]{40}$/.test(q);
 
-  useEffect(() => {
-    input.current?.focus({ preventScroll: true });
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useEffect(() => input.current?.focus({ preventScroll: true }), []);
 
   const list = useMemo(() => {
     const needle = q.toLowerCase();
-    return session.options.filter((o) => (network === "all" || o.chain === network) && (!needle || isAddress || `${o.symbol} ${o.name} ${o.chainName}`.toLowerCase().includes(needle)));
-  }, [session.options, network, q, isAddress]);
+    if (!needle || isAddress) return assets;
+    return assets.filter((a) => `${a.symbol} ${a.name} ${a.options.map((o) => o.chainName).join(" ")}`.toLowerCase().includes(needle));
+  }, [assets, q, isAddress]);
 
   const checkCustom = async () => {
     setChecking(true);
     setRejected(null);
-    const target = session.networks.find((n) => n.walletMode && n.id === network)?.id ?? "arbitrum";
-    const r = await api.checkToken(target, q);
+    const r = await api.checkToken("arbitrum", q);
     setChecking(false);
     if (r.ok) onChoose(r.option);
     else {
@@ -100,70 +178,129 @@ function CoinSheet({ session, api, busy, onClose, onChoose }: { session: Session
   };
 
   return (
-    <div className="scrim" onClick={onClose}>
-      <div className="coin-sheet" role="dialog" aria-modal="true" aria-label="Choose a coin" onClick={(e) => e.stopPropagation()}>
-        <div className="sheet-head">
-          <h2 className="sheet-title">Choose a coin</h2>
-          <button className="icon-btn" onClick={onClose} aria-label="Close">
-            <CloseIcon />
-          </button>
-        </div>
-        <label className="search">
-          <SearchIcon />
-          <input
-            ref={input}
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setRejected(null);
-            }}
-            placeholder={walletAvailable ? "Search, or paste a token address" : "Search coins and tokens"}
-            aria-label="Search coins and tokens"
-            spellCheck={false}
-            autoComplete="off"
-          />
-        </label>
-        <div className="chips" role="radiogroup" aria-label="Network">
-          <button role="radio" aria-checked={network === "all"} className={network === "all" ? "on" : ""} onClick={() => setNetwork("all")}>
-            All
-          </button>
-          {session.networks.map((n) => (
-            <button key={n.id} role="radio" aria-checked={network === n.id} className={network === n.id ? "on" : ""} onClick={() => setNetwork(n.id)}>
-              {n.name}
-            </button>
-          ))}
-        </div>
+    <>
+      <div className="sheet-head">
+        <h2 className="sheet-title">Choose a coin</h2>
+        <button className="icon-btn" onClick={onClose} aria-label="Close">
+          <CloseIcon />
+        </button>
+      </div>
+      <label className="search">
+        <SearchIcon />
+        <input
+          ref={input}
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setRejected(null);
+          }}
+          placeholder={walletAvailable ? "Search, or paste a token address" : "Search coins"}
+          aria-label="Search coins"
+          spellCheck={false}
+          autoComplete="off"
+        />
+      </label>
 
-        {isAddress ? (
-          <div className="custom">
-            <div className="custom-title">Pay with this token</div>
-            <div className="mono small muted break">{q}</div>
-            <p className="small muted">We'll check it has enough trading to price fairly and that it moves amounts exactly.</p>
-            {rejected && <div className="notice warn">{rejected}</div>}
-            <button className="btn btn-soft btn-block" onClick={checkCustom} disabled={checking}>
-              {checking && <span className="btn-spinner dark" aria-hidden="true" />}
-              {checking ? "Checking this token..." : "Check and get a price"}
-            </button>
-          </div>
-        ) : (
-          <ul className="token-list">
-            {list.map((o) => (
-              <li key={o.id}>
-                <button className={`token ${busy === o.id ? "is-busy" : ""}`} onClick={() => onChoose(o)} disabled={busy !== null}>
-                  <TokenGlyph symbol={o.symbol} chain={o.chain} />
+      {isAddress ? (
+        <div className="custom">
+          <div className="custom-title">Pay with this token</div>
+          <div className="mono small muted break">{q}</div>
+          <p className="small muted">We'll check it has enough trading to price fairly and that it moves amounts exactly.</p>
+          {rejected && <div className="notice warn">{rejected}</div>}
+          <button className="btn btn-soft btn-block" onClick={checkCustom} disabled={checking}>
+            {checking && <span className="btn-spinner dark" aria-hidden="true" />}
+            {checking ? "Checking this token..." : "Check and get a price"}
+          </button>
+        </div>
+      ) : (
+        <ul className="token-list">
+          {list.map((a) => {
+            const one = a.options.length === 1 ? a.options[0] : null;
+            const isBusy = a.options.some((o) => o.id === busy);
+            return (
+              <li key={a.symbol}>
+                <button className={`token ${isBusy ? "is-busy" : ""}`} onClick={() => onAsset(a)} disabled={busy !== null}>
+                  <TokenGlyph symbol={a.symbol} />
                   <span className="token-text">
-                    <span className="token-symbol">{o.symbol}</span>
-                    <span className="token-name">{o.name}</span>
+                    <span className="token-symbol">{a.symbol}</span>
+                    <span className="token-name">{a.name}</span>
                   </span>
-                  <span className="net-chip">{o.chainName}</span>
-                  {busy === o.id ? <span className="btn-spinner dark" aria-label="Getting price" /> : null}
+                  <span className="net-count">{one ? one.chainName : `${a.options.length} networks`}</span>
+                  {isBusy ? <span className="btn-spinner dark" aria-label="Getting price" /> : <Chevron />}
                 </button>
               </li>
-            ))}
-            {list.length === 0 && <li className="empty small muted">Nothing matches "{q}". Try a name like USDC or Bitcoin.</li>}
-          </ul>
-        )}
+            );
+          })}
+          {list.length === 0 && <li className="empty small muted">Nothing matches "{q}". Try a name like USDC or Bitcoin.</li>}
+        </ul>
+      )}
+    </>
+  );
+}
+
+function NetworkStep({
+  session,
+  asset,
+  busy,
+  onBack,
+  onClose,
+  onChoose,
+}: {
+  session: SessionView;
+  asset: Asset;
+  busy: string | null;
+  onBack: (() => void) | null;
+  onClose: () => void;
+  onChoose: (o: PayOption) => void;
+}) {
+  const nets = new Map<string, Network>(session.networks.map((n) => [n.id, n]));
+  // Cheapest and quickest first, so the obvious choice is at the top.
+  const rows = asset.options
+    .map((o) => ({ o, n: nets.get(o.chain) }))
+    .sort((a, b) => FEE_RANK[a.n?.fee ?? "low"] - FEE_RANK[b.n?.fee ?? "low"] || (a.n?.etaSeconds ?? 0) - (b.n?.etaSeconds ?? 0));
+
+  return (
+    <>
+      <div className="sheet-head">
+        {onBack ? (
+          <button className="icon-btn" onClick={onBack} aria-label="Back to coins">
+            <BackIcon />
+          </button>
+        ) : null}
+        <div className="sheet-head-text">
+          <h2 className="sheet-title">Choose a network</h2>
+          <span className="sheet-sub">
+            for <b>{asset.symbol}</b>
+          </span>
+        </div>
+        <button className="icon-btn" onClick={onClose} aria-label="Close">
+          <CloseIcon />
+        </button>
       </div>
-    </div>
+      <p className="net-note">Pick the network your wallet or exchange sends {asset.symbol} on. They must match, or the payment can't be recovered.</p>
+      <ul className="net-list">
+        {rows.map(({ o, n }, i) => (
+          <li key={o.id}>
+            <button
+              className={`net-row ${busy === o.id ? "is-busy" : ""}`}
+              onClick={() => onChoose(o)}
+              disabled={busy !== null}
+              aria-label={`${o.chainName}${n ? `, ${FEE_TEXT[n.fee].toLowerCase()}, ${humanEta(n.etaSeconds)}` : ""}`}
+            >
+              <TokenGlyph symbol={asset.symbol} chain={o.chain} size={36} />
+              <span className="grow">
+                <span className="net-name">
+                  {o.chainName}
+                  {i === 0 && rows.length > 1 && <span className="tag safe">Best choice</span>}
+                </span>
+                {n && <span className="net-meta">{capitalize(humanEta(n.etaSeconds))} to confirm</span>}
+              </span>
+              {n && <span className={`fee fee-${n.fee}`}>{FEE_TEXT[n.fee]}</span>}
+              {busy === o.id ? <span className="btn-spinner dark" aria-label="Getting price" /> : <Chevron />}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
