@@ -28,6 +28,18 @@ export type Config = {
    * holds the money.
    */
   tunnels: Partial<Record<ChainId, string>>;
+  /** Your own chain nodes per chain (comma separated, tried in order). Unset chains use public nodes. */
+  rpcs: Partial<Record<ChainId, string[]>>;
+  /** Random wait before a company's payments are paid out together, in seconds. */
+  forwardDelaySeconds: [number, number] | null;
+  /**
+   * Development and rehearsal only; production refuses to start with either.
+   * `webhookSink` delivers every webhook to one local receiver instead of the
+   * merchant (the real URL checks still run on the merchant's address).
+   * `clockOffsetMs` moves the server's clock, to rehearse waits like the
+   * 24-hour address lock without waiting.
+   */
+  dev: { webhookSink: string | null; clockOffsetMs: number };
   signerUrl: string | null;
   signerKey: string | null;
   blocklistFile: string | null;
@@ -87,6 +99,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (!env.RECIEVE_SIGNER_URL || !env.RECIEVE_SIGNER_KEY) problems.push("RECIEVE_SIGNER_URL and RECIEVE_SIGNER_KEY are required");
     if (!/^https:\/\//.test(env.RECIEVE_CHECKOUT_ORIGIN ?? "")) problems.push("RECIEVE_CHECKOUT_ORIGIN must be an https origin");
     if (!/^https:\/\/[a-z0-9.-]+$/.test(env.RECIEVE_DASHBOARD_ORIGIN ?? "")) problems.push("RECIEVE_DASHBOARD_ORIGIN must be the dashboard's https origin, e.g. https://desk-7k2.senfive.com");
+    if (env.RECIEVE_DEV_WEBHOOK_SINK || env.RECIEVE_DEV_CLOCK_OFFSET_MS) problems.push("RECIEVE_DEV_WEBHOOK_SINK and RECIEVE_DEV_CLOCK_OFFSET_MS are for rehearsals only; remove them");
     if (problems.length) throw new Error(`refusing to start:\n - ${problems.join("\n - ")}`);
   } else {
     if (pepper.length < 32) pepper = "dev-only-pepper-not-secret-0123456789abcdef";
@@ -119,6 +132,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     xpubs,
     hotWallets,
     vaultXpubs,
+    rpcs: Object.fromEntries(Object.entries(per("RECIEVE_RPC")).map(([c, v]) => [c, v.split(",").map((u) => u.trim()).filter((u) => /^https?:\/\//.test(u))])),
+    forwardDelaySeconds: (() => {
+      const v = env.RECIEVE_FORWARD_DELAY_SECONDS?.trim();
+      if (!v) return null;
+      const [a, b] = v.split(",").map(Number);
+      if (!Number.isInteger(a) || !Number.isInteger(b) || (a as number) < 0 || (b as number) < (a as number)) throw new Error("RECIEVE_FORWARD_DELAY_SECONDS must be min,max in whole seconds");
+      return [a, b] as [number, number];
+    })(),
+    dev: {
+      webhookSink: production ? null : env.RECIEVE_DEV_WEBHOOK_SINK || null,
+      clockOffsetMs: production ? 0 : Number(env.RECIEVE_DEV_CLOCK_OFFSET_MS ?? 0) || 0,
+    },
     routers: per("RECIEVE_ROUTER"),
     tunnels: per("RECIEVE_TUNNEL_FACTORY"),
     signerUrl: env.RECIEVE_SIGNER_URL || null,

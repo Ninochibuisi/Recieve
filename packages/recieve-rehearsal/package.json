@@ -1,0 +1,22 @@
+{
+  "name": "@recieve/rehearsal",
+  "private": true,
+  "type": "module",
+  "description": "Production rehearsal: the real API, contracts and tokens on a local copy of Arbitrum.",
+  "scripts": {
+    "rehearse": "tsx src/run.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@recieve/chain": "workspace:*",
+    "@recieve/contracts": "workspace:*",
+    "@recieve/core": "workspace:*",
+    "@recieve/node": "workspace:*",
+    "@scure/bip32": "2.4.0",
+    "@scure/bip39": "2.4.0"
+  },
+  "devDependencies": {
+    "hardhat": "2.29.2",
+    "viem": "2.38.0"
+  }
+}

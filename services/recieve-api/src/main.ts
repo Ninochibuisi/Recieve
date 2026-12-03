@@ -5,7 +5,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { CHAINS, NATIVE, VERIFIED_TOKENS, sameAddress, type ChainId, type Token } from "@recieve/core";
-import { CatalogScreening, LivePrices, OnChainRoutes, ChainWatcher, RouterWatcher, XpubAddresses, buildFlushTx, buildSwap, buildWalletTx, defaultRpcs, forwarderAddress, quoteExactIn, transfersInTx } from "@recieve/chain";
+import { CatalogScreening, DEFAULT_ENDPOINTS, LivePrices, OnChainRoutes, ChainWatcher, RouterWatcher, XpubAddresses, buildFlushTx, buildSwap, buildWalletTx, defaultRpcs, forwarderAddress, quoteExactIn, transfersInTx } from "@recieve/chain";
 import { RecieveEngine, PayoutService } from "@recieve/engine";
 import { BlocklistScreening, HttpSigner, RefusingSigner, dnsResolver, httpsWebhooks } from "./adapters.js";
 import { openRuntime } from "./runtime.js";
@@ -20,7 +20,20 @@ async function main() {
   const { store, payoutStore, counter, owner, payTo, checkXpub, vaults, where, encrypted } = await openRuntime(cfg);
   console.log(`[recieve] records in ${where}; encrypted at rest: ${encrypted ? "yes" : "no (set RECIEVE_DATA_KEY)"}`);
 
-  const rpcs = defaultRpcs();
+  const rpcs = defaultRpcs({ ...DEFAULT_ENDPOINTS, ...cfg.rpcs });
+  const now = () => new Date(Date.now() + cfg.dev.clockOffsetMs);
+  if (cfg.dev.clockOffsetMs) console.warn(`[recieve] REHEARSAL: clock moved by ${cfg.dev.clockOffsetMs / 3600_000} hours`);
+  if (cfg.dev.webhookSink) console.warn(`[recieve] REHEARSAL: every webhook goes to ${cfg.dev.webhookSink}`);
+  const sink = cfg.dev.webhookSink;
+  const webhooks = sink
+    ? {
+        async post(url: URL, _ip: string, headers: Record<string, string>, body: string) {
+          const r = await fetch(sink, { method: "POST", headers: { ...headers, "x-rehearsal-original-url": url.toString() }, body }).catch(() => null);
+          return r?.status ?? 0;
+        },
+      }
+    : httpsWebhooks;
+  const resolver = sink ? { resolve: async () => ["93.184.215.14"] } : dnsResolver;
   const prices = new LivePrices(rpcs);
   const verified = await prices.init();
   console.log(`[recieve] price feeds verified on chain: ${verified.verified}${verified.dropped.length ? `; dropped: ${verified.dropped.join("; ")}` : ""}`);
@@ -48,22 +61,22 @@ async function main() {
   if (screening.size === 0) console.warn("[recieve] no sanctions list loaded (RECIEVE_BLOCKLIST_FILE)");
 
   const ports = {
-    clock: { now: () => new Date() },
+    clock: { now },
     random: { id: (p: string) => `${p}_${Date.now().toString(36)}${randomBytes(10).toString("hex")}`.slice(0, 40), float: () => Math.random() },
     tokens: new CatalogScreening(prices),
     routes: new OnChainRoutes(prices, rpcs),
     screening,
     deposits,
     signer,
-    resolver: dnsResolver,
-    webhooks: httpsWebhooks,
+    resolver,
+    webhooks,
     payTo,
     checkXpub,
     ...(vaults ? { vaults } : {}),
     ...(Object.keys(cfg.tunnels).length ? { tunnel } : {}),
   };
   const evmWatched = ([...new Set([...Object.keys(cfg.xpubs), ...Object.keys(cfg.tunnels)])] as ChainId[]).filter((c) => CHAINS[c].family === "evm" && rpcs[c] && (cfg.hotWallets[c] || cfg.tunnels[c]));
-  const engine = new RecieveEngine(ports, { pepper: cfg.pepper, checkoutBase: cfg.checkoutOrigin, routers: cfg.routers, hotWallets: cfg.hotWallets, livemode: cfg.production }, store);
+  const engine = new RecieveEngine(ports, { pepper: cfg.pepper, checkoutBase: cfg.checkoutOrigin, routers: cfg.routers, hotWallets: cfg.hotWallets, livemode: cfg.production, ...(cfg.forwardDelaySeconds ? { forwardDelayMinSeconds: cfg.forwardDelaySeconds[0], forwardDelayMaxSeconds: cfg.forwardDelaySeconds[1] } : {}) }, store);
   const payouts = new PayoutService(engine, ports, store, payoutStore, { pepper: cfg.pepper, hotWallets: cfg.hotWallets });
 
   // Which tokens can be priced right now (two or more agreeing live sources). Refreshed every 10 minutes.
