@@ -140,6 +140,8 @@ async function main() {
       allowIps: cfg.admin.allowIps,
       alertsOn: alerts !== NO_ALERTS,
       logger: true,
+      ...(signer instanceof HttpSigner ? { signer } : {}),
+      approverSite: { origin: cfg.admin.origin, rpId: cfg.admin.rpID },
     });
     await admin.listen({ port: cfg.admin.port, host: cfg.admin.host });
     console.log(`[recieve] owner dashboard listening on ${cfg.admin.host}:${cfg.admin.port}, opened at ${cfg.admin.origin}/admin/`);

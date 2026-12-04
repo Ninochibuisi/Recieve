@@ -36,6 +36,7 @@ import {
   type ForwardPlan,
   type WebhookEvent,
   type WebhookEventType,
+  isSignerPending,
 } from "@recieve/core";
 import { EngineError, type RecieveEngine, type EnginePorts } from "./engine.js";
 import { PLAIN, decode, encode, type EngineStore, type Outbox, type Sealer, type SqlClient } from "./store.js";
@@ -527,8 +528,12 @@ export class PayoutService {
             p.hashes.push(txHash);
             p.status = "sent";
           } catch (err) {
-            p.attempts++;
             p.failure = err instanceof Error ? err.message.slice(0, 200) : "signer error";
+            if (isSignerPending(err)) {
+              await this.store.savePayout(p, st.version);
+              continue;
+            }
+            p.attempts++;
             if (p.attempts >= this.cfg.maxSignerAttempts) await this.fail(p);
           }
           await this.store.savePayout(p, st.version);

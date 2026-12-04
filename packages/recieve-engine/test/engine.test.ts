@@ -190,6 +190,18 @@ test("deposit mode: the signer refusing repeatedly stops the pipeline for a pers
   assert.equal((await w.engine.session(s.id))!.state, "failed");
 });
 
+test("deposit mode: the signer waiting for a person's approval never fails the checkout", async () => {
+  const w = await world({ signerFails: "pending" });
+  const s = await newCheckout(w);
+  await w.engine.quote(s.client_token, { chain: "tron", token: usdtTron.address, mode: "deposit" });
+  await w.engine.ingestDeposit("tron", DEPOSIT_TRON, deposit({ depth: 30 }));
+  for (let i = 0; i < 12; i++) await w.engine.tick();
+  const after = (await w.engine.session(s.id))!;
+  assert.notEqual(after.state, "failed");
+  assert.ok(after.notes.some((n) => n.includes("a person must approve")), "the reason is on record");
+  assert.equal(after.notes.filter((n) => n.includes("a person must approve")).length, 1, "noted once, not every tick");
+});
+
 test("quotes are refused for unsupported combinations with a plain reason", async () => {
   const w = await world();
   const s = await newCheckout(w);

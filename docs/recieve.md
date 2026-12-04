@@ -19,7 +19,7 @@ Senfive is the first merchant. Recieve is built as its own product in this repo 
 | Checkout page | `apps/recieve-checkout` | Done; demo mode and live mode; 11 browser tests in CI |
 | Drop-in embed for any site | `packages/recieve-js` | Done |
 | Threat model and pen test | `docs/recieve-security.md`, `docs/recieve-pentest.md` | Current |
-| Signer service | shared with Senfive (`services/signer`) | Not built: the API has its signed client; until the signer exists nothing can move funds |
+| Signer service | shared with Senfive (`services/signer`, Go) | Built: relay, collect, convert and forward with its own checks, keys in an encrypted seed store and a cloud key service, passkey approvals for held payouts (Approvals in the dashboard), alerts and metrics. Its checks match this repo's byte for byte through shared test vectors. Not yet run against real networks with real keys |
 | Router contract (wallet payments) | `contracts/recieve-router` | Not built: spec below; ships only after an external audit. Until then the checkout offers sending to an address only |
 | Tron, Bitcoin and native-coin deposit watchers | `services/chain-watcher` | Not built, so those deposits aren't offered |
 
@@ -175,7 +175,7 @@ The full threat model, with real incidents and sources, is in [`recieve-security
 - The API holds no private keys. Deposit addresses come from an xpub, as in Senfive's crypto design.
 - The signer service is the only thing that moves funds, for Recieve and Senfive alike. It enforces its own policy: forwards only to a merchant's locked settlement address, caps per transaction and per day, a second approval above a threshold. A compromised API can ask, but it can't exceed the policy.
 - A merchant's settlement address must pass a checksum (EIP-55 or base58check). It is confirmed by email and two-factor, then locked for 24 hours before it can receive funds (`SETTLEMENT_LOCK_MS`). The lock covers every path: no forwarder is made for it, and wallet payments (which pay it directly in the customer's transaction) are refused until it ends. Address payments are held meanwhile.
-- **Signer requirement, collecting from deposit addresses.** A payment to an ordinary deposit address sits on that address until the signer moves it. Each conversion request names `source: {address, index}`; the signer derives the key at `index` under the deposit branch, checks it gives `address`, and signs only from there. A payment already in the settlement coin needs the same step (a plain move from `source` to the company wallet) before it can be forwarded; the engine does not ask for it yet, and the signer must not forward from the company wallet money it has not collected. Deposit addresses hold tokens but no gas: the signer funds the exact gas for each collect from the hot wallet first.
+- **Signer requirement, collecting from deposit addresses.** A payment to an ordinary deposit address sits on that address until the signer moves it. Each conversion request names `source: {address, index}`; the signer derives the key at `index` under the deposit branch, checks it gives `address`, and signs only from there. A payment already in the settlement coin needs the same step (a plain move from `source` to the company wallet, `signer.collect`) before it can be forwarded, and the forward waits until that move is confirmed. Deposit addresses hold tokens but no gas: the signer funds the exact gas for each collect from the hot wallet first.
 
 **Deciding a payment is real**
 - Only chain events count: a log at confirmation depth on a canonical block. A status flag, a venue callback or an "I've paid" button is never enough.
@@ -230,7 +230,7 @@ Set `RECIEVE_SITE_URL` (https only) and every hosted checkout footer links the R
 ## Phases
 
 1. **Done:** receiving on EVM chains (send to address) with live on-chain prices; payouts; the API, persistence, checkout and embed; pen test.
-2. **Next, before real money:** the signer service with its own spending policy and key custody (shared with Senfive); the router contract and its external audit, which turns on paying from a wallet; a commercial sanctions-screening provider; a shared rate limiter for several API instances; the merchant dashboard.
+2. **Next, before real money:** running the signer (built, shared with Senfive) on its own machine with real keys and a test payout on each network; the router contract and its external audit, which turns on paying from a wallet; a commercial sanctions-screening provider; a shared rate limiter for several API instances; the merchant dashboard.
 3. **Then:** Tron, Bitcoin and native-coin watchers; treasury conversion and cross-chain rebalancing; refunds; store plugins and server SDKs. Deposit mode in production waits for the licensing decision below.
 
 ## Open decisions

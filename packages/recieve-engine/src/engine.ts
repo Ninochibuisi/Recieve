@@ -85,6 +85,7 @@ import {
   type VaultPort,
   type WebhookEvent,
   type WebhookEventType,
+  isSignerPending,
 } from "@recieve/core";
 import { ConflictError, MemoryStore, encode, type EngineStore, type Outbox } from "./store.js";
 
@@ -1375,6 +1376,11 @@ export class RecieveEngine {
   }
 
   private signerFailure(s: Session, rec: { attempts: number }, err: unknown): void {
+    // The signer said "not yet" (a person must approve, or a fee top-up is in flight): wait, don't count it.
+    if (isSignerPending(err)) {
+      noteOnce(s, err.message);
+      return;
+    }
     rec.attempts++;
     s.notes.push(`signer refused or failed: ${err instanceof Error ? err.message : String(err)}`);
     if (rec.attempts >= this.cfg.maxSignerAttempts) this.apply(s, "pipeline_failed");

@@ -77,8 +77,11 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Pr
   return data as T;
 }
 
+export type Approver = { name: string; credentialId: string; publicKey: string; rpId: string; origin: string };
+export type HeldPayout = { id: string; reason: string; summary: Record<string, string>; createdAt: string; expiresAt: string; challenge: string };
+export type Approvals = { available: boolean; approvals: HeldPayout[]; credentials: string[]; rpId: string | null };
 export type Me = { signedIn: false } | { signedIn: true; mode: "full" | "recovery"; email: string };
-export type Security = { email: string; recoveryEmail: string | null; passkeys: { id: string; name: string; createdAt: string; lastUsedAt: string | null; synced: boolean }[]; recoveryCodesLeft: number; otherOwners: string[]; alerts: boolean };
+export type Security = { email: string; recoveryEmail: string | null; passkeys: { id: string; name: string; createdAt: string; lastUsedAt: string | null; synced: boolean; approver: Approver | null }[]; recoveryCodesLeft: number; otherOwners: string[]; alerts: boolean };
 
 /* ---------- passkeys ---------- */
 
@@ -150,4 +153,11 @@ export const api = {
   approvePayout: (id: string, payout: string, approvalKey: string) => call<{ id: string; status: string }>("POST", `/projects/${id}/payouts/${payout}/approve`, { approvalKey }),
   cancelPayout: (id: string, payout: string, proof: string) => call<{ id: string; status: string }>("POST", `/projects/${id}/payouts/${payout}/cancel`, { proof }),
   activity: () => call<Activity[]>("GET", "/activity"),
+  approvals: () => call<Approvals>("GET", "/approvals"),
+  /** The passkey signs this payout's own challenge, which the signer checks itself. */
+  approveHeld: async (a: HeldPayout, credentials: string[], rpId: string) => {
+    const r = await touch({ flow: "", options: { challenge: a.challenge, rpId, allowCredentials: credentials.map((id) => ({ id, type: "public-key" })), userVerification: "required", timeout: 120_000 } });
+    return call<{ ok: true }>("POST", `/approvals/${a.id}/approve`, { id: r.id, response: { authenticatorData: r.response.authenticatorData, clientDataJSON: r.response.clientDataJSON, signature: r.response.signature } });
+  },
+  declineHeld: (id: string, proof: string) => call<{ ok: true }>("POST", `/approvals/${id}/reject`, { proof }),
 };

@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { readFileSync } from "node:fs";
 import { request } from "node:https";
-import type { AddressScreeningPort, ChainId, ForwardPlan, SignerPort, Token, TunnelIntent } from "@recieve/core";
+import { SignerPending, type AddressScreeningPort, type ChainId, type ForwardPlan, type SignerPort, type Token, type TunnelIntent } from "@recieve/core";
 import type { Resolver, SqlClient, WebhookTransport } from "@recieve/engine";
 
 /* ---------- signer ---------- */
@@ -14,6 +14,13 @@ import type { Resolver, SqlClient, WebhookTransport } from "@recieve/engine";
  * policy and may refuse. Run it on a private network with mutual TLS.
  */
 export type PreparedSwap = { to: string; data: string; value: bigint; approvals: { token: string; spender: string; amount: bigint; data: string }[]; minOut: bigint; deadline: number };
+
+export type SignerApprovals = {
+  approvals: { id: string; reason: string; summary: Record<string, string>; createdAt: string; expiresAt: string; challenge: string }[];
+  credentials: string[];
+  rpId: string;
+};
+export type SignerAssertion = { credentialId: string; authenticatorData: string; clientDataJSON: string; signature: string };
 
 export class HttpSigner implements SignerPort {
   constructor(
@@ -29,19 +36,25 @@ export class HttpSigner implements SignerPort {
     if (key.length < 32) throw new Error("signer key too short");
   }
 
-  private async post(path: string, body: unknown): Promise<{ txHash: string }> {
-    const text = JSON.stringify(body, (_k, v) => (typeof v === "bigint" ? v.toString() : v));
+  private async request(method: "GET" | "POST", path: string, body?: unknown): Promise<{ status: number; json: Record<string, unknown> | null }> {
+    const text = body === undefined ? "" : JSON.stringify(body, (_k, v) => (typeof v === "bigint" ? v.toString() : v));
     const ts = Math.floor(Date.now() / 1000).toString();
     const sig = createHmac("sha256", this.key).update(`${ts}.${path}.${text}`).digest("hex");
     const res = await this.fetchImpl(`${this.url}${path}`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-recieve-timestamp": ts, "x-recieve-signature": sig },
-      body: text,
+      method,
+      headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), "x-recieve-timestamp": ts, "x-recieve-signature": sig },
+      ...(body === undefined ? {} : { body: text }),
       redirect: "error",
       signal: AbortSignal.timeout(15_000),
     });
-    const json = (await res.json().catch(() => null)) as { txHash?: unknown; error?: unknown } | null;
-    if (!res.ok) throw new Error(`signer refused: ${String(json?.error ?? res.status).slice(0, 200)}`);
+    return { status: res.status, json: (await res.json().catch(() => null)) as Record<string, unknown> | null };
+  }
+
+  private async post(path: string, body: unknown): Promise<{ txHash: string }> {
+    const { status, json } = await this.request("POST", path, body);
+    // "Not yet": held for a person's approval, a fee top-up in flight, fees above the cap. Ask again later.
+    if (status === 202) throw new SignerPending(String(json?.reason ?? "waiting").slice(0, 200), String(json?.pending ?? "working"), typeof json?.approvalId === "string" ? json.approvalId : undefined);
+    if (status < 200 || status >= 300) throw new Error(`signer refused: ${String(json?.error ?? status).slice(0, 200)}`);
     if (typeof json?.txHash !== "string" || !/^(0x)?[0-9a-fA-F]{64}$/.test(json.txHash)) throw new Error("signer returned no valid transaction hash");
     return { txHash: json.txHash };
   }
@@ -60,6 +73,19 @@ export class HttpSigner implements SignerPort {
   forward(plan: ForwardPlan) {
     return this.post("/v1/forward", plan);
   }
+  /** Payouts the signer is holding for a person's passkey approval. */
+  async approvals(): Promise<SignerApprovals> {
+    const { status, json } = await this.request("GET", "/v1/approvals");
+    if (status !== 200 || !json) throw new Error(`signer refused: ${String(json?.error ?? status)}`);
+    return json as unknown as SignerApprovals;
+  }
+  /** Passes the owner's passkey answer to the signer, which checks it itself. */
+  async decide(id: string, action: "approve" | "reject", assertion?: SignerAssertion): Promise<void> {
+    if (!/^apr_[0-9a-f]{18}$/.test(id)) throw new Error("not an approval id");
+    const { status, json } = await this.request("POST", `/v1/approvals/${id}/${action}`, assertion ?? {});
+    if (status !== 200) throw new Error(String(json?.error ?? `signer answered ${status}`));
+  }
+
   /**
    * The relayer key pays only the network fee. The signer checks the call is
    * the factory's flush or flushSwap for exactly this intent and minimum:

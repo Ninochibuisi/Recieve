@@ -42,6 +42,25 @@ export interface DepositAddressPort {
  * The signer service. It holds the keys, enforces its own policy and is the
  * only thing that moves funds. Recieve can ask; it cannot force.
  */
+/**
+ * The signer's "not yet": held for a person's passkey approval, a network fee
+ * top-up in flight, fees above its cap or a daily budget reached. Not a
+ * failure: ask again later with the same request.
+ */
+export class SignerPending extends Error {
+  readonly name = "SignerPending";
+  constructor(
+    readonly reason: string,
+    readonly kind: string,
+    readonly approvalId?: string,
+  ) {
+    super(`waiting on the signer: ${reason}`);
+  }
+}
+
+/** True for SignerPending, across package copies. */
+export const isSignerPending = (e: unknown): e is SignerPending => e instanceof Error && e.name === "SignerPending";
+
 export interface SignerPort {
   /**
    * Swaps a payment on its deposit address and pays the result to

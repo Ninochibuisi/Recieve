@@ -18,6 +18,8 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import { API_SCOPES, CHAINS, SETTLEMENT_ASSETS, settlementUnlocksAt, type ApiScope, type ChainId } from "@recieve/core";
 import { EngineError, type RecieveEngine, type Merchant, type PayoutService, type Session } from "@recieve/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
+import { decodeCredentialPublicKey } from "@simplewebauthn/server/helpers";
+import type { SignerApprovals, SignerAssertion } from "./adapters.js";
 import type { OwnerAuth, OwnerSession, OwnerStore, Refused } from "./owner.js";
 
 export type AdminDeps = {
@@ -35,7 +37,30 @@ export type AdminDeps = {
   /** Optional allowlist of client addresses. */
   allowIps?: string[];
   logger?: boolean;
+  /** The signer, for payouts it holds until an owner approves with a passkey. */
+  signer?: { approvals(): Promise<SignerApprovals>; decide(id: string, action: "approve" | "reject", assertion?: SignerAssertion): Promise<void> };
+  /** The dashboard's passkey site, which the signer's approver entries must name. */
+  approverSite?: { origin: string; rpId: string };
 };
+
+/**
+ * A passkey's public key as the signer's config takes it (SPKI, base64), from
+ * the COSE key stored at registration. P-256 and Ed25519; null for others.
+ */
+export function passkeySpki(coseBase64url: string): string | null {
+  try {
+    const k = decodeCredentialPublicKey(Buffer.from(coseBase64url, "base64url")) as Map<number, unknown>;
+    const kty = k.get(1);
+    const crv = k.get(-1);
+    const x = k.get(-2) as Uint8Array | undefined;
+    const y = k.get(-3) as Uint8Array | undefined;
+    if (kty === 2 && crv === 1 && x?.length === 32 && y?.length === 32) return Buffer.concat([Buffer.from("3059301306072a8648ce3d020106082a8648ce3d030107034200", "hex"), Buffer.from([4]), x, y]).toString("base64");
+    if (kty === 1 && crv === 6 && x?.length === 32) return Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), x]).toString("base64");
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 const PUBLIC = new Set(["/admin/api/login/options", "/admin/api/login/finish", "/admin/api/enroll/options", "/admin/api/enroll/finish", "/admin/api/recover", "/admin/api/me", "/admin/api/logout"]);
 const RECOVERY = new Set(["/admin/api/security", "/admin/api/security/passkeys/options", "/admin/api/security/passkeys/finish"]);
@@ -249,7 +274,12 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     return {
       email: o.email,
       recoveryEmail: o.recoveryEmail,
-      passkeys: o.passkeys.map((p) => ({ id: p.id, name: p.name, createdAt: p.createdAt, lastUsedAt: p.lastUsedAt, synced: p.backedUp })),
+      passkeys: o.passkeys.map((p) => {
+        const spki = passkeySpki(p.publicKey);
+        // What to put in the signer's approvers list so this passkey can approve held payouts.
+        const approver = spki && deps.approverSite ? { name: o.email.split("@")[0], credentialId: p.id, publicKey: spki, rpId: deps.approverSite.rpId, origin: deps.approverSite.origin } : null;
+        return { id: p.id, name: p.name, createdAt: p.createdAt, lastUsedAt: p.lastUsedAt, synced: p.backedUp, approver };
+      }),
       recoveryCodesLeft: o.recoveryCodes.length,
       otherOwners: others,
       alerts: deps.alertsOn ?? false,
@@ -472,6 +502,41 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
   });
 
   app.get("/admin/api/activity", async () => deps.owner.recentAudit(200));
+
+  /* ----- payouts the signer holds for a person ----- */
+  app.get("/admin/api/approvals", async () => {
+    if (!deps.signer) return { available: false, approvals: [], credentials: [], rpId: null };
+    const r = await deps.signer.approvals();
+    return { available: true, ...r };
+  });
+  const APR = { type: "string", pattern: "^apr_[0-9a-f]{18}$" };
+  const B64U = { type: "string", minLength: 16, maxLength: 4096, pattern: "^[A-Za-z0-9_-]+$" };
+  app.post(
+    "/admin/api/approvals/:id/approve",
+    { schema: { params: obj({ id: APR }, ["id"]), body: obj({ id: B64U, response: obj({ authenticatorData: B64U, clientDataJSON: B64U, signature: B64U }, ["authenticatorData", "clientDataJSON", "signature"]) }, ["id", "response"]) } },
+    async (req) => {
+      if (!deps.signer) throw new EngineError("NOT_FOUND", "No signer is connected.");
+      const id = (req.params as { id: string }).id;
+      const b = req.body as { id: string; response: { authenticatorData: string; clientDataJSON: string; signature: string } };
+      // The signer checks this passkey answer itself; this server only carries it.
+      try {
+        await deps.signer.decide(id, "approve", { credentialId: b.id, authenticatorData: b.response.authenticatorData, clientDataJSON: b.response.clientDataJSON, signature: b.response.signature });
+      } catch (err) {
+        await audit(req, "payout approval refused by the signer", undefined, `${id}: ${(err as Error).message}`);
+        throw new EngineError("FORBIDDEN", "That approval wasn't accepted. Use a passkey listed as an approver, on this dashboard's own address, and try again.");
+      }
+      await audit(req, "payout approved", undefined, id);
+      return { ok: true };
+    },
+  );
+  app.post("/admin/api/approvals/:id/reject", { schema: { params: obj({ id: APR }, ["id"]), body: obj({ proof: PROOF }, ["proof"]) } }, async (req) => {
+    await stepUp(req);
+    if (!deps.signer) throw new EngineError("NOT_FOUND", "No signer is connected.");
+    const id = (req.params as { id: string }).id;
+    await deps.signer.decide(id, "reject");
+    await audit(req, "payout declined", undefined, id);
+    return { ok: true };
+  });
 
   /* ----- the dashboard page ----- */
   if (deps.dist) {

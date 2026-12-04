@@ -1,11 +1,12 @@
 /** The owner dashboard's server, attacked and used, on real stores, with real passkey checks. */
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
 import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { toChecksumAddress } from "@recieve/core";
 import { AesGcmSealer, type SqlClient } from "@recieve/engine";
-import { buildAdminServer } from "../src/admin-server.js";
+import { buildAdminServer, passkeySpki } from "../src/admin-server.js";
+import { HttpSigner, type SignerAssertion } from "../src/adapters.js";
 import { addOwner, newEnrollLink, OwnerAuth, OwnerStore, totp, unbase32, type NewOwner } from "../src/owner.js";
 import { harness } from "./harness.js";
 import { SoftPasskey } from "./soft-passkey.js";
@@ -25,7 +26,7 @@ const ME = "owner@example.com";
 const cookieOf = (r: { headers: Record<string, unknown> }) => String(r.headers["set-cookie"]).split(";")[0] as string;
 type Opts = { flow: string; options: Record<string, unknown> };
 
-async function setup() {
+async function setup(extra: Partial<Parameters<typeof buildAdminServer>[0]> = {}) {
   const h = await harness();
   const db = new PGlite();
   const owner = new OwnerStore(pglite(db), new AesGcmSealer([["k1", randomBytes(32)]]));
@@ -33,7 +34,7 @@ async function setup() {
   let now = Date.now();
   const sent: { to: string[]; subject: string }[] = [];
   const auth = new OwnerAuth(owner, { origin: ORIGIN, rpID: RP, rpName: "Recieve" }, { send: async (to, subject) => void sent.push({ to, subject }) }, () => now);
-  const app = buildAdminServer({ engine: h.engine, payouts: h.payouts, auth, owner });
+  const app = buildAdminServer({ engine: h.engine, payouts: h.payouts, auth, owner, ...extra });
   await app.ready();
   let ip = 1;
   const post = (url: string, payload: unknown, cookie = "", extra: Record<string, string> = {}) => {
@@ -323,4 +324,148 @@ test("every response carries strict security headers", async () => {
   assert.equal(r.headers["x-frame-options"], "DENY");
   assert.equal(r.headers["cache-control"], "no-store");
   assert.match(String(r.headers["content-security-policy"]), /frame-ancestors 'none'/);
+});
+
+/* ---------- payouts the signer holds for a person ---------- */
+
+/** Stands in for the signer: holds one payout and checks a passkey answer the way the real one does, with the key the dashboard publishes. */
+function fakeSigner() {
+  const challenge = randomBytes(32).toString("base64url");
+  const held = { id: "apr_0123456789abcdef01", reason: "first payout to this address", summary: { amount: "1500.00", coin: "USDC", to: ADDR }, createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 86_400_000).toISOString(), challenge };
+  const state = { approvers: [] as { credentialId: string; publicKey: string; origin: string; rpId: string }[], decided: [] as string[] };
+  const sha = (b: Buffer) => createHash("sha256").update(b).digest();
+  return {
+    state,
+    async approvals() {
+      return { approvals: state.decided.length ? [] : [held], credentials: state.approvers.map((a) => a.credentialId), rpId: RP };
+    },
+    async decide(id: string, action: "approve" | "reject", a?: SignerAssertion) {
+      if (id !== held.id || state.decided.length) throw new Error("no such approval");
+      if (action === "approve") {
+        const who = state.approvers.find((x) => x.credentialId === a?.credentialId);
+        if (!who || !a) throw new Error("not an approver");
+        const client = JSON.parse(Buffer.from(a.clientDataJSON, "base64url").toString()) as { type: string; challenge: string; origin: string };
+        if (client.type !== "webauthn.get" || client.challenge !== challenge) throw new Error("wrong request");
+        if (client.origin !== who.origin) throw new Error("wrong site");
+        const auth = Buffer.from(a.authenticatorData, "base64url");
+        if (!auth.subarray(0, 32).equals(sha(Buffer.from(who.rpId))) || (auth[32]! & 0x05) !== 0x05) throw new Error("wrong relying party or not verified");
+        const key = createPublicKey({ key: Buffer.from(who.publicKey, "base64"), format: "der", type: "spki" });
+        if (!verify(key.asymmetricKeyType === "ed25519" ? null : "sha256", Buffer.concat([auth, sha(Buffer.from(a.clientDataJSON, "base64url"))]), key, Buffer.from(a.signature, "base64url"))) throw new Error("bad signature");
+      }
+      state.decided.push(`${action}:${id}`);
+    },
+  };
+}
+
+test("a held payout is approved only by the owner's passkey, checked by the signer with the key the dashboard publishes", async () => {
+  const signer = fakeSigner();
+  const t = await setup({ signer, approverSite: { origin: ORIGIN, rpId: RP } });
+  const { cookie, pk } = await t.enroll();
+
+  // The dashboard publishes what goes into the signer's approver list.
+  const sec = (await t.get("/admin/api/security", cookie)).json() as { passkeys: { approver: { credentialId: string; publicKey: string; origin: string; rpId: string } | null }[] };
+  const approver = sec.passkeys[0]!.approver!;
+  assert.equal(approver.credentialId, pk.id);
+  assert.equal(approver.origin, ORIGIN);
+  assert.equal(approver.rpId, RP);
+  signer.state.approvers.push(approver);
+
+  assert.equal((await t.get("/admin/api/approvals")).statusCode, 401);
+  const list = (await t.get("/admin/api/approvals", cookie)).json() as { available: boolean; approvals: { id: string; challenge: string }[]; credentials: string[] };
+  assert.equal(list.available, true);
+  assert.deepEqual(list.credentials, [pk.id]);
+  const held = list.approvals[0]!;
+
+  const answer = (origin = ORIGIN) => {
+    const r = pk.get({ challenge: held.challenge }, origin) as { id: string; response: Record<string, string> };
+    return { id: r.id, response: { authenticatorData: r.response.authenticatorData, clientDataJSON: r.response.clientDataJSON, signature: r.response.signature } };
+  };
+  // A passkey answer made on a look-alike site is refused by the signer, and logged.
+  const bad = await t.post(`/admin/api/approvals/${held.id}/approve`, answer("https://desk-pay-example.com"), cookie);
+  assert.equal(bad.statusCode, 403);
+  assert.doesNotMatch(bad.body, /wrong site/); // the page gets plain words; the reason goes to the log
+  // Without a session nothing is forwarded.
+  assert.equal((await t.post(`/admin/api/approvals/${held.id}/approve`, answer())).statusCode, 401);
+  // Ids that aren't approval ids never reach the signer.
+  assert.equal((await t.post(`/admin/api/approvals/apr_../../v1/forward/approve`, answer(), cookie)).statusCode, 404);
+
+  const ok = await t.post(`/admin/api/approvals/${held.id}/approve`, answer(), cookie);
+  assert.equal(ok.statusCode, 200, ok.body);
+  assert.deepEqual(signer.state.decided, [`approve:${held.id}`]);
+  const log = JSON.stringify((await t.get("/admin/api/activity", cookie)).json());
+  assert.match(log, /payout approval refused by the signer/);
+  assert.match(log, /wrong site/);
+  assert.match(log, /payout approved/);
+});
+
+test("declining a held payout needs a fresh passkey touch; without a signer the page says so", async () => {
+  const signer = fakeSigner();
+  const t = await setup({ signer, approverSite: { origin: ORIGIN, rpId: RP } });
+  const { cookie, pk } = await t.enroll();
+  const id = "apr_0123456789abcdef01";
+  assert.equal((await t.post(`/admin/api/approvals/${id}/reject`, {}, cookie)).statusCode, 400);
+  assert.equal((await t.post(`/admin/api/approvals/${id}/reject`, { proof: "x".repeat(32) }, cookie)).statusCode, 403);
+  assert.deepEqual(signer.state.decided, []);
+  const r = await t.post(`/admin/api/approvals/${id}/reject`, { proof: await t.proof(cookie, pk) }, cookie);
+  assert.equal(r.statusCode, 200, r.body);
+  assert.deepEqual(signer.state.decided, [`reject:${id}`]);
+
+  const none = await setup();
+  const o = await none.enroll();
+  assert.deepEqual((await none.get("/admin/api/approvals", o.cookie)).json(), { available: false, approvals: [], credentials: [], rpId: null });
+  const sec = (await none.get("/admin/api/security", o.cookie)).json() as { passkeys: { approver: unknown }[] };
+  assert.equal(sec.passkeys[0]!.approver, null);
+});
+
+test("the published approver key is the passkey's own public key", () => {
+  const pk = new SoftPasskey(ORIGIN, RP);
+  const reg = pk.create({ challenge: "AAAA", rp: { id: RP }, user: { id: "dQ" } }) as { response: { attestationObject: string } };
+  // The COSE key is the tail of authData inside the attestation object.
+  const att = Buffer.from(reg.response.attestationObject, "base64url");
+  const cose = att.subarray(att.indexOf(Buffer.from([0xa5, 0x01, 0x02])));
+  const spki = passkeySpki(cose.toString("base64url"));
+  assert.ok(spki);
+  const key = createPublicKey({ key: Buffer.from(spki!, "base64"), format: "der", type: "spki" });
+  assert.equal(key.asymmetricKeyType, "ec");
+  const r = pk.get({ challenge: "AAAA" }) as { response: { authenticatorData: string; clientDataJSON: string; signature: string } };
+  const data = Buffer.concat([Buffer.from(r.response.authenticatorData, "base64url"), createHash("sha256").update(Buffer.from(r.response.clientDataJSON, "base64url")).digest()]);
+  assert.ok(verify("sha256", data, key, Buffer.from(r.response.signature, "base64url")));
+  assert.equal(passkeySpki("AAAA"), null);
+});
+
+test("the signer client: 202 is waiting (never a failure), 400 is a refusal, every request is signed", async () => {
+  const seen: { path: string; ts: string; sig: string; body: string }[] = [];
+  let answer: [number, unknown] = [200, { txHash: "0x" + "ab".repeat(32) }];
+  const fetchImpl = (async (url: string, init: RequestInit) => {
+    const h = init.headers as Record<string, string>;
+    seen.push({ path: new URL(url).pathname, ts: h["x-recieve-timestamp"]!, sig: h["x-recieve-signature"]!, body: String(init.body ?? "") });
+    return new Response(JSON.stringify(answer[1]), { status: answer[0], headers: { "content-type": "application/json" } });
+  }) as unknown as typeof fetch;
+  const key = "k".repeat(32);
+  const s = new HttpSigner("https://signer.internal:8443", key, fetchImpl);
+  const { createHmac } = await import("node:crypto");
+  const { isSignerPending } = await import("@recieve/core");
+
+  answer = [202, { pending: "approval", reason: "a person must approve this payout first", approvalId: "apr_0123456789abcdef01" }];
+  await assert.rejects(s.approvals(), /signer refused/);
+  answer = [200, { approvals: [], credentials: [], rpId: RP }];
+  assert.deepEqual(await s.approvals(), { approvals: [], credentials: [], rpId: RP });
+  const last = seen.at(-1)!;
+  assert.equal(last.path, "/v1/approvals");
+  assert.equal(last.sig, createHmac("sha256", key).update(`${last.ts}.${last.path}.${last.body}`).digest("hex"));
+
+  answer = [400, { error: "not an approver" }];
+  await assert.rejects(s.decide("apr_0123456789abcdef01", "approve", { credentialId: "a", authenticatorData: "b", clientDataJSON: "c", signature: "d" }), /not an approver/);
+  await assert.rejects(s.decide("apr_../../v1/forward", "reject"), /not an approval id/);
+  assert.equal(seen.filter((x) => x.path.includes("forward")).length, 0);
+
+  // A forward held for a person surfaces as SignerPending, which the engine and payouts don't count as a failure.
+  const post = (s as unknown as { post(path: string, body: unknown): Promise<unknown> }).post.bind(s);
+  answer = [202, { pending: "approval", reason: "a person must approve this payout first", approvalId: "apr_0123456789abcdef01" }];
+  const err = await post("/v1/forward", { x: 1 }).catch((e: unknown) => e);
+  assert.ok(isSignerPending(err));
+  assert.equal((err as { approvalId?: string }).approvalId, "apr_0123456789abcdef01");
+  answer = [400, { error: "refused" }];
+  const no = await post("/v1/forward", { x: 1 }).catch((e: unknown) => e);
+  assert.ok(no instanceof Error && !isSignerPending(no));
 });

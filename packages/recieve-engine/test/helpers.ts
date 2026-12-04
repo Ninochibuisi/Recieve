@@ -1,5 +1,5 @@
 /** A simulated world for engine tests: fake chain, signer, wallets and webhooks. */
-import { CHAINS, NATIVE, findVerified, toChecksumAddress, sessionRef, settlementAsset, type ChainId, type DepositTransfer, type RouterPaidEvent, type Token, type TokenFacts } from "@recieve/core";
+import { CHAINS, NATIVE, SignerPending, findVerified, toChecksumAddress, sessionRef, settlementAsset, type ChainId, type DepositTransfer, type RouterPaidEvent, type Token, type TokenFacts } from "@recieve/core";
 import { RecieveEngine, type EnginePorts, type EngineStore } from "../src/index.js";
 
 /* ---------- a simulated world ---------- */
@@ -22,7 +22,7 @@ function bound(self: unknown): void {
   if (!self || typeof (self as { forward?: unknown }).forward !== "function") throw new Error("signer method called without its signer");
 }
 
-export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: number; flagged?: string[]; signerFails?: boolean; store?: EngineStore; allocate?: () => string; vaults?: boolean; tunnel?: boolean; forwardFails?: boolean; delay?: [number, number]; float?: () => number; aged?: boolean; site?: string } = {}) {
+export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: number; flagged?: string[]; signerFails?: boolean | "pending"; store?: EngineStore; allocate?: () => string; vaults?: boolean; tunnel?: boolean; forwardFails?: boolean; delay?: [number, number]; float?: () => number; aged?: boolean; site?: string } = {}) {
   let t = new Date("2026-12-02T12:00:00Z").getTime();
   let n = 0;
   const sent: { url: string; headers: Record<string, string>; body: string }[] = [];
@@ -57,14 +57,14 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
         bound(this);
         signerCalls.push(`convert:${r.idempotencyKey}:${r.amountIn}`);
         convertCalls.push(r);
-        if (opts.signerFails) throw new Error("policy refused");
+        if (opts.signerFails) throw opts.signerFails === "pending" ? new SignerPending("a person must approve this payout first", "approval") : new Error("policy refused");
         return { txHash: "0xconv1" };
       },
       async collect(r) {
         bound(this);
         signerCalls.push(`collect:${r.idempotencyKey}:${r.amount}`);
         collectCalls.push(r);
-        if (opts.signerFails) throw new Error("policy refused");
+        if (opts.signerFails) throw opts.signerFails === "pending" ? new SignerPending("a person must approve this payout first", "approval") : new Error("policy refused");
         return { txHash: `0xcollect${collectCalls.length}` };
       },
       async forward(p) {

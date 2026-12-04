@@ -4,6 +4,7 @@
  * passkey device. Run: pnpm --filter @recieve/admin e2e
  */
 import assert from "node:assert/strict";
+import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
 import { AesGcmSealer, type SqlClient } from "@recieve/engine";
@@ -33,7 +34,28 @@ const creds = await addOwner(owner, ME);
 const code = () => totp(unbase32(creds.totpSecret), Math.floor(Date.now() / 30_000));
 const sent: string[] = [];
 const auth = new OwnerAuth(owner, { origin: ORIGIN, rpID: "localhost", rpName: "Recieve" }, { send: async (_to, subject) => void sent.push(subject) });
-const admin = buildAdminServer({ engine: h.engine, payouts: h.payouts, auth, owner, publicUrl: "https://pay.example.com", dist: new URL("../dist", import.meta.url).pathname, alertsOn: true });
+// Stands in for the payout signer: holds one payout and checks the passkey answer with the key the dashboard publishes.
+const held = { id: "apr_0123456789abcdef01", reason: "first payout to this address", summary: { amount: "1,500.00", coin: "USDC", network: "Base", to: ADDR }, createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 86_400_000).toISOString(), challenge: randomBytes(32).toString("base64url") };
+const signerState = { approvers: [] as { credentialId: string; publicKey: string; origin: string; rpId: string }[], decided: [] as string[] };
+const sha = (b: Buffer) => createHash("sha256").update(b).digest();
+const signer = {
+  approvals: async () => ({ approvals: signerState.decided.length ? [] : [held], credentials: signerState.approvers.map((a) => a.credentialId), rpId: "localhost" }),
+  decide: async (id: string, action: "approve" | "reject", a?: { credentialId: string; authenticatorData: string; clientDataJSON: string; signature: string }) => {
+    if (id !== held.id || signerState.decided.length) throw new Error("no such approval");
+    if (action === "approve") {
+      const who = signerState.approvers.find((x) => x.credentialId === a?.credentialId);
+      if (!who || !a) throw new Error("not an approver");
+      const c = JSON.parse(Buffer.from(a.clientDataJSON, "base64url").toString()) as { challenge: string; origin: string };
+      if (c.challenge !== held.challenge || c.origin !== who.origin) throw new Error("wrong request or site");
+      const ad = Buffer.from(a.authenticatorData, "base64url");
+      if (!ad.subarray(0, 32).equals(sha(Buffer.from(who.rpId))) || (ad[32]! & 0x05) !== 0x05) throw new Error("not verified");
+      const key = createPublicKey({ key: Buffer.from(who.publicKey, "base64"), format: "der", type: "spki" });
+      if (!verify(key.asymmetricKeyType === "ed25519" ? null : "sha256", Buffer.concat([ad, sha(Buffer.from(a.clientDataJSON, "base64url"))]), key, Buffer.from(a.signature, "base64url"))) throw new Error("bad signature");
+    }
+    signerState.decided.push(`${action}:${id}`);
+  },
+};
+const admin = buildAdminServer({ signer, approverSite: { origin: ORIGIN, rpId: "localhost" }, engine: h.engine, payouts: h.payouts, auth, owner, publicUrl: "https://pay.example.com", dist: new URL("../dist", import.meta.url).pathname, alertsOn: true });
 await admin.listen({ port: PORT, host: "127.0.0.1" });
 
 // some history: one existing project with checkouts
@@ -73,6 +95,7 @@ async function passkeyDevice(page: Page) {
 try {
   const ctx = await browser.newContext({ viewport: { width: 1360, height: 900 }, deviceScaleFactor: SHOTS ? 2 : 1 });
   const page = await ctx.newPage();
+  (globalThis as { __page?: Page }).__page = page;
   // 401/403s from the deliberately refused attempts below are expected; anything else is a problem
   page.on("console", (m) => m.type() === "error" && !/status of 40[13]/.test(m.text()) && problems.push(`console: ${m.text()}`));
   page.on("pageerror", (e) => problems.push(`page: ${e.message}`));
@@ -119,6 +142,7 @@ try {
     await page.getByLabel("Webhook address").fill("https://senfive.com/api/recieve");
     await page.getByLabel("Sites allowed to show the checkout").fill("https://senfive.com");
     await page.getByLabel(/Your wallet address/).fill(ADDR);
+    await page.getByLabel("Send every payment to the address above instead").check();
     await shot(page, "4-add-project");
     await page.getByRole("button", { name: "Continue" }).click();
     await page.getByRole("heading", { name: "Check before adding" }).waitFor();
@@ -152,7 +176,7 @@ try {
 
   await step("replace a key and pause, each behind a fresh passkey touch", async () => {
     await page.getByRole("link", { name: "Settings" }).click();
-    await page.getByRole("heading", { name: "Keys" }).waitFor();
+    await page.getByRole("heading", { name: "Keys", exact: true }).waitFor();
     await shot(page, "9-settings");
     await page.getByRole("button", { name: "Replace" }).first().click();
     await device.verified(false);
@@ -183,9 +207,23 @@ try {
     await shot(page, "10-security");
   });
 
+  await step("approvals: a held payout is approved with the passkey, checked by the signer", async () => {
+    await page.getByRole("link", { name: "Approvals" }).first().click();
+    await page.getByText(/None of your passkeys can approve payouts yet/).waitFor();
+    const sec = await page.evaluate(async () => (await (await fetch("/admin/api/security")).json()) as { passkeys: { approver: { credentialId: string; publicKey: string; origin: string; rpId: string } | null }[] });
+    signerState.approvers.push(...sec.passkeys.flatMap((p) => (p.approver ? [p.approver] : [])));
+    assert.ok(signerState.approvers.length >= 1);
+    await page.reload();
+    await page.getByText("Why it's held: first payout to this address").waitFor();
+    await shot(page, "10b-approvals");
+    await page.getByRole("button", { name: "Approve with passkey" }).click();
+    await page.getByText("Nothing waiting").waitFor();
+    assert.deepEqual(signerState.decided, [`approve:${held.id}`]);
+  });
+
   await step("activity log records everything, with who did it", async () => {
     await page.getByRole("link", { name: "Activity" }).first().click();
-    for (const a of ["Signed in", "First passkey added", "Project added", "API key replaced", "Project paused", "Recovery address changed"]) await page.getByText(a, { exact: true }).first().waitFor();
+    for (const a of ["Signed in", "First passkey added", "Project added", "API key replaced", "Project paused", "Recovery address changed", "Payout approved"]) await page.getByText(a, { exact: true }).first().waitFor();
     await shot(page, "11-activity");
   });
 
@@ -240,6 +278,7 @@ try {
   console.log(`${passed} passed, 0 failed`);
 } catch (err) {
   console.error("FAILED:", err instanceof Error ? err.message : err, problems);
+  if (process.env.FAILSHOT) await (globalThis as { __page?: Page }).__page?.screenshot({ path: process.env.FAILSHOT, fullPage: true });
   process.exitCode = 1;
 } finally {
   await browser.close();

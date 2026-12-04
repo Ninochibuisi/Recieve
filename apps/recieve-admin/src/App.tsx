@@ -4,6 +4,7 @@ import { Activity, Overview } from "./screens/home";
 import { NewProject } from "./screens/new-project";
 import { ProjectDetail } from "./screens/project";
 import { Projects } from "./screens/projects";
+import { Approvals } from "./screens/approvals";
 import { Security } from "./screens/security";
 import { Button, Field, Icon, StepUpHost, Toasts } from "./ui";
 
@@ -332,6 +333,7 @@ function Shell({ email, onOut }: { email: string; onOut: () => void }) {
   const nav = [
     { path: "/", label: "Overview", icon: Icon.home, on: section === "" },
     { path: "/projects", label: "Projects", icon: Icon.projects, on: section === "projects" || section === "new" },
+    { path: "/approvals", label: "Approvals", icon: Icon.check, on: section === "approvals" },
     { path: "/activity", label: "Activity", icon: Icon.activity, on: section === "activity" },
     { path: "/security", label: "Security", icon: Icon.shield, on: section === "security" },
   ];
@@ -341,6 +343,7 @@ function Shell({ email, onOut }: { email: string; onOut: () => void }) {
   else if (section === "new") page = <NewProject />;
   else if (section === "activity") page = <Activity />;
   else if (section === "security") page = <Security />;
+  else if (section === "approvals") page = <Approvals />;
   else page = <Overview />;
   const signOut = async () => {
     await api.logout().catch(() => {});

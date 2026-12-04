@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api, ApiError } from "../api";
-import { ago, Button, Dialog, Field, Icon, useLoad, useStepUp, useToast, when } from "../ui";
+import { ago, Button, CopyButton, Dialog, Field, Icon, useLoad, useStepUp, useToast, when } from "../ui";
 
 /** Your sign-in: passkeys, the recovery address, recovery codes. */
 export function Security() {
@@ -46,6 +46,7 @@ export function Security() {
                   {p.synced ? " · synced to your account" : ""}
                 </span>
               </span>
+              {p.approver ? <CopyButton value={JSON.stringify(p.approver, null, 2)} label="Copy approver entry" /> : null}
               <Button
                 kind="ghost"
                 className="btn-sm"
@@ -70,7 +71,8 @@ export function Security() {
             </li>
           ))}
         </ul>
-        <p className="field-hint gap-top">Keep at least two: one on your phone and one on a laptop or security key, so losing a device never locks you out.</p>
+        <p className="field-hint gap-top">To let a passkey approve held payouts, copy its approver entry into the payout signer's settings. The signer checks every approval against that key itself.</p>
+        <p className="field-hint">Keep at least two: one on your phone and one on a laptop or security key, so losing a device never locks you out.</p>
       </section>
 
       <section className="panel">
