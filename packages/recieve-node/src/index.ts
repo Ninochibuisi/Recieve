@@ -74,7 +74,7 @@ export class RecieveError extends Error {
 
 export type RecieveOptions = {
   apiKey: string;
-  /** The Recieve API. Defaults to https://pay.receive.su; set it only for your own server. */
+  /** The Recieve API. Defaults to https://pay.recieve.to; set it only for your own server. */
   baseUrl?: string;
   timeoutMs?: number;
   /** Retries for network errors, 429 and 5xx. Writes are safe to retry: each carries an idempotency key. */
@@ -82,7 +82,7 @@ export type RecieveOptions = {
   fetch?: typeof fetch;
 };
 
-export const DEFAULT_BASE_URL = "https://pay.receive.su";
+export const DEFAULT_BASE_URL = "https://pay.recieve.to";
 
 const KEY = /^rcsk_(live|test)_[A-Za-z0-9]{12}_[A-Za-z0-9_-]{43}$/;
 

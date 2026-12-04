@@ -241,7 +241,7 @@ Amounts are integer cents in the API and integer base units on chain. Floats nev
 
 ## Self-advertising and referrals
 
-Set `RECIEVE_SITE_URL` (https only, production `https://receive.su`) and every hosted checkout footer links the Recieve mark to `<site>/?ref=<CODE>`, where the code belongs to the shop (8 characters, derived from the project id under the server pepper, so it can't be guessed or enumerated). The link opens in a new tab with `noopener noreferrer`; customers paying are never sent away mid-payment. A new project registered with `referral_code` is tied to the referrer for `referralMonths` (12), and the referrer earns `referralShareBps` (20%) of Recieve's fee on that project's settled payments. `GET /admin/api/projects/:id/referrals` reports it. Payouts of referral earnings are a separate, manual decision: nothing is moved automatically, and earnings count only settled payments confirmed on chain. Unset the variable and no link is shown.
+Set `RECIEVE_SITE_URL` (https only, production `https://recieve.to`) and every hosted checkout footer links the Recieve mark to `<site>/?ref=<CODE>`, where the code belongs to the shop (8 characters, derived from the project id under the server pepper, so it can't be guessed or enumerated). The link opens in a new tab with `noopener noreferrer`; customers paying are never sent away mid-payment. A new project registered with `referral_code` is tied to the referrer for `referralMonths` (12), and the referrer earns `referralShareBps` (20%) of Recieve's fee on that project's settled payments. `GET /admin/api/projects/:id/referrals` reports it. Payouts of referral earnings are a separate, manual decision: nothing is moved automatically, and earnings count only settled payments confirmed on chain. Unset the variable and no link is shown.
 
 ## Phases
 
@@ -251,7 +251,6 @@ Set `RECIEVE_SITE_URL` (https only, production `https://receive.su`) and every h
 
 ## Open decisions
 
-- **Name spelling.** Product "Recieve", domain "receive.su". See `docs/recieve-brand.md`.
 
 - **Licensing for deposit mode.** It depends on where Recieve is incorporated. Deposit mode stays off in production until this is settled.
 - **Fee.** Set: 0.5% of the settlement amount, fixed in the contracts and in `FEE_BPS`. In deposit mode it also covers stablecoin-to-stablecoin conversion, since customers are quoted at par.

@@ -16,7 +16,7 @@ Recieve takes crypto payments for a website or app and pays the money to the dev
 
 Values the project needs, as environment variables on its server:
 
-- RECIEVE_URL: optional. The Recieve API is https://pay.receive.su; set this only for your own server
+- RECIEVE_URL: optional. The Recieve API is https://pay.recieve.to; set this only for your own server
 - RECIEVE_API_KEY: the secret key, rcsk_test_... while building, rcsk_live_... in production
 - RECIEVE_WEBHOOK_SECRET: the webhook signing secret shown when the project was created
 
@@ -32,7 +32,7 @@ Money amounts are whole US cents (12900 is $129.00). Never send a float.`,
 
   payment: `# Start a checkout (server)
 
-POST https://pay.receive.su/v1/sessions (or your RECIEVE_URL)
+POST https://pay.recieve.to/v1/sessions (or your RECIEVE_URL)
 Authorization: Bearer {RECIEVE_API_KEY}
 Idempotency-Key: a stable value per order attempt, for example checkout-{orderId}-{attempt}
 Body: {"amount_cents": 12900, "reference": "order_1042"}

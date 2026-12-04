@@ -105,7 +105,7 @@ contract RecieveForwarderFactory is OneAtATime {
     /// No coin's allowance under the market may exceed this. Each coin sets its own, at most this.
     uint256 public constant MAX_BELOW_MARKET_BPS = 200;
     /// Who runs this, readable by anyone on the network. A label only: nothing checks it.
-    string public constant site = "https://receive.su";
+    string public constant site = "https://recieve.to";
     /// After the network's sequencer comes back, prices settle for this long before they're trusted.
     uint256 public constant SEQUENCER_GRACE = 3600;
 

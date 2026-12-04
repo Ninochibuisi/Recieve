@@ -24,7 +24,7 @@ const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
 const refuse = (t: string) => ({ content: [{ type: "text" as const, text: t }], isError: true });
 
 const SETUP = `Add these to this assistant's configuration for the Recieve server (not to the chat):
-  RECIEVE_URL      optional: your own Recieve server (default https://pay.receive.su)
+  RECIEVE_URL      optional: your own Recieve server (default https://pay.recieve.to)
   RECIEVE_API_KEY  a TEST secret key, rcsk_test_...`;
 
 /** A client for test mode only, or the reason there isn't one. */

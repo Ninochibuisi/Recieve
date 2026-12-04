@@ -159,7 +159,7 @@ export type EnginePorts = {
 export type EngineConfig = {
   /** Server-side secret for hashing API keys. At least 32 characters. */
   pepper: string;
-  /** Hosted checkout origin, e.g. https://pay.receive.su */
+  /** Hosted checkout origin, e.g. https://pay.recieve.to */
   checkoutBase: string;
   /** Deployed router contract per chain (wallet mode). */
   routers: Partial<Record<ChainId, string>>;

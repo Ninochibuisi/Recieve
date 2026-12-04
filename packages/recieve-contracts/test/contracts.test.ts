@@ -71,7 +71,7 @@ test("the fee is 0.5% in the contracts' code and matches the server", async () =
 test("every contract says who runs it, on chain", async () => {
   const w = await world();
   const impl = await w.c.read<string>(Factory, w.factory, "implementation");
-  for (const [art, at] of [[Router, w.router], [Factory, w.factory], [Forwarder, impl]] as const) assert.equal(await w.c.read<string>(art, at, "site"), "https://receive.su");
+  for (const [art, at] of [[Router, w.router], [Factory, w.factory], [Forwarder, impl]] as const) assert.equal(await w.c.read<string>(art, at, "site"), "https://recieve.to");
 });
 
 /* ---------- paying from a wallet ---------- */
