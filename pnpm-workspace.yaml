@@ -4,6 +4,7 @@ packages:
   - 'services/*'
 
 overrides:
+  zod: ^4.6.7
   browserslist: ^4.28.9
 
 allowBuilds:

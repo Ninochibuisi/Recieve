@@ -242,6 +242,24 @@ Subscribe to these on the same webhook endpoint. Treat any you didn't expect as 
 
 Your checkout footer links to Recieve with your referral code. A shop that signs up with it (`referral_code` when the project is created) earns you 20% of Recieve's fee on their settled payments for 12 months. Your dashboard shows the code and what each referred shop has earned you.
 
+## Let your AI assistant do it
+
+`packages/recieve-mcp` is a small MCP server for coding assistants. Add it to your assistant and ask it to "add Recieve to my app": it reads the guide, writes the two routes for your framework (Next.js, Express, Fastify, Flask, Django, PHP or Laravel, Rails), checks webhook deliveries and makes test checkouts so you can try a payment end to end.
+
+```json
+{
+  "mcpServers": {
+    "recieve": {
+      "command": "npx",
+      "args": ["tsx", "/path/to/recieve/packages/recieve-mcp/src/main.ts"],
+      "env": { "RECIEVE_URL": "https://pay.yourdomain.com", "RECIEVE_API_KEY": "rcsk_test_...", "RECIEVE_WEBHOOK_SECRET": "..." }
+    }
+  }
+}
+```
+
+It works with test keys only. A live key is refused before anything is sent, keys are read from this configuration and never typed into the chat, and live webhook events are not shown.
+
 ## Privacy
 
 What stays private to you, and what a public chain always shows, is covered in `docs/recieve-privacy.md`.
