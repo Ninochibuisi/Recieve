@@ -28,6 +28,7 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
   const sent: { url: string; headers: Record<string, string>; body: string }[] = [];
   const signerCalls: string[] = [];
   const convertCalls: Parameters<EnginePorts["signer"]["convert"]>[0][] = [];
+  const collectCalls: Parameters<NonNullable<EnginePorts["signer"]["collect"]>>[0][] = [];
   const forwardCalls: Parameters<EnginePorts["signer"]["forward"]>[0][] = [];
   const flushCalls: Parameters<NonNullable<EnginePorts["signer"]["flush"]>>[0][] = [];
   let vaultN = 0;
@@ -58,6 +59,13 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
         convertCalls.push(r);
         if (opts.signerFails) throw new Error("policy refused");
         return { txHash: "0xconv1" };
+      },
+      async collect(r) {
+        bound(this);
+        signerCalls.push(`collect:${r.idempotencyKey}:${r.amount}`);
+        collectCalls.push(r);
+        if (opts.signerFails) throw new Error("policy refused");
+        return { txHash: `0xcollect${collectCalls.length}` };
       },
       async forward(p) {
         bound(this);
@@ -110,6 +118,7 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
     signerCalls,
     convertCalls,
     forwardCalls,
+    collectCalls,
     flushCalls,
     advance: (ms: number) => (t += ms),
     now: () => new Date(t),

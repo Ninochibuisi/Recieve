@@ -1134,13 +1134,27 @@ export class RecieveEngine {
 
   private async startConversion(s: Session, q: SessionQuote): Promise<void> {
     const conv = s.conversion as NonNullable<Session["conversion"]>;
+    if (conv.hashes.length > 0) return;
     if (isSameToken(q.token, s.settlementToken)) {
-      // Paid in the settlement asset itself: nothing to convert.
+      // Paid in the settlement coin itself: nothing to convert, but the money is still on its deposit address.
+      // It is collected into the company wallet first; the forward waits until that transfer is confirmed on chain.
+      if (q.depositAddress && s.depositIndex !== undefined) {
+        try {
+          const w = this.wallet(q.token.chain, s.vault);
+          if (!w) throw new Error(`no wallet on ${q.token.chain}`);
+          if (!this.ports.signer.collect) throw new Error("this signer can't collect from deposit addresses");
+          const { txHash } = await this.ports.signer.collect({ idempotencyKey: `collect:${s.id}`, chain: q.token.chain, token: q.token, amount: conv.amountIn, source: { address: q.depositAddress, index: s.depositIndex }, recipient: w.address, ...(w.vault !== undefined ? { vault: w.vault } : {}) });
+          conv.hashes.push(txHash);
+          this.apply(s, "conversion_started");
+        } catch (err) {
+          this.signerFailure(s, conv, err);
+        }
+        return;
+      }
       conv.realizedOut = conv.amountIn;
       this.apply(s, "conversion_started");
       return;
     }
-    if (conv.hashes.length > 0) return;
     const minOut = conv.amountIn >= q.payAmount ? q.minOut : (q.minOut * conv.amountIn) / q.payAmount;
     try {
       const w = this.wallet(q.token.chain, s.vault);

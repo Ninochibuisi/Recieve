@@ -49,9 +49,9 @@ async function world() {
     RELAYER,
     sequencer,
     [
-      { token: usdc, feed: feeds.usdc, maxAge: 86_400 },
-      { token: usdt, feed: feeds.usdt, maxAge: 86_400 },
-      { token: link, feed: feeds.link, maxAge: 86_400 },
+      { token: usdc, feed: feeds.usdc, maxAge: 86_400, maxBelowBps: 50 },
+      { token: usdt, feed: feeds.usdt, maxAge: 86_400, maxBelowBps: 50 },
+      { token: link, feed: feeds.link, maxAge: 86_400, maxBelowBps: 200 },
     ],
   ]);
   const bal = async (t: string, who: string) => c.read<bigint>(Token, t, "balanceOf", [who]);
@@ -315,7 +315,7 @@ test("the factory's price feeds are fixed at deployment and can't be set twice",
   const f = await w.c.read<{ feed: string }>(Factory, w.factory, "feedOf", [w.link]);
   assert.equal(getAddress(f.feed), getAddress(w.feeds.link));
   assert.ok(!Factory.abi.some((x) => x.type === "function" && /set|owner|update/i.test(x.name)), "no function can change them");
-  await assert.rejects(w.c.deploy(Factory, [TREASURY, w.swap, RELAYER, w.sequencer, [{ token: w.link, feed: w.feeds.link, maxAge: 60 }, { token: w.link, feed: w.feeds.usdc, maxAge: 60 }]]), /bad feed/);
+  await assert.rejects(w.c.deploy(Factory, [TREASURY, w.swap, RELAYER, w.sequencer, [{ token: w.link, feed: w.feeds.link, maxAge: 60, maxBelowBps: 100 }, { token: w.link, feed: w.feeds.usdc, maxAge: 60, maxBelowBps: 100 }]]), /bad feed/);
 });
 
 test("the signer's relay check: only the exact push for this checkout and minimum gets the relayer's signature", () => {
@@ -340,4 +340,12 @@ test("the signer's relay check: only the exact push for this checkout and minimu
     "extra bytes": checkRelay(F, { intent, tokenIn: usdc, minOut: 1n, tx: { to: F, data: `${encodeFlush(intent)}00`, value: 0n } }),
   };
   for (const [what, r] of Object.entries(refused)) assert.equal(r.ok, false, `${what} must be refused`);
+});
+
+test("each coin sets how far under the market a conversion may land: tight for dollar coins, at most 2% for any", async () => {
+  const w = await world();
+  assert.equal(await w.c.read(Factory, w.factory, "marketFloor", [w.usdt, USDC(100), w.usdc]), USDC(99.5), "USDT to USDC: at least 99.5%");
+  assert.equal(await w.c.read(Factory, w.factory, "marketFloor", [w.link, 5n * E18, w.usdc]), USDC(98), "a volatile coin takes the looser of the two");
+  await assert.rejects(w.c.deploy(Factory, [TREASURY, w.swap, RELAYER, w.sequencer, [{ token: w.link, feed: w.feeds.link, maxAge: 60, maxBelowBps: 201 }]]), /bad allowance/);
+  await assert.rejects(w.c.deploy(Factory, [TREASURY, w.swap, RELAYER, w.sequencer, [{ token: w.link, feed: w.feeds.link, maxAge: 60, maxBelowBps: 0 }]]), /bad allowance/);
 });

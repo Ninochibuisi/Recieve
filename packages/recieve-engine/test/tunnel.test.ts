@@ -176,7 +176,10 @@ test("a payment held during the first day doesn't stop later checkouts from usin
   const s = (await w.engine.session(c.id))!;
   assert.equal(s.state, "converting", `state ${s.state}; notes ${s.notes.join(" | ")}`);
   assert.equal(w.flushCalls.length, 1);
-  assert.equal((await w.engine.session(early.id))!.state, "failed", "the early one fails on its own");
+  const e = (await w.engine.session(early.id))!;
+  assert.equal(e.state, "converting", "the early one is collected from its own address first");
+  assert.equal(w.collectCalls.length, 1);
+  assert.equal(w.forwardCalls.length, 0, "and nothing is forwarded before that collection lands");
 });
 
 test("USDT paid to an address for a USDC merchant: the customer pays at par, the conversion may cost up to 0.3%", async () => {
@@ -188,4 +191,25 @@ test("USDT paid to an address for a USDC merchant: the customer pays at par, the
   await w.engine.tick();
   assert.equal(w.flushCalls.length, 1);
   assert.equal(w.flushCalls[0]!.minOut, (129_000_000n * 9_970n) / 10_000n, "an exchange fee can't stop the order, a bad price still can");
+});
+
+test("a payment in the merchant's own coin on an ordinary deposit address is collected before anything is forwarded", async () => {
+  const w = await world({ aged: true });
+  const c = await w.engine.createSession(w.reg.apiKey, { amount_cents: 12_900, reference: "Order 77" }, "idem-collect-1");
+  const v = await w.engine.quote(c.client_token, { chain: "arbitrum", token: usdcArb.address, mode: "deposit" });
+  const address = v.quote!.depositAddress as string;
+  const amount = BigInt(v.quote!.payAmount);
+  await w.engine.ingestDeposit("arbitrum", address, deposit({ txHash: "0xpaid77", token: usdcArb.address, amount, senders: [PAYER], depth: 300, seenAt: w.now() }));
+  for (let i = 0; i < 3; i++) await w.engine.tick();
+  assert.equal(w.collectCalls.length, 1);
+  assert.deepEqual(w.collectCalls[0]!.source, { address, index: 1 }, "the signer is told which deposit key to use");
+  assert.equal(w.collectCalls[0]!.amount, amount);
+  assert.equal(w.forwardCalls.length, 0, "no forward from the company wallet before the money is in it");
+
+  // A transfer that isn't our collection counts for nothing.
+  assert.equal(await w.engine.ingestConversionResult(c.id, { txHash: "0xsomeoneelse", outAmount: amount, depth: 300, canonical: true, succeeded: true }), false);
+  await w.engine.ingestConversionResult(c.id, { txHash: "0xcollect1", outAmount: amount, depth: 300, canonical: true, succeeded: true });
+  for (let i = 0; i < 3; i++) await w.engine.tick();
+  assert.equal(w.forwardCalls.length, 1, "forwarded once the collection is confirmed");
+  assert.equal(w.collectCalls.length, 1, "collected once");
 });

@@ -106,10 +106,10 @@ console.log(`copied Arbitrum at block ${block}`);
 const router = await fork.deploy(DEPLOYER, encodeDeployData({ abi: Router.abi, bytecode: Router.bytecode, args: [TREASURY, SWAP_ROUTER_02, T.WETH] }));
 // Arbitrum's real Chainlink feeds (the ones the server's price checks use) and its sequencer-uptime feed.
 const FEEDS = [
-  { token: T.USDC, feed: "0x50834F3163758fcC1Df9973b6e91f0F0F0434aD3", maxAge: 86_400 + 1_800 },
-  { token: T.USDT, feed: "0x3f3f5dF88dC9F13eac63DF89EC16ef6e7E25DdE7", maxAge: 86_400 + 1_800 },
-  { token: T.ARB, feed: "0xb2A824043730FE05F3DA2efaFa1CBbe83fa548D6", maxAge: 86_400 + 1_800 },
-  { token: T.WETH, feed: "0x639Fe6ab55C921f74e7fac1ee960C0B6293ba612", maxAge: 86_400 + 1_800 },
+  { token: T.USDC, feed: "0x50834F3163758fcC1Df9973b6e91f0F0F0434aD3", maxAge: 86_400 + 1_800, maxBelowBps: 50 },
+  { token: T.USDT, feed: "0x3f3f5dF88dC9F13eac63DF89EC16ef6e7E25DdE7", maxAge: 86_400 + 1_800, maxBelowBps: 50 },
+  { token: T.ARB, feed: "0xb2A824043730FE05F3DA2efaFa1CBbe83fa548D6", maxAge: 86_400 + 1_800, maxBelowBps: 150 },
+  { token: T.WETH, feed: "0x639Fe6ab55C921f74e7fac1ee960C0B6293ba612", maxAge: 86_400 + 1_800, maxBelowBps: 100 },
 ];
 const SEQUENCER_FEED = "0xFdB631F5EE196F0ed6FAa767959853A9F217697D";
 const factory = await fork.deploy(DEPLOYER, encodeDeployData({ abi: Factory.abi, bytecode: Factory.bytecode, args: [TREASURY, SWAP_ROUTER_02, RELAYER, SEQUENCER_FEED, FEEDS] }));

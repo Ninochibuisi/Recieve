@@ -53,6 +53,10 @@ export class HttpSigner implements SignerPort {
     if (!this.prepare) return this.post("/v1/convert", intent);
     return this.prepare(r).then((tx) => this.post("/v1/convert", { ...intent, tx }));
   }
+  collect(r: { idempotencyKey: string; chain: ChainId; token: Token; amount: bigint; source: { address: string; index: number }; recipient: string; vault?: number }) {
+    // The signer derives `source` from its index and the company wallet from `vault`, and refuses anything else.
+    return this.post("/v1/collect", { idempotencyKey: r.idempotencyKey, chain: r.chain, token: r.token.address, amount: r.amount, source: r.source, recipient: r.recipient, vault: r.vault ?? null });
+  }
   forward(plan: ForwardPlan) {
     return this.post("/v1/forward", plan);
   }

@@ -102,7 +102,7 @@ contract RecieveForwarderFactory is OneAtATime {
     address public immutable treasury;
     address public immutable relayer;
 
-    /// A conversion sent by the relayer must pay at least the market value less this.
+    /// No coin's allowance under the market may exceed this. Each coin sets its own, at most this.
     uint256 public constant MAX_BELOW_MARKET_BPS = 200;
     /// After the network's sequencer comes back, prices settle for this long before they're trusted.
     uint256 public constant SEQUENCER_GRACE = 3600;
@@ -111,6 +111,7 @@ contract RecieveForwarderFactory is OneAtATime {
         address token;
         address feed; // Chainlink, USD per token
         uint32 maxAge; // seconds; older answers are refused
+        uint16 maxBelowBps; // how far under the market a conversion from or to this coin may land; dollar coins tight, volatile coins looser
     }
 
     /// The network's sequencer-uptime feed (zero where there is none).
@@ -129,6 +130,7 @@ contract RecieveForwarderFactory is OneAtATime {
         for (uint256 k = 0; k < feeds_.length; k++) {
             PriceFeed memory f = feeds_[k];
             require(f.token != address(0) && f.feed != address(0) && f.maxAge > 0 && _feeds[f.token].feed == address(0), "bad feed");
+            require(f.maxBelowBps > 0 && f.maxBelowBps <= MAX_BELOW_MARKET_BPS, "bad allowance");
             _feeds[f.token] = f;
         }
     }
@@ -137,28 +139,29 @@ contract RecieveForwarderFactory is OneAtATime {
         return _feeds[token];
     }
 
-    /// The least `amountIn` of `tokenIn` may convert to in `tokenOut`: its market value less 2%.
+    /// The least `amountIn` of `tokenIn` may convert to in `tokenOut`: its market value less the looser of the
+    /// two coins' allowances (0.5% between dollar coins, at most 2% for any pair).
     function marketFloor(address tokenIn, uint256 amountIn, address tokenOut) public view returns (uint256) {
         if (sequencerFeed != address(0)) {
             (, int256 down, uint256 since, , ) = IFeed(sequencerFeed).latestRoundData();
             require(down == 0, "the network is down");
             require(block.timestamp > since + SEQUENCER_GRACE, "the network just restarted");
         }
-        (uint256 pIn, uint256 dIn) = _price(tokenIn);
-        (uint256 pOut, uint256 dOut) = _price(tokenOut);
+        (uint256 pIn, uint256 dIn, uint256 bIn) = _price(tokenIn);
+        (uint256 pOut, uint256 dOut, uint256 bOut) = _price(tokenOut);
         // out = amountIn * pIn / pOut, rescaled from tokenIn's units to tokenOut's.
         int256 e = int256(_decimals(tokenOut) + dOut) - int256(_decimals(tokenIn) + dIn);
         uint256 v = e >= 0 ? (amountIn * pIn * 10 ** uint256(e)) / pOut : (amountIn * pIn) / (pOut * 10 ** uint256(-e));
-        return (v * (10_000 - MAX_BELOW_MARKET_BPS)) / 10_000;
+        return (v * (10_000 - (bIn > bOut ? bIn : bOut))) / 10_000;
     }
 
-    function _price(address token) private view returns (uint256 price, uint256 decimals) {
+    function _price(address token) private view returns (uint256 price, uint256 decimals, uint256 maxBelowBps) {
         PriceFeed memory f = _feeds[token];
         require(f.feed != address(0), "no market price for this coin");
         (, int256 answer, , uint256 updatedAt, ) = IFeed(f.feed).latestRoundData();
         require(answer > 0, "no market price for this coin");
         require(updatedAt + f.maxAge >= block.timestamp, "market price too old");
-        return (uint256(answer), IFeed(f.feed).decimals());
+        return (uint256(answer), IFeed(f.feed).decimals(), f.maxBelowBps);
     }
 
     function _decimals(address token) private view returns (uint256) {

@@ -54,6 +54,13 @@ export interface SignerPort {
    * deposit key, so the signer can derive that one address's key and nothing else.
    */
   convert(request: { idempotencyKey: string; chain: ChainId; from: Token; to: Token; amountIn: bigint; minOut: bigint; recipient: string; vault?: number; source?: { address: string; index: number } }): Promise<{ txHash: string }>;
+  /**
+   * A payment already in the settlement coin, sitting on its deposit address: moves exactly `amount` of
+   * `token` from `source` (derived by the signer from `index`, and checked) to `recipient`, the company
+   * wallet at `vault` or the shared one. The signer funds the exact gas from the hot wallet first. Nothing
+   * is ever forwarded from the company wallet before this has landed on chain.
+   */
+  collect?(request: { idempotencyKey: string; chain: ChainId; token: Token; amount: bigint; source: { address: string; index: number }; recipient: string; vault?: number }): Promise<{ txHash: string }>;
   forward(plan: ForwardPlan): Promise<{ txHash: string }>;
   /**
    * Tunnel payments: asks the relayer key (network fees only, it holds no
