@@ -11,6 +11,7 @@
  * set by another component. State lives in memory here; the API service
  * swaps in a database behind the same shape.
  */
+import { createHmac } from "node:crypto";
 import {
   CHAINS,
   isCheckoutChain,
@@ -40,6 +41,12 @@ import {
   normalizeAddress,
   normalizeOrigin,
   parseApiKey,
+  parseRestrictedKey,
+  settlementUnlocksAt,
+  verifyRestrictedKey,
+  issueRestrictedKey,
+  API_SCOPES,
+  type ApiScope,
   paymentUri,
   planForward,
   canForwardTo,
@@ -177,10 +184,21 @@ export type EngineConfig = {
   /** At most this many payments in one transfer. */
   forwardBatchMax: number;
   livemode: boolean;
+  /**
+   * Recieve's public site. When set, the checkout's "Recieve Secure" mark links there with the project's
+   * referral code, so every checkout doubles as an invitation.
+   */
+  siteUrl?: string;
+  /** Share of Recieve's fee on a referred project's payments credited to the project that referred it. */
+  referralShareBps: number;
+  /** How long after a referred project joins its payments still earn the referrer a share. */
+  referralMonths: number;
 };
 
 export const DEFAULT_CONFIG: Omit<EngineConfig, "pepper" | "checkoutBase" | "routers" | "hotWallets"> = Object.freeze({
   feeBps: FEE_BPS,
+  referralShareBps: 2_000,
+  referralMonths: 12,
   slippageBps: 50,
   maxPriceImpactBps: 100,
   walletQuoteSeconds: 120,
@@ -216,6 +234,10 @@ export type Merchant = {
   /** This company's own wallet index on the signer's wallet branch. */
   vault?: number;
   apiKey: { keyId: string; hash: string; revokedAt: Date | null };
+  /** Keys limited to some scopes, for places that shouldn't hold the main key (a storefront, a reporting job). */
+  restrictedKeys?: { keyId: string; hash: string; label: string; scopes: ApiScope[]; createdAt: Date; revokedAt: Date | null }[];
+  /** Referral code of the project that brought this one, if any. */
+  referredBy?: string;
   /** Paused projects can't start new checkouts; payments already under way still complete. */
   pausedAt?: Date;
   createdAt?: Date;
@@ -287,7 +309,7 @@ export function toleranceFor(amountCents: number, cfg: Pick<EngineConfig, "toler
 
 export class EngineError extends Error {
   constructor(
-    readonly code: "UNAUTHORIZED" | "RATE_LIMITED" | "IDEMPOTENCY_CONFLICT" | "INVALID_REQUEST" | "NOT_FOUND" | "QUOTE_REFUSED" | "SESSION_CLOSED" | "BUSY",
+    readonly code: "UNAUTHORIZED" | "FORBIDDEN" | "RATE_LIMITED" | "IDEMPOTENCY_CONFLICT" | "INVALID_REQUEST" | "NOT_FOUND" | "QUOTE_REFUSED" | "SESSION_CLOSED" | "BUSY",
     message: string,
     readonly retryAfterMs = 0,
   ) {
@@ -300,6 +322,8 @@ export class EngineError extends Error {
 export type CheckoutView = {
   id: string;
   merchant: { name: string; domain: string };
+  /** Link to Recieve's site carrying this project's referral code, when the server has a public site. */
+  poweredBy?: string;
   reference: string;
   amountCents: number;
   settlement: { symbol: string; chain: ChainId };
@@ -335,7 +359,7 @@ export class RecieveEngine {
 
   /* ---------- merchants ---------- */
 
-  async registerMerchant(input: { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; settlement: { chain: ChainId; symbol: string; address: string }; settlementXpub?: string }): Promise<{
+  async registerMerchant(input: { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; settlement: { chain: ChainId; symbol: string; address: string }; settlementXpub?: string; referralCode?: string }): Promise<{
     merchant: Merchant;
     apiKey: string;
     webhookSecret: string;
@@ -369,9 +393,51 @@ export class RecieveEngine {
       createdAt: now,
     };
     if (input.settlementXpub) merchant.settlementXpub = input.settlementXpub;
+    if (input.referralCode) {
+      // An unknown code is refused rather than dropped, so a typo is caught while the referrer is still around.
+      const referrer = await this.byReferralCode(input.referralCode);
+      if (!referrer) throw new EngineError("INVALID_REQUEST", "that referral code isn't known");
+      merchant.referredBy = referrer.id;
+    }
     if (this.ports.vaults) merchant.vault = await this.ports.vaults.next();
     await this.store.putMerchant(merchant);
     return { merchant, apiKey: key.plaintext, webhookSecret: secret };
+  }
+
+  /* ---------- referrals ---------- */
+
+  /** A short code for the project, the same every time, that reveals nothing about it. */
+  referralCode(m: Pick<Merchant, "id">): string {
+    const h = createHmac("sha256", this.cfg.pepper).update(`referral:${m.id}`).digest();
+    const abc = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let code = "";
+    for (let i = 0; i < 8; i++) code += abc[(h[i] as number) % abc.length];
+    return code;
+  }
+
+  private async byReferralCode(code: string): Promise<Merchant | null> {
+    const want = code.trim().toUpperCase();
+    if (!/^[A-Z2-9]{8}$/.test(want)) return null;
+    return (await this.store.listMerchants()).find((m) => this.referralCode(m) === want) ?? null;
+  }
+
+  /**
+   * What a project has earned by referring others: Recieve's fee on each referred project's settled payments
+   * in its first months, times the referral share. A report only; paying it out is a normal payout.
+   */
+  async referralReport(merchantId: string): Promise<{ code: string; shareBps: number; projects: { id: string; name: string; joined: string | null; settledCents: number; feeCents: number; earnedCents: number }[]; earnedCents: number }> {
+    const m = await this.merchant(merchantId);
+    const projects = [];
+    for (const r of (await this.store.listMerchants()).filter((x) => x.referredBy === m.id)) {
+      const joined = r.createdAt ?? null;
+      const until = joined ? new Date(joined.getTime()) : null;
+      until?.setUTCMonth(until.getUTCMonth() + this.cfg.referralMonths);
+      const settled = (await this.store.sessionsFor(r.id, 10_000)).filter((s) => s.state === "settled" && (!until || s.createdAt < until));
+      const settledCents = settled.reduce((a, s) => a + s.amountCents, 0);
+      const feeCents = Math.floor((settledCents * this.cfg.feeBps) / 10_000);
+      projects.push({ id: r.id, name: r.name, joined: joined?.toISOString() ?? null, settledCents, feeCents, earnedCents: Math.floor((feeCents * this.cfg.referralShareBps) / 10_000) });
+    }
+    return { code: this.referralCode(m), shareBps: this.cfg.referralShareBps, projects, earnedCents: projects.reduce((a, p) => a + p.earnedCents, 0) };
   }
 
   /** Every project on this server (owner tools only; never exposed over HTTP). */
@@ -394,6 +460,41 @@ export class RecieveEngine {
     const m = await this.store.getMerchant(id);
     if (!m) throw new EngineError("NOT_FOUND", "no such project");
     return m;
+  }
+
+  /* ---------- restricted keys and project alerts ---------- */
+
+  /** A key limited to `scopes`. Shown once; only its hash is kept. The project hears about it by webhook. */
+  async issueRestrictedKey(merchantId: string, input: { label: string; scopes: ApiScope[] }): Promise<{ key: string; key_id: string; scopes: ApiScope[] }> {
+    const m = await this.merchant(merchantId);
+    const scopes = [...new Set(input.scopes)];
+    if (scopes.length === 0 || scopes.some((x) => !API_SCOPES.includes(x))) throw new EngineError("INVALID_REQUEST", `scopes must be some of ${API_SCOPES.join(", ")}`);
+    const label = input.label.trim().slice(0, 60);
+    if (!label) throw new EngineError("INVALID_REQUEST", "give the key a label so you can tell it apart later");
+    const live = (m.restrictedKeys ?? []).filter((k) => !k.revokedAt);
+    if (live.length >= 20) throw new EngineError("INVALID_REQUEST", "a project can have at most 20 restricted keys; revoke one first");
+    const issued = issueRestrictedKey(m.id, this.cfg.livemode ? "live" : "test", this.cfg.pepper);
+    const now = this.ports.clock.now();
+    await this.store.putMerchant({ ...m, restrictedKeys: [...(m.restrictedKeys ?? []), { keyId: issued.keyId, hash: issued.hash, label, scopes, createdAt: now, revokedAt: null }] });
+    await this.notify(m, "project.api_key_created", { key_id: issued.keyId, label, scopes });
+    return { key: issued.plaintext, key_id: issued.keyId, scopes };
+  }
+
+  async revokeRestrictedKey(merchantId: string, keyId: string): Promise<void> {
+    const m = await this.merchant(merchantId);
+    const k = (m.restrictedKeys ?? []).find((x) => x.keyId === keyId);
+    if (!k) throw new EngineError("NOT_FOUND", "no such key");
+    if (k.revokedAt) return;
+    const now = this.ports.clock.now();
+    await this.store.putMerchant({ ...m, restrictedKeys: (m.restrictedKeys ?? []).map((x) => (x.keyId === keyId ? { ...x, revokedAt: now } : x)) });
+    await this.notify(m, "project.api_key_revoked", { key_id: keyId, label: k.label });
+  }
+
+  /** An event about the project itself rather than one checkout. */
+  async notify(m: Merchant, type: WebhookEventType, data: Record<string, unknown>): Promise<void> {
+    const now = this.ports.clock.now();
+    const event: WebhookEvent = { id: this.ports.random.id("evt"), type, created: Math.floor(now.getTime() / 1000), livemode: this.cfg.livemode, data: { project_id: m.id, ...data } };
+    await this.store.appendOutbox([{ id: event.id, merchantId: m.id, event, attempts: 0, nextAt: now, status: "pending" }]);
   }
 
   /** New webhook secret first; the previous one keeps verifying for the overlap so nothing is dropped. */
@@ -447,6 +548,8 @@ export class RecieveEngine {
     if (issues.includes("lookalike_of_known")) throw new EngineError("INVALID_REQUEST", "that address looks like the current one but isn't; this is how address poisoning works, so it's refused");
     const next: Merchant = { ...m, settlement: { ...m.settlement, address: normalizeAddress(m.settlement.chain, address), confirmedAt: this.ports.clock.now() } };
     await this.store.putMerchant(next);
+    // Told at once, before any money can reach the new address: if this wasn't them, they have a day to act.
+    await this.notify(next, "project.payout_address_changed", { chain: next.settlement.chain, previous_address: m.settlement.address, new_address: next.settlement.address, usable_from: settlementUnlocksAt(next.settlement).toISOString() });
     return next;
   }
 
@@ -465,8 +568,20 @@ export class RecieveEngine {
     await this.store.updateOutbox({ ...o, status: "pending", nextAt: this.ports.clock.now() });
   }
 
-  /** Resolves a secret key to its merchant. Same error for every failure, so keys can't be probed. */
-  async authenticate(apiKey: string): Promise<Merchant> {
+  /**
+   * Resolves a secret or restricted key to its merchant. A restricted key works only for the scope asked for.
+   * Same error for every failure, so keys can't be probed.
+   */
+  async authenticate(apiKey: string, scope?: ApiScope): Promise<Merchant> {
+    if (apiKey.startsWith("rcrk_")) {
+      const r = parseRestrictedKey(apiKey);
+      const m = r ? await this.store.getMerchant(r.merchantId) : null;
+      const k = m?.restrictedKeys?.find((x) => x.keyId === r?.keyId);
+      if (!m || !k || !verifyRestrictedKey(apiKey, k, this.cfg.pepper) || m.apiKey.revokedAt) throw new EngineError("UNAUTHORIZED", "invalid API key");
+      if (!scope || !k.scopes.includes(scope)) throw new EngineError("FORBIDDEN", "this key isn't allowed to do that");
+      if (m.pausedAt) throw new EngineError("UNAUTHORIZED", "this project is paused");
+      return m;
+    }
     const parsed = parseApiKey(apiKey);
     const m = parsed ? await this.store.merchantByKeyId(parsed.keyId) : null;
     if (!m || parsed?.kind !== "secret" || !verifyApiKey(apiKey, m.apiKey, this.cfg.pepper) || m.apiKey.revokedAt) throw new EngineError("UNAUTHORIZED", "invalid API key");
@@ -483,7 +598,7 @@ export class RecieveEngine {
   /* ---------- sessions ---------- */
 
   async createSession(apiKey: string, body: { amount_cents: number; reference: string }, idempotencyKey: string): Promise<{ id: string; checkout_url: string; client_token: string; expires_at: string }> {
-    let m = await this.authenticate(apiKey);
+    let m = await this.authenticate(apiKey, "sessions:write");
     this.limit(`create:${m.id}`, LIMITS.createSession);
     if (!/^[A-Za-z0-9_.:-]{8,128}$/.test(idempotencyKey)) throw new EngineError("INVALID_REQUEST", "idempotency key must be 8 to 128 safe characters");
     const fp = requestFingerprint("POST", "/v1/sessions", body);
@@ -543,7 +658,7 @@ export class RecieveEngine {
 
   /** A merchant reads one of its own sessions. Another merchant's session is "not found", never "forbidden". */
   async getSession(apiKey: string, id: string): Promise<Session> {
-    const m = await this.authenticate(apiKey);
+    const m = await this.authenticate(apiKey, "sessions:read");
     const st = typeof id === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(id) ? await this.store.getSession(id) : null;
     if (!st || st.value.merchantId !== m.id) throw new EngineError("NOT_FOUND", "session not found");
     return st.value;
@@ -562,6 +677,7 @@ export class RecieveEngine {
     const view: CheckoutView = {
       id: s.id,
       merchant: { name: m.name, domain: m.domain },
+      ...(this.cfg.siteUrl ? { poweredBy: `${this.cfg.siteUrl.replace(/\/+$/, "")}/?ref=${this.referralCode(m)}` } : {}),
       reference: s.reference,
       amountCents: s.amountCents,
       settlement: { symbol: s.settlementToken.symbol, chain: s.settlementToken.chain },

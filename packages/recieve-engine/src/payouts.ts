@@ -332,7 +332,7 @@ export class PayoutService {
   /* ---------- destinations ---------- */
 
   async addDestination(apiKey: string, input: { chain: ChainId; symbol: string; address: string; label?: string }): Promise<Destination & { usableFrom: string }> {
-    const m = await this.engine.authenticate(apiKey);
+    const m = await this.engine.authenticate(apiKey, "payouts:write");
     const asset = SETTLEMENT_ASSETS.find((a) => a.chain === input.chain && a.symbol === input.symbol);
     if (!asset) throw new EngineError("INVALID_REQUEST", "payouts are made in USDC or USDT on supported networks");
     if (!isValidPayoutAddress(input.chain, input.address)) throw new EngineError("INVALID_REQUEST", "the address fails its checksum for this network");
@@ -352,11 +352,13 @@ export class PayoutService {
       confirmedAt: this.ports.clock.now(),
     };
     await this.store.putDestination(d);
+    // A new way for money to leave: the project hears at once, a day before it can be used.
+    await this.engine.notify(m, "project.payout_destination_added", { destination_id: d.id, chain: d.chain, symbol: d.symbol, address: d.address, label: d.label, usable_from: settlementUnlocksAt(d).toISOString() });
     return { ...d, usableFrom: settlementUnlocksAt(d).toISOString() };
   }
 
   async listDestinations(apiKey: string) {
-    const m = await this.engine.authenticate(apiKey);
+    const m = await this.engine.authenticate(apiKey, "payouts:read");
     return (await this.store.destinations(m.id)).map((d) => ({ ...d, usableFrom: settlementUnlocksAt(d).toISOString() }));
   }
 
@@ -375,7 +377,7 @@ export class PayoutService {
   /* ---------- funding ---------- */
 
   async topUpAddress(apiKey: string, chain: ChainId): Promise<{ chain: ChainId; address: string }> {
-    const m = await this.engine.authenticate(apiKey);
+    const m = await this.engine.authenticate(apiKey, "payouts:write");
     if (!SETTLEMENT_ASSETS.some((a) => a.chain === chain)) throw new EngineError("INVALID_REQUEST", "top-ups are in USDC or USDT on supported networks");
     const { address } = await this.ports.deposits.allocate(chain, `topup:${m.id}`);
     await this.store.setTopUpAddress(`${chain}:${address.toLowerCase()}`, m.id);
@@ -398,14 +400,14 @@ export class PayoutService {
   }
 
   async balance(apiKey: string) {
-    const m = await this.engine.authenticate(apiKey);
+    const m = await this.engine.authenticate(apiKey, "payouts:read");
     return this.store.balances(m.id);
   }
 
   /* ---------- payouts ---------- */
 
   async createPayout(apiKey: string, body: { destination_id: string; amount: string; reference: string }, idempotencyKey: string): Promise<Payout> {
-    const m = await this.engine.authenticate(apiKey);
+    const m = await this.engine.authenticate(apiKey, "payouts:write");
     if (!/^[A-Za-z0-9_.:-]{8,128}$/.test(idempotencyKey)) throw new EngineError("INVALID_REQUEST", "idempotency key must be 8 to 128 safe characters");
     const id = this.ports.random.id("po");
     const prior = await this.store.idempotent(`${m.id}:${idempotencyKey}`, `${id}|${body.destination_id}|${body.amount}|${body.reference}`);
@@ -473,7 +475,7 @@ export class PayoutService {
   }
 
   async cancelPayout(apiKey: string, id: string): Promise<Payout> {
-    return this.cancelFor((await this.engine.authenticate(apiKey)).id, id);
+    return this.cancelFor((await this.engine.authenticate(apiKey, "payouts:write")).id, id);
   }
 
   async cancelFor(merchantId: string, id: string): Promise<Payout> {
@@ -494,7 +496,7 @@ export class PayoutService {
   }
 
   async getPayout(apiKey: string, id: string): Promise<Payout> {
-    const m = await this.engine.authenticate(apiKey);
+    const m = await this.engine.authenticate(apiKey, "payouts:read");
     const st = typeof id === "string" ? await this.store.getPayout(id) : null;
     if (!st || st.value.merchantId !== m.id) throw new EngineError("NOT_FOUND", "payout not found");
     return st.value;

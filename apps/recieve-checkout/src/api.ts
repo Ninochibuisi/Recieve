@@ -42,6 +42,8 @@ export type SessionView = {
   networks: Network[];
   options: PayOption[];
   returnUrl: string;
+  /** Recieve's site with this shop's referral code; the footer mark links to it. */
+  poweredBy?: string;
 };
 
 export type QuoteView = {

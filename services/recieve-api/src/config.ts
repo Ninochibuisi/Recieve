@@ -13,6 +13,8 @@ export type Config = {
   databaseUrl: string | null;
   pepper: string;
   checkoutOrigin: string;
+  /** Recieve's public site; the checkout footer links there with each shop's referral code. */
+  siteUrl: string | null;
   xpubs: Partial<Record<ChainId, string>>;
   hotWallets: Partial<Record<ChainId, string>>;
   /**
@@ -129,6 +131,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     databaseUrl: env.DATABASE_URL || null,
     pepper,
     checkoutOrigin: env.RECIEVE_CHECKOUT_ORIGIN ?? "http://localhost:5173",
+    siteUrl: env.RECIEVE_SITE_URL && /^https:\/\/[a-z0-9.-]+(\/.*)?$/i.test(env.RECIEVE_SITE_URL) ? env.RECIEVE_SITE_URL : null,
     xpubs,
     hotWallets,
     vaultXpubs,

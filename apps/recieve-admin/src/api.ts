@@ -18,6 +18,8 @@ export type Project = {
   webhookUrl: string;
   allowedOrigins: string[];
   keyId: string;
+  restrictedKeys?: { keyId: string; label: string; scopes: string[]; createdAt: string; revoked: boolean }[];
+  referredBy?: string | null;
   webhookSecrets: number;
   settlement: { chain: string; chainName: string; symbol: string; address: string; usableFrom: string };
   freshAddresses: boolean;
@@ -136,6 +138,9 @@ export const api = {
   create: (p: NewProject, proof: string) => call<{ project: Project; apiKey: string; webhookSecret: string }>("POST", "/projects", { ...p, proof }),
   update: (id: string, p: { name?: string; webhookUrl?: string; allowedOrigins?: string[] }, proof: string) => call<Project>("POST", `/projects/${id}/update`, { ...p, proof }),
   settlement: (id: string, address: string, proof: string) => call<Project>("POST", `/projects/${id}/settlement`, { address, proof }),
+  restrictedKey: (id: string, label: string, scopes: string[], proof: string) => call<{ key: string; key_id: string; scopes: string[] }>("POST", `/projects/${id}/restricted-keys`, { label, scopes, proof }),
+  revokeRestrictedKey: (id: string, keyId: string, proof: string) => call<{ revoked: string }>("POST", `/projects/${id}/restricted-keys/${encodeURIComponent(keyId)}/revoke`, { proof }),
+  referrals: (id: string) => call<{ code: string; shareBps: number; earnedCents: number; projects: { id: string; name: string; joined: string; settledCents: number; feeCents: number; earnedCents: number }[] }>("GET", `/projects/${id}/referrals`),
   rotateKey: (id: string, proof: string) => call<{ apiKey: string }>("POST", `/projects/${id}/rotate-key`, { proof }),
   rotateWebhookSecret: (id: string, proof: string) => call<{ webhookSecret: string }>("POST", `/projects/${id}/rotate-webhook-secret`, { proof }),
   approvalKey: (id: string, proof: string) => call<{ approvalKey: string }>("POST", `/projects/${id}/approval-key`, { proof }),

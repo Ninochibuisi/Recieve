@@ -79,7 +79,7 @@ async function main() {
     ...(Object.keys(cfg.tunnels).length ? { tunnel } : {}),
   };
   const evmWatched = ([...new Set([...Object.keys(cfg.xpubs), ...Object.keys(cfg.tunnels)])] as ChainId[]).filter((c) => CHAINS[c].family === "evm" && rpcs[c] && (cfg.hotWallets[c] || cfg.tunnels[c]));
-  const engine = new RecieveEngine(ports, { pepper: cfg.pepper, checkoutBase: cfg.checkoutOrigin, routers: cfg.routers, hotWallets: cfg.hotWallets, livemode: cfg.production, ...(cfg.forwardDelaySeconds ? { forwardDelayMinSeconds: cfg.forwardDelaySeconds[0], forwardDelayMaxSeconds: cfg.forwardDelaySeconds[1] } : {}) }, store);
+  const engine = new RecieveEngine(ports, { pepper: cfg.pepper, checkoutBase: cfg.checkoutOrigin, routers: cfg.routers, hotWallets: cfg.hotWallets, livemode: cfg.production, ...(cfg.siteUrl ? { siteUrl: cfg.siteUrl } : {}), ...(cfg.forwardDelaySeconds ? { forwardDelayMinSeconds: cfg.forwardDelaySeconds[0], forwardDelayMaxSeconds: cfg.forwardDelaySeconds[1] } : {}) }, store);
   const payouts = new PayoutService(engine, ports, store, payoutStore, { pepper: cfg.pepper, hotWallets: cfg.hotWallets });
 
   // Which tokens can be priced right now (two or more agreeing live sources). Refreshed every 10 minutes.

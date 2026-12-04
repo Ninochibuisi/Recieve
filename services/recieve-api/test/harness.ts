@@ -18,7 +18,7 @@ function pglite(db: PGlite): SqlClient {
 
 export const ROUTER = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
 
-export async function harness(opts: { wallet?: boolean } = {}) {
+export async function harness(opts: { wallet?: boolean; siteUrl?: string } = {}) {
   const db = new PGlite();
   const store = new SqlStore(pglite(db));
   await store.migrate();
@@ -49,7 +49,7 @@ export async function harness(opts: { wallet?: boolean } = {}) {
     resolver: { resolve: async () => ["93.184.215.14"] },
     webhooks: { post: async () => 200 },
   };
-  const engine = new RecieveEngine(ports, { pepper: "p".repeat(40), checkoutBase: ORIGIN, routers: opts.wallet ? { arbitrum: ROUTER } : {}, hotWallets: { arbitrum: "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65" } }, store);
+  const engine = new RecieveEngine(ports, { pepper: "p".repeat(40), checkoutBase: ORIGIN, routers: opts.wallet ? { arbitrum: ROUTER } : {}, hotWallets: { arbitrum: "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65" }, ...(opts.siteUrl ? { siteUrl: opts.siteUrl } : {}) }, store);
   const payouts = new PayoutService(engine, ports, store, payoutStore, { pepper: "p".repeat(40), hotWallets: { arbitrum: "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65" } });
   const app = buildServer({
     engine,
@@ -66,12 +66,12 @@ export async function harness(opts: { wallet?: boolean } = {}) {
   });
   await app.ready();
 
-  const merchant = async (name = "Northwind Audio", address = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8") => {
+  const merchant = async (name = "Northwind Audio", address = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8", extra: Record<string, unknown> = {}) => {
     const r = await app.inject({
       method: "POST",
       url: "/v1/merchants",
       headers: { "x-admin-token": ADMIN },
-      payload: { name, domain: "northwind.example", webhook_url: "https://northwind.example/hooks", allowed_origins: ["https://northwind.example"], settlement: { chain: "arbitrum", symbol: "USDC", address } },
+      payload: { name, domain: "northwind.example", webhook_url: "https://northwind.example/hooks", allowed_origins: ["https://northwind.example"], settlement: { chain: "arbitrum", symbol: "USDC", address }, ...extra },
     });
     if (r.statusCode !== 201) throw new Error(`merchant: ${r.statusCode} ${r.body}`);
     return r.json() as { id: string; api_key: string };

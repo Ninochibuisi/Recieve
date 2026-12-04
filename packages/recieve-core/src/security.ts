@@ -91,6 +91,40 @@ export function verifyApiKey(plaintext: string, stored: { hash: string; revokedA
   return safeEqual(hashSecret(pepper, p.secret), stored.hash);
 }
 
+/* ---------- restricted keys ---------- */
+
+/**
+ * What a restricted key may do. A project's main secret key can do all of it;
+ * a restricted key only what it was given, so a key on a storefront that only
+ * creates checkouts can't send money out if it leaks.
+ */
+export const API_SCOPES = ["sessions:write", "sessions:read", "payouts:read", "payouts:write"] as const;
+export type ApiScope = (typeof API_SCOPES)[number];
+
+export type IssuedRestrictedKey = { plaintext: string; keyId: string; hash: string; env: KeyEnv };
+
+/** The project id is part of the key (hex), so it is found without a lookup table. */
+const RESTRICTED_RE = /^rcrk_(live|test)_([0-9a-f]{2,128})_([A-Za-z0-9]{12})_([A-Za-z0-9_-]{43})$/;
+
+export function issueRestrictedKey(merchantId: string, env: KeyEnv, pepper: string): IssuedRestrictedKey {
+  if (pepper.length < 32) throw new RangeError("pepper too short");
+  const keyId = randomBytes(9).toString("base64url").replace(/[-_]/g, "x").slice(0, 12);
+  const secret = b64url(randomBytes(32));
+  return { plaintext: `rcrk_${env}_${Buffer.from(merchantId, "utf8").toString("hex")}_${keyId}_${secret}`, keyId, hash: hashSecret(pepper, secret), env };
+}
+
+export function parseRestrictedKey(plaintext: string): { env: KeyEnv; merchantId: string; keyId: string; secret: string } | null {
+  const m = RESTRICTED_RE.exec(plaintext);
+  if (!m || (m[2] as string).length % 2) return null;
+  return { env: m[1] as KeyEnv, merchantId: Buffer.from(m[2] as string, "hex").toString("utf8"), keyId: m[3] as string, secret: m[4] as string };
+}
+
+export function verifyRestrictedKey(plaintext: string, stored: { keyId: string; hash: string; revokedAt?: Date | null }, pepper: string): boolean {
+  const p = parseRestrictedKey(plaintext);
+  if (!p || stored.revokedAt || p.keyId !== stored.keyId) return false;
+  return safeEqual(hashSecret(pepper, p.secret), stored.hash);
+}
+
 /* ---------- checkout session tokens ---------- */
 
 /**

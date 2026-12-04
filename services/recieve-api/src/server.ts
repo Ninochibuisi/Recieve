@@ -51,6 +51,7 @@ export type WalletTx = { chainId: number; approvals: { token: string; spender: s
 
 const STATUS: Record<EngineError["code"], number> = {
   UNAUTHORIZED: 401,
+  FORBIDDEN: 403,
   RATE_LIMITED: 429,
   IDEMPOTENCY_CONFLICT: 409,
   INVALID_REQUEST: 400,
@@ -76,7 +77,8 @@ const out = (v: unknown) => JSON.parse(JSON.stringify(v, (_k, x) => (typeof x ==
 
 const bearer = (req: FastifyRequest) => {
   const h = req.headers.authorization;
-  const m = typeof h === "string" ? /^Bearer (rcsk_(?:live|test)_[A-Za-z0-9]{12}_[A-Za-z0-9_-]{43})$/.exec(h) : null;
+  // The main secret key, or a restricted key (which carries the project id, hex, before its own id).
+  const m = typeof h === "string" ? /^Bearer (rcsk_(?:live|test)_[A-Za-z0-9]{12}_[A-Za-z0-9_-]{43}|rcrk_(?:live|test)_[0-9a-f]{2,128}_[A-Za-z0-9]{12}_[A-Za-z0-9_-]{43})$/.exec(h) : null;
   if (!m) throw new EngineError("UNAUTHORIZED", "invalid API key");
   return m[1] as string;
 };
@@ -227,6 +229,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
             allowed_origins: { type: "array", maxItems: 10, items: { type: "string", maxLength: 255 } },
             settlement: S.obj({ chain: S.chain, symbol: { type: "string", enum: ["USDC", "USDT"] }, address: { type: "string", maxLength: 100 } }, ["chain", "symbol", "address"]),
             settlement_xpub: { type: "string", minLength: 100, maxLength: 120, pattern: "^xpub[1-9A-HJ-NP-Za-km-z]+$" },
+            referral_code: { type: "string", pattern: "^[A-Za-z2-9]{8}$" },
           },
           ["name", "domain", "webhook_url", "allowed_origins", "settlement"],
         ),
@@ -235,8 +238,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     async (req, reply) => {
       const t = req.headers["x-admin-token"];
       if (!deps.adminToken || typeof t !== "string" || t.length !== deps.adminToken.length || !timingEq(t, deps.adminToken)) throw new EngineError("UNAUTHORIZED", "admin only");
-      const b = req.body as { name: string; domain: string; webhook_url: string; allowed_origins: string[]; settlement: { chain: ChainId; symbol: string; address: string }; settlement_xpub?: string };
-      const r = await deps.engine.registerMerchant({ name: b.name, domain: b.domain, webhookUrl: b.webhook_url, allowedOrigins: b.allowed_origins, settlement: b.settlement, ...(b.settlement_xpub ? { settlementXpub: b.settlement_xpub } : {}) });
+      const b = req.body as { name: string; domain: string; webhook_url: string; allowed_origins: string[]; settlement: { chain: ChainId; symbol: string; address: string }; settlement_xpub?: string; referral_code?: string };
+      const r = await deps.engine.registerMerchant({ name: b.name, domain: b.domain, webhookUrl: b.webhook_url, allowedOrigins: b.allowed_origins, settlement: b.settlement, ...(b.settlement_xpub ? { settlementXpub: b.settlement_xpub } : {}), ...(b.referral_code ? { referralCode: b.referral_code } : {}) });
       return reply.code(201).send({ id: r.merchant.id, api_key: r.apiKey, webhook_secret: r.webhookSecret, note: "Shown once. Store them in your server's secret manager." });
     },
   );
@@ -292,6 +295,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       networks,
       options,
       returnUrl: `https://${v.merchant.domain}/`,
+      ...(v.poweredBy ? { poweredBy: v.poweredBy } : {}),
     };
   });
 

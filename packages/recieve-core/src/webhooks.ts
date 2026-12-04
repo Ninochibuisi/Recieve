@@ -131,7 +131,11 @@ export type WebhookEventType =
   | "payout.settled"
   | "payout.sent"
   | "payout.failed"
-  | "balance.credited";
+  | "balance.credited"
+  | "project.payout_address_changed"
+  | "project.payout_destination_added"
+  | "project.api_key_created"
+  | "project.api_key_revoked";
 
 export type WebhookEvent = {
   id: string;

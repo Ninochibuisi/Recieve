@@ -217,6 +217,31 @@ When you change your payout address, it waits 24 hours before money goes straigh
 
 `amount` is this order's part. `batch_amount` is what the transfer carried in total; it equals the sum of `amount` over the orders with the same `batch_id`. Fulfil on `checkout.session.completed` as before: batching only changes when the money reaches you, not when the payment is final.
 
+## Keys with less power
+
+Your main secret key can do everything. Where a system only needs part of that, make a restricted key in the dashboard (Project, Keys, New restricted key) and give it only what it needs:
+
+| Scope | Allows |
+| --- | --- |
+| `sessions:write` | Start checkouts |
+| `sessions:read` | Read checkouts |
+| `payouts:read` | Destinations, balance, payout status |
+| `payouts:write` | Add destinations, top-up addresses, create and cancel payouts |
+
+Approving a payout always needs the main key plus the approval key. A request outside the key's scopes gets `403`. Revoked keys stop working at once.
+
+## Alerts about your project
+
+Subscribe to these on the same webhook endpoint. Treat any you didn't expect as a takeover attempt: rotate your main key and change the payout address back. A changed address can't receive money for 24 hours, so there is time.
+
+- `project.payout_address_changed`: `previous_address`, `new_address`, `usable_from`
+- `project.payout_destination_added`
+- `project.api_key_created`, `project.api_key_revoked`: `key_id`, `label`, `scopes`
+
+## Refer another shop
+
+Your checkout footer links to Recieve with your referral code. A shop that signs up with it (`referral_code` when the project is created) earns you 20% of Recieve's fee on their settled payments for 12 months. Your dashboard shows the code and what each referred shop has earned you.
+
 ## Privacy
 
 What stays private to you, and what a public chain always shows, is covered in `docs/recieve-privacy.md`.

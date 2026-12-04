@@ -252,7 +252,15 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
         </div>
 
         <footer className="foot">
-          <RecieveMark size={14} /> <b>Recieve Secure</b>
+          {session?.poweredBy && /^https:\/\//.test(session.poweredBy) ? (
+            <a className="foot-brand" href={session.poweredBy} target="_blank" rel="noopener noreferrer" title="Take crypto payments like this shop">
+              <RecieveMark size={14} /> <b>Recieve Secure</b>
+            </a>
+          ) : (
+            <>
+              <RecieveMark size={14} /> <b>Recieve Secure</b>
+            </>
+          )}
           <span className="foot-sep" aria-hidden="true" />
           We never hold your keys
         </footer>

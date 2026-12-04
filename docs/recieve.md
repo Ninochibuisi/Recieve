@@ -192,6 +192,8 @@ The full threat model, with real incidents and sources, is in [`recieve-security
 
 **API and embedding**
 - API keys: `rcsk_` secret and `rcpk_` publishable, `live` and `test`. Stored as an HMAC under a server pepper, shown once, revocable.
+- Restricted keys (`rcrk_live_…`, `rcrk_test_…`) carry only the scopes they were given: `sessions:write`, `sessions:read`, `payouts:read`, `payouts:write`. Anything else gets 403. Up to 20 live per project; made and revoked from the dashboard with a fresh passkey touch. Approving payouts and the approval key are main key only. A storefront that only starts checkouts should hold a `sessions:write` key, so a leak there can't read orders or move money.
+- Project alerts: a webhook goes out the moment something opens a new way for money to leave. `project.payout_address_changed` (old and new address, `usable_from`), `project.payout_destination_added`, `project.api_key_created`, `project.api_key_revoked`. Combined with the 24-hour address wait, the owner has a day to react to a change they didn't make. Keys themselves are never sent.
 - Writes take an idempotency key. The same key with a different body is refused.
 - Webhooks: `Recieve-Signature: t=…,v1=…`, HMAC-SHA256 over `t.body`. A 5-minute replay window. Several secrets can be active at once for rotation.
 - Checkout links carry a random token; only its hash is stored.
@@ -215,11 +217,15 @@ Server to server, `Authorization: Bearer rcsk_...`. Writes take an `Idempotency-
 | `GET /v1/payouts/:id` | Status: `pending_approval`, `queued`, `sent`, `confirmed`, `failed`, `cancelled` |
 | `POST /v1/payouts/:id/approve` | With header `x-approval-key` |
 | `POST /v1/payouts/:id/cancel` | Before it is sent; the amount returns to the balance |
-| Webhooks | `checkout.session.payment_detected`, `.completed`, `.expired`, `.underpaid` (with `shortfall_cents`), `.held`, `.refund_due`, `payout.settled`, `payout.sent`, `payout.failed`, `balance.credited`. Signed (`Recieve-Signature`); de-duplicate on `recieve-event-id` |
+| Webhooks | `checkout.session.payment_detected`, `.completed`, `.expired`, `.underpaid` (with `shortfall_cents`), `.held`, `.refund_due`, `payout.settled`, `payout.sent`, `payout.failed`, `balance.credited`, and the `project.*` alerts above. Signed (`Recieve-Signature`); de-duplicate on `recieve-event-id` |
 
 The hosted checkout uses `GET /v1/checkout`, `POST /v1/checkout/quote` and `GET /v1/checkout/status` with its `x-checkout-token`, and the API serves the page itself at `/pay` with a strict CSP and `frame-ancestors` set to the merchant's registered sites.
 
 Amounts are integer cents in the API and integer base units on chain. Floats never carry money.
+
+## Self-advertising and referrals
+
+Set `RECIEVE_SITE_URL` (https only) and every hosted checkout footer links the Recieve mark to `<site>/?ref=<CODE>`, where the code belongs to the shop (8 characters, derived from the project id under the server pepper, so it can't be guessed or enumerated). The link opens in a new tab with `noopener noreferrer`; customers paying are never sent away mid-payment. A new project registered with `referral_code` is tied to the referrer for `referralMonths` (12), and the referrer earns `referralShareBps` (20%) of Recieve's fee on that project's settled payments. `GET /admin/api/projects/:id/referrals` reports it. Payouts of referral earnings are a separate, manual decision: nothing is moved automatically, and earnings count only settled payments confirmed on chain. Unset the variable and no link is shown.
 
 ## Phases
 

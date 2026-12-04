@@ -15,7 +15,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { CHAINS, SETTLEMENT_ASSETS, settlementUnlocksAt, type ChainId } from "@recieve/core";
+import { API_SCOPES, CHAINS, SETTLEMENT_ASSETS, settlementUnlocksAt, type ApiScope, type ChainId } from "@recieve/core";
 import { EngineError, type RecieveEngine, type Merchant, type PayoutService, type Session } from "@recieve/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import type { OwnerAuth, OwnerSession, OwnerStore, Refused } from "./owner.js";
@@ -77,6 +77,8 @@ function projectView(m: Merchant) {
     webhookUrl: m.webhookUrl,
     allowedOrigins: m.allowedOrigins,
     keyId: m.apiKey.keyId,
+    restrictedKeys: (m.restrictedKeys ?? []).map((k) => ({ keyId: k.keyId, label: k.label, scopes: k.scopes, createdAt: k.createdAt, revoked: !!k.revokedAt })),
+    referredBy: m.referredBy ?? null,
     webhookSecrets: m.webhookSecrets.length,
     settlement: { chain: m.settlement.chain, chainName: CHAINS[m.settlement.chain].name, symbol: symbolOf(m.settlement.chain, m.settlement.token), address: m.settlement.address, usableFrom: settlementUnlocksAt(m.settlement).toISOString() },
     freshAddresses: !!m.settlementXpub,
@@ -388,6 +390,27 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     const m = await deps.engine.changeSettlement(id, (req.body as { address: string }).address);
     await audit(req, "settlement address changed", id, `${m.settlement.address}; used from ${settlementUnlocksAt(m.settlement).toISOString()}`);
     return projectView(m);
+  });
+
+  app.get("/admin/api/projects/:id/referrals", { schema: idParams }, async (req) => {
+    return deps.engine.referralReport((req.params as { id: string }).id);
+  });
+
+  app.post("/admin/api/projects/:id/restricted-keys", { schema: { ...idParams, body: obj({ label: { type: "string", minLength: 1, maxLength: 60 }, scopes: { type: "array", minItems: 1, maxItems: 4, items: { type: "string", enum: [...API_SCOPES] } }, proof: PROOF }, ["label", "scopes", "proof"]) } }, async (req) => {
+    await stepUp(req);
+    const id = (req.params as { id: string }).id;
+    const b = req.body as { label: string; scopes: ApiScope[] };
+    const k = await deps.engine.issueRestrictedKey(id, b);
+    await audit(req, "restricted key created", id, `${k.key_id} (${k.scopes.join(", ")})`);
+    return k;
+  });
+
+  app.post("/admin/api/projects/:id/restricted-keys/:keyId/revoke", { schema: { params: obj({ id: ID, keyId: { type: "string", pattern: "^[A-Za-z0-9]{12}$" } }, ["id", "keyId"]), body: obj({ proof: PROOF }, ["proof"]) } }, async (req) => {
+    await stepUp(req);
+    const { id, keyId } = req.params as { id: string; keyId: string };
+    await deps.engine.revokeRestrictedKey(id, keyId);
+    await audit(req, "restricted key revoked", id, keyId);
+    return { revoked: keyId };
   });
 
   app.post("/admin/api/projects/:id/rotate-key", { schema: { ...idParams, body: obj({ proof: PROOF }, ["proof"]) } }, async (req) => {

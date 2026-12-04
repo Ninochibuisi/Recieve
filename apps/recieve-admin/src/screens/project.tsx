@@ -321,6 +321,9 @@ function Settings({ d, reload }: { d: Detail; reload: () => void }) {
   const [hook, setHook] = useState(p.webhookUrl);
   const [origins, setOrigins] = useState(p.allowedOrigins.join("\n"));
   const [address, setAddress] = useState("");
+  const [keyLabel, setKeyLabel] = useState("");
+  const [keyScopes, setKeyScopes] = useState<string[]>(["sessions:write"]);
+  const referrals = useLoad(() => api.referrals(p.id), [p.id]);
   const changed = name !== p.name || hook !== p.webhookUrl || origins.split(/[\s,]+/).filter(Boolean).join(",") !== p.allowedOrigins.join(",");
   const pending = new Date(p.settlement.usableFrom).getTime() > Date.now();
   const opts = useLoad(() => api.options());
@@ -498,6 +501,92 @@ function Settings({ d, reload }: { d: Detail; reload: () => void }) {
             </Button>
           </li>
         </ul>
+      </section>
+
+      <section className="panel stack">
+        <h2 className="h2">Restricted keys</h2>
+        <p className="muted small">Give a system only what it needs. A storefront that just starts checkouts should hold a key that can do nothing else, so a leak there can't read orders or move money.</p>
+        <ul className="list">
+          {(p.restrictedKeys ?? []).filter((k) => !k.revoked).map((k) => (
+            <li key={k.keyId} className="list-row static">
+              <span className="grow">
+                <span className="strong">{k.label}</span>
+                <span className="muted small block">
+                  <span className="mono">{k.keyId}</span> · {k.scopes.join(", ")}
+                </span>
+              </span>
+              <Button
+                className="btn-sm"
+                onClick={() =>
+                  stepUp({
+                    title: `Revoke "${k.label}"`,
+                    detail: <p>It stops working at once.</p>,
+                    confirm: "Revoke",
+                    danger: true,
+                    run: async (proof) => {
+                      await api.revokeRestrictedKey(p.id, k.keyId, proof);
+                      reload();
+                    },
+                  })
+                }
+              >
+                Revoke
+              </Button>
+            </li>
+          ))}
+        </ul>
+        <Field label="Label">
+          {(id, d) => <input id={id} aria-describedby={d} value={keyLabel} maxLength={60} onChange={(e) => setKeyLabel(e.target.value)} placeholder="Storefront" />}
+        </Field>
+        <div className="row wrap">
+          {[
+            ["sessions:write", "Start checkouts"],
+            ["sessions:read", "Read checkouts"],
+            ["payouts:read", "See payouts and balance"],
+            ["payouts:write", "Create payouts"],
+          ].map(([scope, text]) => (
+            <label key={scope} className="row small">
+              <input type="checkbox" checked={keyScopes.includes(scope!)} onChange={(e) => setKeyScopes((x) => (e.target.checked ? [...x, scope!] : x.filter((y) => y !== scope)))} />
+              {text}
+            </label>
+          ))}
+        </div>
+        <div className="row end">
+          <Button
+            disabled={!keyLabel.trim() || keyScopes.length === 0}
+            onClick={() =>
+              stepUp({
+                title: "Make a restricted key",
+                detail: <p>{keyScopes.join(", ")}</p>,
+                confirm: "Make key",
+                run: async (proof) => {
+                  const r = await api.restrictedKey(p.id, keyLabel.trim(), keyScopes, proof);
+                  setReveal({ title: "Restricted key", intro: "Shown once. It can only do what you ticked.", label: keyLabel.trim(), value: r.key, where: "The system that needs it, in place of the main API key." });
+                  setKeyLabel("");
+                  reload();
+                },
+              })
+            }
+          >
+            Make key
+          </Button>
+        </div>
+      </section>
+
+      <section className="panel stack">
+        <h2 className="h2">Referrals</h2>
+        {referrals.data ? (
+          <>
+            <p className="muted small">
+              Code <span className="mono strong">{referrals.data.code}</span>. Shops that sign up with it earn this project {referrals.data.shareBps / 100}% of the fee on their settled payments for a year. Checkout footers link to the site with this code.
+            </p>
+            <p>
+              Earned so far: <span className="strong">{money(referrals.data.earnedCents)}</span> from {referrals.data.projects.length} {referrals.data.projects.length === 1 ? "shop" : "shops"}
+            </p>
+          </>
+        ) : (
+          <p className="muted small">Loading…</p>
+        )}
       </section>
 
       <section className="panel stack danger-zone">
