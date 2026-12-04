@@ -67,7 +67,7 @@ async function main() {
     clock: { now },
     random: { id: (p: string) => `${p}_${Date.now().toString(36)}${randomBytes(10).toString("hex")}`.slice(0, 40), float: () => Math.random() },
     tokens: new CatalogScreening(prices),
-    routes: new OnChainRoutes(prices, rpcs),
+    routes: new OnChainRoutes(prices, rpcs, { clock: now }),
     screening,
     deposits,
     signer,
@@ -176,23 +176,45 @@ async function main() {
     ]),
   );
   /** Wallet payments: the router's Paid events, followed until final. */
-  const routerWatchers = (Object.entries(cfg.routers) as [ChainId, string][])
-    .filter(([c]) => rpcs[c])
+  const routerEntries = (Object.entries(cfg.routers) as [ChainId, string][]).filter(([c]) => rpcs[c]);
+  const routerChains = routerEntries.map(([c]) => c);
+  const routerWatchers = routerEntries
     .map(([chain, router]) => new RouterWatcher(rpcs[chain]!, chain, router, { startWindow: Math.min(1_900, CHAINS[chain].confirmations * 2 + 50), finalDepth: CHAINS[chain].confirmations * 2 }));
 
+  // Carry on from where the watchers had read to, so payments made while the server was down are found.
+  let resumed = false;
+  const save = async (name: string, at: number | null, before: number | null) => {
+    if (at !== null && at !== before) await store.setCursor(name, at);
+  };
   async function watchIncoming() {
-    for (const w of routerWatchers) {
+    if (!resumed) {
+      for (const [i, w] of routerWatchers.entries()) {
+        const at = await store.getCursor(`router:${routerChains[i]}`);
+        if (at !== null) w.resume(at);
+      }
+      for (const [chain, w] of watchers) {
+        const at = await store.getCursor(`deposits:${chain}`);
+        if (at !== null) w.resume(at);
+      }
+      resumed = true;
+    }
+    for (const [i, w] of routerWatchers.entries()) {
+      const before = w.position;
       const events = await w.poll().catch((err) => (console.error("[recieve] watching payments", (err as Error).message), []));
       for (const e of events) await engine.ingestRouterEvent(e);
+      await save(`router:${routerChains[i]}`, w.position, before);
     }
     const keys = [...(await engine.watchedDepositKeys()), ...(await payoutStore.topUpKeys())];
     for (const [chain, w] of watchers) {
       const mine = keys.filter((k) => k.startsWith(`${chain}:`)).map((k) => k.slice(chain.length + 1));
+      const before = w.position;
       const transfers = await w.poll(mine).catch((err) => (console.error(`[recieve] watching ${chain}`, (err as Error).message), []));
       for (const t of transfers) {
         await engine.ingestDeposit(chain, t.to, t);
         await payouts.ingestTopUp(chain, t.to, t);
       }
+      // Saved only after everything found up to here is recorded.
+      await save(`deposits:${chain}`, w.position, before);
     }
   }
 

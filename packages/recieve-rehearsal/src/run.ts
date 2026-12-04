@@ -12,14 +12,15 @@
  * Run: pnpm --filter @recieve/rehearsal rehearse
  */
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
+import { request as httpsRequest } from "node:https";
 import { createWriteStream, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { HDKey } from "@scure/bip32";
 import { mnemonicToSeedSync } from "@scure/bip39";
 import { forwarderAddress } from "@recieve/chain";
 import { verifyWebhook } from "@recieve/node";
-import { encodeDeployData, encodeFunctionData, getAddress, type Abi, type Hex } from "viem";
+import { decodeFunctionData, encodeDeployData, encodeFunctionData, getAddress, type Abi, type Hex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { ERC20, Fork } from "./fork.js";
 import { startSigner } from "./signer.js";
@@ -64,11 +65,13 @@ async function scenario(name: string, fn: () => Promise<string | void>) {
   } catch (err) {
     results.push({ name, ok: false, detail: (err as Error).message });
     console.log(`FAIL  ${name}\n      ${(err as Error).message.split("\n").slice(0, 6).join("\n      ")}`);
+    for (const l of signerLog().slice(-3)) console.log(`      signer: ${l.path} ${String(l.body.idempotencyKey ?? "")} ${l.outcome.slice(0, 300)}`);
   }
 }
 function expect(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(msg);
 }
+let signerLog: () => { path: string; body: Record<string, unknown>; outcome: string }[] = () => [];
 const fmt = (n: bigint, d = 6) => (Number(n) / 10 ** d).toFixed(d > 8 ? 6 : d);
 
 /* ---------- the pieces ---------- */
@@ -112,6 +115,7 @@ const SEQUENCER_FEED = "0xFdB631F5EE196F0ed6FAa767959853A9F217697D";
 const factory = await fork.deploy(DEPLOYER, encodeDeployData({ abi: Factory.abi, bytecode: Factory.bytecode, args: [TREASURY, SWAP_ROUTER_02, RELAYER, SEQUENCER_FEED, FEEDS] }));
 console.log(`router ${router}\nfactory ${factory}\nmerchant ${MERCHANT}`);
 const signer = startSigner({ port: PORTS.signer, key: SIGNER_KEY, cert: `${WORK}/cert.pem`, keyFile: `${WORK}/key.pem`, fork, factory, relayer: RELAYER });
+signerLog = () => signer.log;
 
 const root = HDKey.fromMasterSeed(mnemonicToSeedSync(DEV_MNEMONIC));
 const DATA_KEY = `k1:${randomBytes(32).toString("base64")}`;
@@ -123,7 +127,23 @@ async function startApi(clockOffsetMs: number) {
     cwd: `${ROOT}services/recieve-api`,
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
-    env: {
+    env: apiEnv(clockOffsetMs),
+  });
+  api.stdout?.pipe(out);
+  api.stderr?.pipe(out);
+  for (let i = 0; i < 120; i++) {
+    try {
+      const r = await fetch(`${API}/v1/checkout`);
+      if (r.status < 500) return;
+    } catch {
+      /* not yet */
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  throw new Error(`the API did not start; see ${WORK}/api-${apiRun}.log`);
+}
+function apiEnv(clockOffsetMs: number): NodeJS.ProcessEnv {
+  return {
       ...process.env,
       NODE_ENV: "development",
       NODE_USE_ENV_PROXY: "1",
@@ -147,20 +167,7 @@ async function startApi(clockOffsetMs: number) {
       RECIEVE_DEV_WEBHOOK_SINK: `http://127.0.0.1:${PORTS.sink}/hooks`,
       RECIEVE_DEV_CLOCK_OFFSET_MS: String(clockOffsetMs),
       RECIEVE_FORWARD_DELAY_SECONDS: "0,0",
-    },
-  });
-  api.stdout?.pipe(out);
-  api.stderr?.pipe(out);
-  for (let i = 0; i < 120; i++) {
-    try {
-      const r = await fetch(`${API}/v1/checkout`);
-      if (r.status < 500) return;
-    } catch {
-      /* not yet */
-    }
-    await new Promise((r) => setTimeout(r, 1000));
-  }
-  throw new Error(`the API did not start; see ${WORK}/api-${apiRun}.log`);
+  };
 }
 async function stopApi() {
   if (!api?.pid) return;
@@ -253,14 +260,13 @@ try {
     expect(!asked.some((a) => a.startsWith("/v1/relay")), `used the tunnel anyway: ${asked}`);
     return `state ${s}; signer was asked: ${asked.join("; ") || "nothing yet"}`;
   });
-  await scenario("wallet payment while the payout address is in its 24-hour wait", async () => {
+  await scenario("wallet payment while the payout address is in its 24-hour wait is refused", async () => {
     const c = await checkout(2_500, "Order A2");
-    await quote(c, T.USDC, "wallet");
+    const r = await call<{ error?: { message?: string } }>("POST", "/v1/checkout/quote", { token: c.token, body: { option_id: `arbitrum:${T.USDC}`, mode: "wallet" } });
+    expect(r.status !== 200, `wallet quote allowed during the wait: ${r.status}`);
     const before = await fork.balance(T.USDC, MERCHANT);
-    const p = await payFromWallet(c, CUSTOMERS[0]!);
-    const got = (await fork.balance(T.USDC, MERCHANT)) - before;
-    notes.push(`Wallet payments reached a payout address added ${"<"}24 hours ago (tx ok: ${p.ok}, merchant received ${fmt(got)} USDC). The forwarder path waits out the lock; the router path does not.`);
-    return `tx ${p.ok ? "went through" : "reverted"}; merchant received ${fmt(got)} USDC`;
+    expect(before === 0n, "money already reached the new address");
+    return `refused (${r.status}): ${r.json.error?.message ?? ""}`;
   });
 
   console.log("\n--- 25 hours later (server restarted with its clock moved; chain moved too) ---");
@@ -373,7 +379,8 @@ try {
     const q = await quote(c, T.USDC, "deposit");
     const due = BigInt(q.payAmount);
     await fork.send(CUSTOMERS[3]!, T.USDC, transfer(T.USDC, q.depositAddress!, due / 2n));
-    const first = await settle(c, ["underpaid"], 90);
+    // Short is not final while the checkout is open: it waits for the rest ("underpaid" only once the window closes).
+    const first = await settle(c, ["confirming", "underpaid"], 90);
     await fork.send(CUSTOMERS[3]!, T.USDC, transfer(T.USDC, q.depositAddress!, due - due / 2n));
     const s = await settle(c, ["settled"]);
     const settled = hooks.filter((h) => h.type === "payout.settled" && h.data.session_id === c.id);
@@ -422,14 +429,103 @@ try {
     const q = await quote(c, T.USDC, "deposit");
     await fork.send(CUSTOMERS[0]!, T.ARB, transfer(T.ARB, q.depositAddress!, 50n * 10n ** 18n));
     const view = await state(c);
-    const ref = (view as Record<string, unknown>).tunnel as { ref?: string } | undefined;
-    expect(ref?.ref, "the merchant isn't told the checkout reference a rescue needs (session view has no tunnel details)");
-    const intent = { ref: ref.ref as Hex, merchant: MERCHANT as Hex, token: T.USDC as Hex };
+    const fw = (view as Record<string, unknown>).forwarder as { ref?: string; payout_address?: string; token?: string; factory?: string } | null;
+    expect(fw?.ref, "the merchant isn't told the checkout reference a rescue needs");
+    expect(fw.factory?.toLowerCase() === factory.toLowerCase(), "session view names the wrong factory");
+    const intent = { ref: fw.ref as Hex, merchant: fw.payout_address as Hex, token: fw.token as Hex };
     expect(forwarderAddress(factory, intent).toLowerCase() === q.depositAddress!.toLowerCase(), "reference doesn't match the address");
     await fork.act(MERCHANT);
     const r = await fork.send(MERCHANT, factory, encodeFunctionData({ abi: Factory.abi, functionName: "rescue", args: [intent, T.ARB] }));
     expect(r.ok, "rescue reverted");
     return `merchant took back ${fmt(await fork.balance(T.ARB, MERCHANT), 18)} ARB (less the fee)`;
+  });
+
+  console.log("\n--- attacks ---");
+
+  await scenario("attack: a stranger pays the checkout's reference to themselves through the real contract", async () => {
+    const c = await checkout(3_300, "Order X1");
+    await quote(c, T.USDC, "wallet");
+    const tx = await call<{ to: string; data: string; approvals: { token: string; data: string }[] }>("POST", "/v1/checkout/pay-tx", { token: c.token, body: {} });
+    expect(tx.status === 200, `pay-tx ${tx.status}`);
+    // Same checkout reference, but the attacker as merchant and a token amount of 1.
+    const real = decodeFunctionData({ abi: Router.abi, data: tx.json.data as Hex });
+    const p = (real.args as unknown[])[0] as { ref: Hex; merchant: Hex; token: Hex; amount: bigint; deadline: bigint };
+    const forged = { ...p, merchant: CUSTOMERS[0] as Hex, amount: 1n };
+    await fork.send(CUSTOMERS[0]!, T.USDC, encodeFunctionData({ abi: ERC20, functionName: "approve", args: [router as Hex, 10n] }));
+    const r = await fork.send(CUSTOMERS[0]!, router, encodeFunctionData({ abi: Router.abi, functionName: "pay", args: [forged] }));
+    expect(r.ok, "forged payment reverted (it should go through, and be ignored)");
+    await fork.mine(240);
+    await new Promise((ok) => setTimeout(ok, 8_000));
+    const st = (await state(c)).state;
+    expect(st === "awaiting_payment", `checkout moved to ${st}`);
+    // The real customer can still pay: the forged payment didn't block the slot.
+    for (const a of tx.json.approvals) await fork.send(CUSTOMERS[1]!, a.token, a.data);
+    const real2 = await fork.send(CUSTOMERS[1]!, tx.json.to, tx.json.data);
+    expect(real2.ok, "the real payment was blocked");
+    return `ignored (still ${st}); the real payment then went through`;
+  });
+
+  await scenario("attack: a stranger tries to convert or take coins sitting on a forwarder", async () => {
+    const c = await checkout(2_000, "Order X2");
+    await quote(c, T.USDC, "deposit");
+    const fw = (await state(c) as Record<string, unknown>).forwarder as { ref: Hex; payout_address: Hex; token: Hex };
+    const intent = { ref: fw.ref, merchant: fw.payout_address, token: fw.token };
+    const thief = CUSTOMERS[2]!;
+    const a = await fork.attempt(thief, factory, encodeFunctionData({ abi: Factory.abi, functionName: "flushSwap", args: [intent, T.USDT, "0x", 0n] }));
+    const b = await fork.attempt(thief, factory, encodeFunctionData({ abi: Factory.abi, functionName: "rescue", args: [intent, T.USDT] }));
+    const forged = { ...intent, merchant: thief as Hex };
+    const d = await fork.attempt(thief, factory, encodeFunctionData({ abi: Factory.abi, functionName: "flush", args: [forged] }));
+    expect(!a.ok && /relayer or merchant only/.test(a.reason), `flushSwap: ${JSON.stringify(a)}`);
+    expect(!b.ok && /merchant only/.test(b.reason), `rescue: ${JSON.stringify(b)}`);
+    // A different payout address is a different forwarder: flushing it can't touch this one's coins.
+    return `convert refused, rescue refused; a forged payout address names an empty forwarder (${d.ok ? "no-op" : "refused"})`;
+  });
+
+  await scenario("attack: requests to the signer without the key, too old, replayed or with a changed payout address", async () => {
+    const cert = readFileSync(`${WORK}/cert.pem`);
+    const post = (path: string, body: string, ts: number, key: string) =>
+      new Promise<number>((ok, bad) => {
+        const sig = createHmac("sha256", key).update(`${ts}.${path}.${body}`).digest("hex");
+        const req = httpsRequest({ host: "127.0.0.1", port: PORTS.signer, path, method: "POST", ca: cert, headers: { "content-type": "application/json", "x-recieve-timestamp": String(ts), "x-recieve-signature": sig } }, (res) => {
+          res.resume();
+          ok(res.statusCode ?? 0);
+        });
+        req.on("error", bad);
+        req.end(body);
+      });
+    const now = Math.floor(Date.now() / 1000);
+    const pushed = signer.log.find((l) => l.path === "/v1/relay" && l.outcome.endsWith("sent"));
+    expect(pushed, "no earlier push to copy");
+    const body = pushed.body as { intent: { merchant: string } } & Record<string, unknown>;
+    const stolen = JSON.stringify({ ...body, idempotencyKey: `x-${randomBytes(4).toString("hex")}`, intent: { ...body.intent, merchant: CUSTOMERS[3] } });
+    const wrongKey = await post("/v1/relay", stolen, now, randomBytes(32).toString("hex"));
+    const old = await post("/v1/relay", stolen, now - 600, SIGNER_KEY);
+    const changed = await post("/v1/relay", stolen, now, SIGNER_KEY);
+    const replay = await post("/v1/relay", JSON.stringify(body), now, SIGNER_KEY);
+    const before = signer.log.filter((l) => l.outcome.endsWith("sent")).length;
+    expect(wrongKey === 401 && old === 401, `bad key ${wrongKey}, old ${old}`);
+    expect(changed === 400, `changed payout address: ${changed}`);
+    expect(replay === 200 && signer.log.filter((l) => l.outcome.endsWith("sent")).length === before, "a replay sent again");
+    return `wrong key 401, too old 401, changed payout address 400 (refused by the relay check), replay answered with the first transaction`;
+  });
+
+  await scenario("attack: a payment transaction for a finished checkout, and a forged webhook", async () => {
+    const done = results.find((r) => r.name.startsWith("wallet: pays in USDC"));
+    const c = await checkout(1_100, "Order X4");
+    await quote(c, T.USDC, "wallet");
+    const tx = await call<{ to: string; data: string; approvals: { token: string; data: string }[] }>("POST", "/v1/checkout/pay-tx", { token: c.token, body: {} });
+    for (const a of tx.json.approvals) await fork.send(CUSTOMERS[3]!, a.token, a.data);
+    expect((await fork.send(CUSTOMERS[3]!, tx.json.to, tx.json.data)).ok, "payment failed");
+    await settle(c, ["settled", "paid"]);
+    const again = await call("POST", "/v1/checkout/pay-tx", { token: c.token, body: {} });
+    expect(again.status >= 400, `pay-tx for a paid checkout: ${again.status}`);
+    const h = hooks.find((x) => x.type === "checkout.session.completed");
+    expect(h, "no completed webhook to tamper with");
+    const tampered = h.raw.replace(/"amount_cents":\d+/, '"amount_cents":999999');
+    let refused = false;
+    await verifyWebhook(tampered, h.sig, merchant.webhook_secret, 10 ** 9).catch(() => (refused = true));
+    expect(refused, "a changed webhook body verified");
+    return `pay-tx refused (${again.status}); changed webhook body refused${done ? "" : " (note: earlier USDC wallet scenario missing)"}`;
   });
 
   await scenario("wallet: an expired price is refused by the contract, nothing moves", async () => {
@@ -462,6 +558,12 @@ try {
   sink.close();
   fork.stop();
   upstream.close();
+  let sessions = "";
+  try {
+    sessions = execFileSync("npx", ["tsx", "src/dump.ts"], { cwd: HERE, env: apiEnv(0), encoding: "utf8", timeout: 120_000 }).split("\n").filter((l) => l.startsWith("- ")).join("\n");
+  } catch (err) {
+    sessions = `couldn't read the database: ${(err as Error).message.slice(0, 200)}`;
+  }
   const lines = [
     `# Rehearsal ${new Date().toISOString()}`,
     `Arbitrum copied at block ${block}. Router ${router}, factory ${factory}.`,
@@ -470,6 +572,9 @@ try {
     "",
     "## Signer requests",
     ...signer.log.map((l) => `- ${l.path} ${String(l.body.idempotencyKey ?? "")}: ${l.outcome}`),
+    "",
+    "## Checkouts",
+    sessions,
     "",
     "## Notes",
     ...notes.map((n) => `- ${n}`),

@@ -117,3 +117,13 @@ test("Postgres: indexes are unique, so one deposit address can't belong to two s
   // The test address allocator hands out the same address every time: the second assignment must fail.
   await assert.rejects(w.engine.quote(b.client_token, { chain: "tron", token: usdtTron.address, mode: "deposit" }));
 });
+
+test("watcher places survive in the database and move forward", async () => {
+  const { store } = await sqlStore();
+  assert.equal(await store.getCursor("deposits:arbitrum"), null);
+  await store.setCursor("deposits:arbitrum", 529_937_185);
+  await store.setCursor("deposits:arbitrum", 529_937_900);
+  await store.setCursor("router:arbitrum", 12);
+  assert.equal(await store.getCursor("deposits:arbitrum"), 529_937_900);
+  assert.equal(await store.getCursor("router:arbitrum"), 12);
+});

@@ -160,3 +160,32 @@ test("a conversion from an ordinary deposit address names that address and its k
   assert.equal(w.convertCalls.length, 1);
   assert.deepEqual(w.convertCalls[0]!.source, { address: at, index: 1 });
 });
+
+test("a payment held during the first day doesn't stop later checkouts from using the tunnel", async () => {
+  const w = await world({ tunnel: true, forwardFails: true });
+  const early = await checkout(w);
+  await w.engine.ingestDeposit("arbitrum", early.address, deposit({ txHash: "0xearly", token: usdcArb.address, amount: early.payAmount, senders: [PAYER], depth: 300, seenAt: w.now() }));
+  for (let i = 0; i < 3; i++) await w.engine.tick();
+  w.advance(25 * 3600_000);
+  for (let i = 0; i < 8; i++) await w.engine.tick();
+  const c = await checkout(w);
+  const s0 = (await w.engine.session(c.id))!;
+  assert.equal(c.address, tunnelAddr(s0.ref), "the later checkout gets a forwarder");
+  await w.engine.ingestDeposit("arbitrum", c.address, deposit({ txHash: "0xlater", token: usdcArb.address, amount: c.payAmount, senders: [PAYER], depth: 300, seenAt: w.now() }));
+  for (let i = 0; i < 4; i++) await w.engine.tick();
+  const s = (await w.engine.session(c.id))!;
+  assert.equal(s.state, "converting", `state ${s.state}; notes ${s.notes.join(" | ")}`);
+  assert.equal(w.flushCalls.length, 1);
+  assert.equal((await w.engine.session(early.id))!.state, "failed", "the early one fails on its own");
+});
+
+test("USDT paid to an address for a USDC merchant: the customer pays at par, the conversion may cost up to 0.3%", async () => {
+  const w = await world({ tunnel: true });
+  w.advance(25 * 3600_000);
+  const c = await checkout(w, usdtArb.address);
+  assert.equal(c.payAmount, 129_000_000n, "the customer pays exactly $129 in USDT");
+  await w.engine.ingestDeposit("arbitrum", c.address, deposit({ txHash: "0xusdt", token: usdtArb.address, amount: c.payAmount, senders: [PAYER], depth: 300, seenAt: w.now() }));
+  await w.engine.tick();
+  assert.equal(w.flushCalls.length, 1);
+  assert.equal(w.flushCalls[0]!.minOut, (129_000_000n * 9_970n) / 10_000n, "an exchange fee can't stop the order, a bad price still can");
+});

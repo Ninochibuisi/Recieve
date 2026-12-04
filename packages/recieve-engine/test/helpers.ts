@@ -17,7 +17,12 @@ export const usdcArb = settlementAsset("arbitrum", "USDC");
 export const usdtTron = settlementAsset("tron", "USDT");
 export const ethArb = findVerified("arbitrum", NATIVE) as Token;
 
-export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: number; flagged?: string[]; signerFails?: boolean; store?: EngineStore; allocate?: () => string; vaults?: boolean; tunnel?: boolean; delay?: [number, number]; float?: () => number; aged?: boolean } = {}) {
+/** The real signer is a class: a method pulled off it and called alone loses `this`. The fake refuses the same way. */
+function bound(self: unknown): void {
+  if (!self || typeof (self as { forward?: unknown }).forward !== "function") throw new Error("signer method called without its signer");
+}
+
+export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: number; flagged?: string[]; signerFails?: boolean; store?: EngineStore; allocate?: () => string; vaults?: boolean; tunnel?: boolean; forwardFails?: boolean; delay?: [number, number]; float?: () => number; aged?: boolean } = {}) {
   let t = new Date("2026-12-02T12:00:00Z").getTime();
   let n = 0;
   const sent: { url: string; headers: Record<string, string>; body: string }[] = [];
@@ -48,19 +53,23 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
     deposits: { allocate: async () => ({ address: opts.allocate ? opts.allocate() : DEPOSIT_TRON, derivationIndex: 1 }) },
     signer: {
       async convert(r) {
+        bound(this);
         signerCalls.push(`convert:${r.idempotencyKey}:${r.amountIn}`);
         convertCalls.push(r);
         if (opts.signerFails) throw new Error("policy refused");
         return { txHash: "0xconv1" };
       },
       async forward(p) {
+        bound(this);
         signerCalls.push(`forward:${p.idempotencyKey}:${p.to}:${p.merchantAmount}`);
         forwardCalls.push(p);
+        if (opts.forwardFails) throw new Error("signer refused: only tunnel pushes");
         return { txHash: forwardCalls.length === 1 ? "0xfwd1" : `0xfwd${forwardCalls.length}` };
       },
       ...(opts.tunnel
         ? {
-            async flush(r: Parameters<NonNullable<EnginePorts["signer"]["flush"]>>[0]) {
+            async flush(this: unknown, r: Parameters<NonNullable<EnginePorts["signer"]["flush"]>>[0]) {
+              bound(this);
               flushCalls.push(r);
               return { txHash: `0xflush${flushCalls.length}` };
             },

@@ -128,6 +128,18 @@ export class RouterWatcher {
     private readonly opts: { startWindow: number; finalDepth: number; maxBlocksPerPoll?: number },
   ) {}
 
+  /** The last block fully read, to save; null before the first read. */
+  get position(): number | null {
+    return this.cursor;
+  }
+  /**
+   * Carries on from a saved position after a restart, so payments made while the server was down are found.
+   * It reads again from `finalDepth` blocks before it: anything still waiting to become final is found again.
+   */
+  resume(saved: number): void {
+    this.cursor = Math.max(0, saved - this.opts.finalDepth);
+  }
+
   async poll(): Promise<RouterPaidEvent[]> {
     const head = Number(BigInt(await this.rpc.call<string>("eth_blockNumber", [])));
     const safe = head - 2;

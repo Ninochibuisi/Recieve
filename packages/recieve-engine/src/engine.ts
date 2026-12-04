@@ -158,6 +158,12 @@ export type EngineConfig = {
   hotWallets: Partial<Record<ChainId, string>>;
   feeBps: number;
   slippageBps: number;
+  /**
+   * An address payment in a different dollar stablecoin than the merchant receives (USDT for USDC) is valued
+   * at par for the customer. Converting it costs the exchange fee and any small gap between the two, so its
+   * minimum out may sit this far under the full amount. The contract's market floor still applies.
+   */
+  stableSwapToleranceBps: number;
   maxPriceImpactBps: number;
   walletQuoteSeconds: number;
   depositQuoteSeconds: number;
@@ -200,6 +206,7 @@ export const DEFAULT_CONFIG: Omit<EngineConfig, "pepper" | "checkoutBase" | "rou
   referralShareBps: 2_000,
   referralMonths: 12,
   slippageBps: 50,
+  stableSwapToleranceBps: 30,
   maxPriceImpactBps: 100,
   walletQuoteSeconds: 120,
   depositQuoteSeconds: 900,
@@ -763,7 +770,8 @@ export class RecieveEngine {
     });
     if (!r.ok) throw new EngineError("QUOTE_REFUSED", "We couldn't get a price for that token right now. Try another one.");
 
-    const q: SessionQuote = { mode: pick.mode, token: payToken, payAmount: r.quote.payAmount, minOut: r.quote.minOut, expiresAt: r.quote.expiresAt };
+    const minOut = atPar && !isSameToken(payToken, s.settlementToken) ? (r.quote.minOut * BigInt(10_000 - this.cfg.stableSwapToleranceBps)) / 10_000n : r.quote.minOut;
+    const q: SessionQuote = { mode: pick.mode, token: payToken, payAmount: r.quote.payAmount, minOut, expiresAt: r.quote.expiresAt };
     if (pick.mode === "deposit") {
       // Reuse the address if this session already has one on this chain of the same kind. A forwarder can only
       // pass tokens on, so switching to the native coin (or back) must never reuse the other kind's address.
@@ -1076,8 +1084,9 @@ export class RecieveEngine {
     const same = isSameToken(q.token, s.settlementToken);
     const minOut = same ? conv.amountIn : conv.amountIn >= q.payAmount ? q.minOut : (q.minOut * conv.amountIn) / q.payAmount;
     try {
-      const flush = this.ports.signer.flush as NonNullable<SignerPort["flush"]>;
-      const { txHash } = await flush({ idempotencyKey: `flush:${s.id}`, chain: t.chain, intent: t.intent, tokenIn: q.token, amountIn: conv.amountIn, minOut });
+      // Called on the signer itself: a real signer is a class whose methods need `this`.
+      const signer = this.ports.signer as SignerPort & { flush: NonNullable<SignerPort["flush"]> };
+      const { txHash } = await signer.flush({ idempotencyKey: `flush:${s.id}`, chain: t.chain, intent: t.intent, tokenIn: q.token, amountIn: conv.amountIn, minOut });
       conv.hashes.push(txHash);
       conv.minOut = minOut;
       this.apply(s, "conversion_started");

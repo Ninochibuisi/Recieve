@@ -115,3 +115,21 @@ test("a range too busy for the node is split until it fits", async () => {
   const w = new ChainWatcher(c.rpc, "arbitrum", { tokens: [TOKEN], private: true, startWindow: 60, finalDepth: 500 });
   assert.equal((await w.poll([OURS])).length, 2);
 });
+
+test("after a restart the watcher carries on from its saved place, so a payment made while it was down is found", async () => {
+  const c = movingChain();
+  const first = new ChainWatcher(c.rpc, "arbitrum", { tokens: [TOKEN], private: true, startWindow: 20, finalDepth: 10 });
+  await first.poll([OURS]);
+  const saved = first.position as number;
+  assert.equal(saved, 98);
+  // Down for 300 blocks; paid in the middle of it.
+  c.state.logs.push(c.at(200, OURS, 7));
+  c.state.head = 400;
+  const fresh = new ChainWatcher(c.rpc, "arbitrum", { tokens: [TOKEN], private: true, startWindow: 20, finalDepth: 10 });
+  assert.equal((await fresh.poll([OURS])).length, 0, "without the saved place, it is missed");
+  const resumed = new ChainWatcher(c.rpc, "arbitrum", { tokens: [TOKEN], private: true, startWindow: 20, finalDepth: 10 });
+  resumed.resume(saved);
+  const got = await resumed.poll([OURS]);
+  assert.equal(got.length, 1);
+  assert.equal(got[0]?.blockNumber, 200);
+});

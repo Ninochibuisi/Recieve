@@ -53,6 +53,10 @@ export interface EngineStore {
   /** Deposit addresses still watched. Closed checkouts that ended before `retireBefore` are retired. */
   watchedDepositKeys(retireBefore?: Date): Promise<string[]>;
 
+  /** Where a chain watcher had read up to, so a restart carries on instead of starting near the head. */
+  getCursor(name: string): Promise<number | null>;
+  setCursor(name: string, block: number): Promise<void>;
+
   getIdempotency(key: string): Promise<IdempotencyRecord | null>;
   putIdempotency(key: string, rec: IdempotencyRecord): Promise<void>;
 
@@ -160,6 +164,14 @@ export class MemoryStore implements EngineStore {
   }
   async openSessionIds(limit: number) {
     return [...this.sessions.entries()].filter(([, r]) => !TERMINAL.has(r.state)).map(([id]) => id).slice(0, limit);
+  }
+
+  private readonly cursors = new Map<string, number>();
+  async getCursor(name: string) {
+    return this.cursors.get(name) ?? null;
+  }
+  async setCursor(name: string, block: number) {
+    this.cursors.set(name, block);
   }
 
   async getIdempotency(key: string) {
@@ -290,6 +302,10 @@ create table if not exists recieve_outbox (
   data jsonb not null
 );
 create index if not exists recieve_outbox_due on recieve_outbox (next_at) where status = 'pending';
+create table if not exists recieve_cursors (
+  name text primary key,
+  block bigint not null
+);
 `;
 
 const affected = (r: { affectedRows?: number; rowCount?: number | null }) => r.affectedRows ?? r.rowCount ?? 0;
@@ -382,6 +398,14 @@ export class SqlStore implements EngineStore {
   async openSessionIds(limit: number) {
     const r = await this.db.query<{ id: string }>(`select id from recieve_sessions where state not in ('settled', 'refunded') order by updated_at limit $1`, [limit]);
     return r.rows.map((x) => x.id);
+  }
+
+  async getCursor(name: string) {
+    const r = await this.db.query<{ block: string | number }>(`select block from recieve_cursors where name = $1`, [name]);
+    return r.rows[0] ? Number(r.rows[0].block) : null;
+  }
+  async setCursor(name: string, block: number) {
+    await this.db.query(`insert into recieve_cursors (name, block) values ($1, $2) on conflict (name) do update set block = excluded.block`, [name, block]);
   }
 
   async getIdempotency(key: string) {

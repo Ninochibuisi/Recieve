@@ -46,6 +46,8 @@ export function startSigner(opts: { port: number; key: string; cert: string; key
         log.push({ path, body, outcome: "refused: rehearsal signer only relays tunnel pushes" });
         return reply(501, { error: "the rehearsal signer only relays tunnel pushes" });
       }
+      log.push({ path, body, outcome: "received" });
+      try {
       const tx = body.tx as { to: string; data: string; value: string };
       const check = checkRelay(opts.factory, { intent: body.intent as never, tokenIn: String(body.tokenIn), minOut: BigInt(String(body.minOut)), tx });
       if (!check.ok) {
@@ -53,13 +55,17 @@ export function startSigner(opts: { port: number; key: string; cert: string; key
         return reply(400, { error: check.reason });
       }
       try {
-        const r = await opts.fork.send(opts.relayer, tx.to, tx.data);
+        const r = await Promise.race([opts.fork.send(opts.relayer, tx.to, tx.data), new Promise<never>((_, bad) => setTimeout(() => bad(new Error("no receipt after 60s")), 60_000))]);
         done.set(key, r.hash);
         log.push({ path, body, outcome: `${check.kind} sent${r.ok ? "" : " but reverted"}` });
         reply(200, { txHash: r.hash });
       } catch (err) {
         log.push({ path, body, outcome: `send failed: ${(err as Error).message}` });
         reply(502, { error: "send failed" });
+      }
+      } catch (err) {
+        log.push({ path, body, outcome: `crashed: ${(err as Error).stack?.slice(0, 400)}` });
+        reply(500, { error: "signer crashed" });
       }
     });
   });

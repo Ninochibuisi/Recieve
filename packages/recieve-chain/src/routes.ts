@@ -18,12 +18,15 @@ export type RouteOptions = {
   /** Refuse a pool quote this far above the oracle value. */
   maxPoolPremiumBps?: number;
   quoteSeconds?: number;
+  /** The engine's clock, so a route's end is measured on the same clock that checks it. */
+  clock?: () => Date;
 };
 
 export class OnChainRoutes implements RoutePort {
   private readonly margin: number;
   private readonly premium: number;
   private readonly ttl: number;
+  private readonly clock: () => Date;
 
   constructor(
     private readonly prices: LivePrices,
@@ -33,6 +36,7 @@ export class OnChainRoutes implements RoutePort {
     this.margin = opts.crossChainMarginBps ?? 40;
     this.premium = opts.maxPoolPremiumBps ?? 200;
     this.ttl = opts.quoteSeconds ?? 30;
+    this.clock = opts.clock ?? (() => new Date());
   }
 
   /** What `amountIn` of `from` is worth in `to`, at oracle prices, in `to` base units. */
@@ -45,7 +49,7 @@ export class OnChainRoutes implements RoutePort {
 
   async route(from: Token, to: Token, amountIn: bigint): Promise<Route | null> {
     if (to.class !== "usd-stable") return null;
-    const now = Date.now();
+    const now = this.clock().getTime();
     const fair = await this.oracleValue(from, to, amountIn);
     if (fair === null || fair <= 0n) return null;
 
