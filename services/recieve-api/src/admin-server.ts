@@ -327,6 +327,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     let open = 0;
     const attention: { project: string; projectName: string; kind: string; id: string; note: string; at: string }[] = [];
     const daily = new Map<string, number>();
+    const ratings: number[] = [];
     for (let i = 13; i >= 0; i--) daily.set(new Date(now - i * 86_400_000).toISOString().slice(0, 10), 0);
     for (const m of projects) {
       for (const s of await deps.engine.recentSessions(m.id, 500)) {
@@ -337,6 +338,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
         const day = s.createdAt.toISOString().slice(0, 10);
         if (done && daily.has(day)) daily.set(day, (daily.get(day) ?? 0) + s.amountCents);
         if (["awaiting_payment", "confirming", "converting", "forwarding"].includes(s.state)) open++;
+        if (s.feedback && age < 30 * 86_400_000) ratings.push(s.feedback.rating);
         if (s.state === "held") attention.push({ project: m.id, projectName: m.name, kind: "payment", id: s.id, note: "Payment held for review: funds came from a flagged address", at: s.createdAt.toISOString() });
         if (s.state === "failed") attention.push({ project: m.id, projectName: m.name, kind: "payment", id: s.id, note: "Conversion or forwarding couldn't complete", at: s.createdAt.toISOString() });
       }
@@ -345,7 +347,11 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
       const failing = (await deps.engine.webhookDeliveries(m.id)).filter((o) => o.status === "dead" || (o.status === "pending" && o.attempts >= 3));
       if (failing.length) attention.push({ project: m.id, projectName: m.name, kind: "webhook", id: failing[0]!.id, note: `${failing.length} webhook ${failing.length === 1 ? "delivery is" : "deliveries are"} failing`, at: new Date((failing[0]!.event.created ?? 0) * 1000).toISOString() });
     }
-    return { projects: projects.length, paused: projects.filter((m) => m.pausedAt).length, payments24h, settled7dCents, open, attention, daily: [...daily].map(([day, cents]) => ({ day, cents })) };
+    const reports = await deps.engine.openReports(200);
+    if (reports.length) attention.push({ project: reports[0]!.session.merchantId, projectName: reports[0]!.merchantName, kind: "report", id: reports[0]!.report.id, note: `${reports.length} customer ${reports.length === 1 ? "report needs" : "reports need"} a person`, at: new Date(reports[0]!.report.at).toISOString() });
+    // Satisfaction over the last 30 days: the share of 4 and 5 ratings, and how many answered.
+    const satisfaction = ratings.length ? { score: Math.round((ratings.filter((r) => r >= 4).length / ratings.length) * 100), average: Math.round((ratings.reduce((a, b) => a + b, 0) / ratings.length) * 10) / 10, answers: ratings.length } : null;
+    return { projects: projects.length, paused: projects.filter((m) => m.pausedAt).length, payments24h, settled7dCents, open, attention, satisfaction, daily: [...daily].map(([day, cents]) => ({ day, cents })) };
   });
 
   /* ----- projects ----- */
@@ -502,6 +508,43 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
   });
 
   app.get("/admin/api/activity", async () => deps.owner.recentAudit(200));
+
+  /* ----- customer reports a person has to look at ----- */
+  app.get("/admin/api/reports", async () => {
+    const open = await deps.engine.openReports(200);
+    return open.map(({ session: s, merchantName, report: r }) => ({
+      id: r.id,
+      session: s.id,
+      project: s.merchantId,
+      projectName: merchantName,
+      reference: s.reference,
+      amountCents: s.amountCents,
+      state: s.state,
+      at: new Date(r.at).toISOString(),
+      category: r.category,
+      outcome: r.outcome,
+      txHash: r.txHash ?? null,
+      chain: r.chain ?? null,
+      chainName: r.chain ? CHAINS[r.chain].name : null,
+      message: r.message ?? null,
+      contact: r.contact ?? null,
+      paidWith: s.quote ? { chainName: CHAINS[s.quote.token.chain].name, symbol: s.quote.token.symbol, mode: s.quote.mode } : null,
+      depositAddress: s.quote?.depositAddress ?? null,
+      deposits: s.deposits.map((d) => ({ txHash: d.txHash, amount: d.amount.toString(), depth: d.depth, succeeded: d.succeeded })),
+      earlier: (s.reports ?? []).filter((x) => x.id !== r.id).map((x) => ({ at: new Date(x.at).toISOString(), outcome: x.outcome, resolved: x.resolved?.note ?? null })),
+    }));
+  });
+  app.post(
+    "/admin/api/reports/:session/:report/resolve",
+    { schema: { params: obj({ session: ID, report: ID }, ["session", "report"]), body: obj({ note: { type: "string", minLength: 3, maxLength: 600 } }, ["note"]) } },
+    async (req) => {
+      const { session, report } = req.params as { session: string; report: string };
+      const who = deps.auth.session(tokenOf(req))?.email ?? "owner";
+      await deps.engine.resolveReport(session, report, who, (req.body as { note: string }).note);
+      await audit(req, "customer report closed", undefined, `${report}: ${(req.body as { note: string }).note}`);
+      return { ok: true };
+    },
+  );
 
   /* ----- payouts the signer holds for a person ----- */
   app.get("/admin/api/approvals", async () => {

@@ -1,22 +1,47 @@
 import { formatUsd } from "@recieve/core/amounts";
 import type { Progress, QuoteView, SessionView } from "../api";
 import { CopyField } from "../ui/clipboard";
-import { AddressBlock, PayButton, humanEta } from "../ui/primitives";
-import { BigRing, Breakdown } from "../ui/sheet";
+import { AddressBlock, PayButton, ReportLink, humanEta } from "../ui/primitives";
+import { Breakdown } from "../ui/sheet";
+import { Orb, Timeline, type OrbPhase, type Stage } from "../ui/orb";
 import { displayPay } from "./Review";
 
 const capitalize = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 
-export function ProgressView({ session, quote, progress }: { session: SessionView; quote: QuoteView; progress: Progress }) {
+export function ProgressView({ session, quote, progress, onReport }: { session: SessionView; quote: QuoteView; progress: Progress; onReport: () => void }) {
   const signing = progress.step === "signing";
   const review = progress.step === "review";
   const confirming = progress.step === "confirming";
+  const confirmed = progress.step === "completed";
   const frac = confirming ? progress.have / progress.need : progress.step === "detected" ? 0.04 : 0;
+  const phase: OrbPhase = confirmed ? "confirmed" : confirming ? "confirming" : progress.step === "detected" ? "seen" : "listening";
+
+  const title = confirmed ? "Payment confirmed" : signing ? "Approve in your wallet" : review ? "Your payment is being checked" : progress.step === "detected" ? "Payment received" : "Confirming your payment";
+  const sub = confirmed
+    ? `${session.merchantName} has been told. Getting your receipt ready.`
+    : review
+      ? `It arrived and is getting a routine check. ${session.merchantName} will be in touch; there's nothing you need to do.`
+      : signing
+        ? "Your wallet shows the exact amount. Nothing moves until you approve."
+        : confirming
+          ? `The network is confirming it. ${capitalize(humanEta(progress.etaSeconds))} left.`
+          : `We see it on ${quote.option.chainName}. Confirmations start now.`;
+
+  const stages: Stage[] = [
+    { label: signing ? "Approve in your wallet" : "Sent", state: signing ? "now" : "done" },
+    { label: `Seen on ${quote.option.chainName}`, state: signing ? "next" : "done" },
+    {
+      label: "Confirming",
+      state: confirmed ? "done" : confirming || progress.step === "detected" || review ? "now" : "next",
+      ...(confirming ? { note: `${progress.have} of ${progress.need}` } : {}),
+    },
+    { label: `${session.merchantName} paid`, state: confirmed ? "done" : "next" },
+  ];
 
   return (
     <section className="flow">
       <div className="hero center-stack">
-        <BigRing frac={frac}>
+        <Orb phase={phase} frac={frac}>
           {confirming ? (
             <>
               <b className="num">
@@ -24,21 +49,15 @@ export function ProgressView({ session, quote, progress }: { session: SessionVie
               </b>
               <span>confirmed</span>
             </>
-          ) : (
-            <span className="ring-dot" aria-hidden="true" />
-          )}
-        </BigRing>
-        <h1 className="title">{signing ? "Approve in your wallet" : review ? "Your payment is being checked" : "Confirming your payment"}</h1>
-        <p className="hero-sub wide">
-          {review
-            ? `It arrived and is getting a routine check. ${session.merchantName} will be in touch; there's nothing you need to do.`
-            : signing
-              ? "Your wallet shows the exact amount. Nothing moves until you approve."
-              : confirming
-                ? `Seen on ${quote.option.chainName}. ${capitalize(humanEta(progress.etaSeconds))} left.`
-                : `Seen on ${quote.option.chainName}. Confirmations start now.`}
-        </p>
+          ) : null}
+        </Orb>
+        <h1 className="title" aria-live="polite">
+          {title}
+        </h1>
+        <p className="hero-sub wide">{sub}</p>
       </div>
+
+      <Timeline stages={stages} />
 
       <Breakdown
         rows={[
@@ -48,12 +67,13 @@ export function ProgressView({ session, quote, progress }: { session: SessionVie
         ]}
       />
 
-      {!signing && <p className="foot-note">You can close this page. It finishes on its own and {session.merchantName} is told automatically.</p>}
+      {!signing && !confirmed && <p className="foot-note">You can close this page. It finishes on its own and {session.merchantName} is told automatically.</p>}
+      {!signing && !confirmed && <ReportLink onReport={onReport} />}
     </section>
   );
 }
 
-export function Problem({ session, progress }: { session: SessionView; progress: Extract<Progress, { step: "expired" | "underpaid" }> }) {
+export function Problem({ session, progress, onReport }: { session: SessionView; progress: Extract<Progress, { step: "expired" | "underpaid" }>; onReport: () => void }) {
   if (progress.step === "expired") {
     return (
       <section className="flow">
@@ -65,6 +85,7 @@ export function Problem({ session, progress }: { session: SessionView; progress:
           <p className="hero-sub wide">No payment arrived in time and nothing was charged. If you already sent it, it will still be matched to your order.</p>
         </div>
         <PayButton href={session.returnUrl}>Back to {session.merchantName}</PayButton>
+        <ReportLink onReport={onReport} label="Already paid? Tell us and we'll check" />
       </section>
     );
   }
@@ -104,6 +125,7 @@ export function Problem({ session, progress }: { session: SessionView; progress:
       <PayButton variant={topUp ? "soft" : "black"} href={session.returnUrl}>
         Back to {session.merchantName}
       </PayButton>
+      <ReportLink onReport={onReport} />
     </section>
   );
 }

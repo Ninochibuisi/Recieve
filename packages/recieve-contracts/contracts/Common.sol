@@ -54,6 +54,8 @@ library SafeToken {
 /// Recieve's fee: 0.5%, fixed in the code. Nobody, Recieve included, can raise it.
 abstract contract RecieveFee {
     uint256 public constant FEE_BPS = 50;
+    /// Who runs this, readable by anyone on the network. A label only: nothing checks it.
+    string public constant site = "https://receive.su";
 
     /// Same rounding as the server: the fee rounds down, the merchant gets the rest.
     function _split(uint256 gross) internal pure returns (uint256 net, uint256 fee) {

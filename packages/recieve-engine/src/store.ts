@@ -14,7 +14,7 @@
  */
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 import type { IdempotencyRecord, WebhookEvent } from "@recieve/core";
-import type { Merchant, Session } from "./engine.js";
+import { needsPerson, type Merchant, type Session } from "./engine.js";
 
 export type Outbox = {
   id: string;
@@ -52,6 +52,9 @@ export interface EngineStore {
   /** "chain:address" deposit keys of sessions still waiting for or confirming a payment. */
   /** Deposit addresses still watched. Closed checkouts that ended before `retireBefore` are retired. */
   watchedDepositKeys(retireBefore?: Date): Promise<string[]>;
+
+  /** Sessions with a customer report a person still has to look at, most recently changed first. */
+  attentionIds(limit: number): Promise<string[]>;
 
   /** Where a chain watcher had read up to, so a restart carries on instead of starting near the head. */
   getCursor(name: string): Promise<number | null>;
@@ -161,6 +164,9 @@ export class MemoryStore implements EngineStore {
       .filter(({ state, s }) => stillWatched(state, s, retireBefore))
       .map(({ s }) => s.depositKey)
       .filter((k): k is string => !!k);
+  }
+  async attentionIds(limit: number) {
+    return [...this.sessions.entries()].filter(([, r]) => needsPerson(decode<Session>(r.data))).map(([id]) => id).reverse().slice(0, limit);
   }
   async openSessionIds(limit: number) {
     return [...this.sessions.entries()].filter(([, r]) => !TERMINAL.has(r.state)).map(([id]) => id).slice(0, limit);
@@ -289,6 +295,8 @@ create table if not exists recieve_sessions (
   updated_at timestamptz not null default now()
 );
 create index if not exists recieve_sessions_open on recieve_sessions (updated_at) where state not in ('settled', 'refunded');
+alter table recieve_sessions add column if not exists attention boolean not null default false;
+create index if not exists recieve_sessions_attention on recieve_sessions (updated_at) where attention;
 create table if not exists recieve_idempotency (
   key text primary key,
   data jsonb not null,
@@ -356,16 +364,16 @@ export class SqlStore implements EngineStore {
       let next: number;
       if (version === null) {
         await tx.query(
-          `insert into recieve_sessions (id, merchant_id, state, version, client_token_hash, ref, deposit_key, data) values ($1, $2, $3, 1, $4, $5, $6, $7::jsonb)`,
-          [s.id, s.merchantId, s.state, ix.client_token, ix.ref, this.dk(s), this.box(s)],
+          `insert into recieve_sessions (id, merchant_id, state, version, client_token_hash, ref, deposit_key, data, attention) values ($1, $2, $3, 1, $4, $5, $6, $7::jsonb, $8)`,
+          [s.id, s.merchantId, s.state, ix.client_token, ix.ref, this.dk(s), this.box(s), needsPerson(s)],
         ).catch((err) => {
           throw /duplicate key/.test(String(err)) ? new ConflictError(s.id) : err;
         });
         next = 1;
       } else {
         const r = await tx.query(
-          `update recieve_sessions set state = $3, version = version + 1, deposit_key = $4, data = $5::jsonb, updated_at = now() where id = $1 and version = $2`,
-          [s.id, version, s.state, this.dk(s), this.box(s)],
+          `update recieve_sessions set state = $3, version = version + 1, deposit_key = $4, data = $5::jsonb, attention = $6, updated_at = now() where id = $1 and version = $2`,
+          [s.id, version, s.state, this.dk(s), this.box(s), needsPerson(s)],
         );
         if (affected(r) !== 1) throw new ConflictError(s.id);
         next = version + 1;
@@ -394,6 +402,10 @@ export class SqlStore implements EngineStore {
       .filter(({ state, s }) => stillWatched(state, s, retireBefore))
       .map(({ s }) => s.depositKey)
       .filter((k): k is string => !!k);
+  }
+  async attentionIds(limit: number) {
+    const r = await this.db.query<{ id: string }>(`select id from recieve_sessions where attention order by updated_at desc limit $1`, [limit]);
+    return r.rows.map((x) => x.id);
   }
   async openSessionIds(limit: number) {
     const r = await this.db.query<{ id: string }>(`select id from recieve_sessions where state not in ('settled', 'refunded') order by updated_at limit $1`, [limit]);

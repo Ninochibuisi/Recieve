@@ -83,6 +83,11 @@ export type Progress =
       topUp?: { address: string; symbol: string; chainName: string };
     };
 
+export type ReportCategory = "not_showing" | "wrong_amount" | "wrong_coin" | "other";
+export type ReportInput = { category: ReportCategory; txHash?: string; chain?: ChainId; message?: string; contact?: string; askPerson?: boolean };
+export type ReportOutcome = "complete" | "found" | "already_seen" | "not_yet_visible" | "not_to_this_order" | "wrong_coin" | "wrong_network" | "status" | "needs_person";
+export type ReportAnswer = { id: string; outcome: ReportOutcome; escalated: boolean; title: string; body: string };
+
 export type TokenCheck = { ok: true; option: PayOption } | { ok: false; message: string };
 
 export interface CheckoutApi {
@@ -96,6 +101,10 @@ export interface CheckoutApi {
   payFromWallet(quoteId: string, wallet: { provider: Eip1193Provider; account: string }, onStage: (stage: "approving" | "sent") => void): Promise<string>;
   /** Pushes progress until the session ends. Returns an unsubscribe. */
   watch(quoteId: string, onProgress: (p: Progress) => void): () => void;
+  /** The customer reports a problem; the server checks the chain and answers in plain words. */
+  report(input: ReportInput): Promise<ReportAnswer>;
+  /** One rating, after paying. */
+  feedback(rating: number, comment?: string): Promise<void>;
   /** Wallet mode: any token, by contract address. */
   checkToken(chain: ChainId, address: string): Promise<TokenCheck>;
 }

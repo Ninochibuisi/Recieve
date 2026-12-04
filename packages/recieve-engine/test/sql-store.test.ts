@@ -127,3 +127,16 @@ test("watcher places survive in the database and move forward", async () => {
   assert.equal(await store.getCursor("deposits:arbitrum"), 529_937_900);
   assert.equal(await store.getCursor("router:arbitrum"), 12);
 });
+
+test("Postgres: reports a person must see are found by a plain flag; the customer's words stay encrypted", async () => {
+  const { db, store } = await sqlStore();
+  const w = await world({ store });
+  const s = await newCheckout(w);
+  await w.engine.quote(s.client_token, { chain: "tron", token: usdtTron.address, mode: "deposit" });
+  const r = await w.engine.reportIssue(s.client_token, { category: "other", message: "paid from my exchange", contact: "me@example.com" });
+  assert.deepEqual((await w.engine.openReports()).map((x) => x.report.id), [r.id]);
+  const raw = JSON.stringify((await db.query("select * from recieve_sessions")).rows);
+  assert.doesNotMatch(raw, /paid from my exchange|me@example\.com/);
+  await w.engine.resolveReport(s.id, r.id, "owner", "done");
+  assert.deepEqual(await store.attentionIds(10), []);
+});

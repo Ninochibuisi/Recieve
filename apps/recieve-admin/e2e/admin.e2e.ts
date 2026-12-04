@@ -221,9 +221,25 @@ try {
     assert.deepEqual(signerState.decided, [`approve:${held.id}`]);
   });
 
+  await step("customer reports: what the check found, their words as plain text, closed with a note", async () => {
+    const cafe = await h.engine.registerMerchant({ name: "Harbor Cafe", domain: "harbor.example", webhookUrl: "https://harbor.example/hooks", allowedOrigins: ["https://harbor.example"], settlement: { chain: "base", symbol: "USDC", address: ADDR } });
+    const s = await h.engine.createSession(cafe.apiKey, { amount_cents: 2_500, reference: "Order 1077" }, "report-order-1");
+    await h.engine.reportIssue(s.client_token, { category: "other", message: "Sent from my exchange an hour ago. <b>urgent</b>", contact: "buyer@example.com" });
+    await page.getByRole("link", { name: "Overview" }).first().click();
+    await page.getByText("1 customer report needs a person").click();
+    await page.getByRole("heading", { name: "Customer reports" }).waitFor();
+    await page.getByText("Sent from my exchange an hour ago. <b>urgent</b>").waitFor();
+    assert.equal(await page.locator(".quote b").count(), 0, "never rendered as markup");
+    await shot(page, "10c-reports");
+    await page.getByRole("button", { name: "Close with a note" }).click();
+    await page.getByRole("dialog").getByLabel("What happened").fill("Arrived late from the exchange; matched to the order.");
+    await page.getByRole("button", { name: "Close report" }).click();
+    await page.getByText("Nothing to look at").waitFor();
+  });
+
   await step("activity log records everything, with who did it", async () => {
     await page.getByRole("link", { name: "Activity" }).first().click();
-    for (const a of ["Signed in", "First passkey added", "Project added", "API key replaced", "Project paused", "Recovery address changed", "Payout approved"]) await page.getByText(a, { exact: true }).first().waitFor();
+    for (const a of ["Signed in", "First passkey added", "Project added", "API key replaced", "Project paused", "Recovery address changed", "Payout approved", "Customer report closed"]) await page.getByText(a, { exact: true }).first().waitFor();
     await shot(page, "11-activity");
   });
 

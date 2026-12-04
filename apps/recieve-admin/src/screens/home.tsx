@@ -29,6 +29,13 @@ export function Overview() {
           <span className="stat-value num">{data.open}</span>
         </div>
         <div className="stat">
+          <span className="label">Customers happy, 30 days</span>
+          <span className="stat-value num" title={data.satisfaction ? `Average ${data.satisfaction.average} of 5` : undefined}>
+            {data.satisfaction ? `${data.satisfaction.score}%` : "No ratings yet"}
+            {data.satisfaction ? <span className="stat-sub"> · {data.satisfaction.answers} {data.satisfaction.answers === 1 ? "rating" : "ratings"}</span> : null}
+          </span>
+        </div>
+        <div className="stat">
           <span className="label">Projects</span>
           <span className="stat-value num">
             {data.projects}
@@ -66,7 +73,7 @@ export function Overview() {
           <ul className="list">
             {data.attention.map((a) => (
               <li key={`${a.kind}-${a.id}`}>
-                <a className="list-row" href={`#/projects/${a.project}/${a.kind === "payout" ? "payouts" : a.kind === "webhook" ? "webhooks" : "payments"}`}>
+                <a className="list-row" href={a.kind === "report" ? "#/reports" : `#/projects/${a.project}/${a.kind === "payout" ? "payouts" : a.kind === "webhook" ? "webhooks" : "payments"}`}>
                   <span className={`dot tone-${a.kind === "payout" ? "warn" : "bad"}`} aria-hidden />
                   <span className="grow">
                     <span className="strong">{a.note}</span>

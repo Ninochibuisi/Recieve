@@ -124,3 +124,26 @@ test("paying from a wallet: the server hands back one exact approval and the rou
   const stale = await h.app.inject({ method: "POST", url: "/v1/checkout/pay-tx", headers, payload: {} });
   assert.notEqual(stale.statusCode, 200, "an expired price is never sent to the wallet");
 });
+
+test("reports and ratings from the checkout: only with the checkout's token, only well-formed, plain answers", async () => {
+  const h = await harness();
+  const m = await h.merchant();
+  const s = await h.session(m.api_key);
+  const post = (url: string, payload: unknown, token: string = s.client_token) => h.app.inject({ method: "POST", url, headers: { "x-checkout-token": token, origin: "https://checkout.recieve.test" }, payload: payload as object });
+  assert.equal((await post("/v1/checkout/report", { category: "not_showing" }, "cs_" + "a".repeat(43))).statusCode, 404);
+  assert.equal((await post("/v1/checkout/report", { category: "hack" })).statusCode, 400);
+  assert.equal((await post("/v1/checkout/report", { category: "other", tx_hash: "0x<script>" })).statusCode, 400);
+  assert.equal((await post("/v1/checkout/report", { category: "other", extra: 1 })).statusCode, 400);
+  const r = await post("/v1/checkout/report", { category: "not_showing" });
+  assert.equal(r.statusCode, 200, r.body);
+  assert.equal(r.json().outcome, "status");
+  assert.equal(r.json().title, "We're still waiting for your payment");
+  assert.doesNotMatch(r.body, /—/);
+  // no transaction lookup on this server: a reported ID goes to a person
+  await h.app.inject({ method: "POST", url: "/v1/checkout/quote", headers: { "x-checkout-token": s.client_token }, payload: { option_id: "arbitrum:0xaf88d065e77c8cC2239327C5EDb3A432268e5831", mode: "deposit" } });
+  const p = await post("/v1/checkout/report", { category: "not_showing", tx_hash: "0x" + "1".repeat(64) });
+  assert.equal(p.json().outcome, "needs_person");
+  assert.equal(p.json().escalated, true);
+  assert.equal((await post("/v1/checkout/feedback", { rating: 0 })).statusCode, 400);
+  assert.equal((await post("/v1/checkout/feedback", { rating: 5 })).statusCode, 409, "only after paying");
+});

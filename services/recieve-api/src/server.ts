@@ -15,7 +15,7 @@ import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { CHAINS, FEE_LEVEL, NATIVE, VERIFIED_TOKENS, confirmationsFor, etaSeconds, isCheckoutChain, isSameToken, settlementAsset, take, type Bucket, type ChainId, type Token } from "@recieve/core";
 import type { LivePrices } from "@recieve/chain";
-import { EngineError, type CheckoutView, type RecieveEngine, type PayoutService, type Session } from "@recieve/engine";
+import { EngineError, REPORT_CATEGORIES, type CheckoutView, type RecieveEngine, type PayoutService, type ReportCategory, type Session } from "@recieve/engine";
 
 export type ServerDeps = {
   engine: RecieveEngine;
@@ -334,6 +334,41 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     const token = checkoutToken(req);
     const v = await deps.engine.checkout(token);
     return { state: v.state, progress: progressOf(v) };
+  });
+
+  /* ----- the customer's voice: reports and a rating ----- */
+  app.post(
+    "/v1/checkout/report",
+    {
+      schema: {
+        body: S.obj(
+          {
+            category: { type: "string", enum: [...REPORT_CATEGORIES] },
+            tx_hash: { type: "string", minLength: 10, maxLength: 100, pattern: "^[0-9A-Za-z]+$" },
+            chain: S.chain,
+            message: { type: "string", maxLength: 600 },
+            contact: { type: "string", maxLength: 120 },
+            ask_person: { type: "boolean" },
+          },
+          ["category"],
+        ),
+      },
+    },
+    async (req) => {
+      const b = req.body as { category: ReportCategory; tx_hash?: string; chain?: ChainId; message?: string; contact?: string; ask_person?: boolean };
+      return deps.engine.reportIssue(checkoutToken(req), {
+        category: b.category,
+        ...(b.tx_hash ? { txHash: b.tx_hash } : {}),
+        ...(b.chain ? { chain: b.chain } : {}),
+        ...(b.message ? { message: b.message } : {}),
+        ...(b.contact ? { contact: b.contact } : {}),
+        ...(b.ask_person ? { askPerson: true } : {}),
+      });
+    },
+  );
+  app.post("/v1/checkout/feedback", { schema: { body: S.obj({ rating: { type: "integer", minimum: 1, maximum: 5 }, comment: { type: "string", maxLength: 500 } }, ["rating"]) } }, async (req) => {
+    const b = req.body as { rating: number; comment?: string };
+    return deps.engine.leaveFeedback(checkoutToken(req), { rating: b.rating, ...(b.comment ? { comment: b.comment } : {}) });
   });
 
   /* ----- the checkout page itself ----- */

@@ -37,19 +37,3 @@ export function Breakdown({ rows, className = "" }: { rows: (Row | false | null 
     </dl>
   );
 }
-
-/** Large ring for confirmations. */
-export function BigRing({ frac, children }: { frac: number; children: ReactNode }) {
-  const r = 52;
-  const c = 2 * Math.PI * r;
-  const f = Math.max(0, Math.min(1, frac));
-  return (
-    <div className="big-ring">
-      <svg viewBox="0 0 120 120" width="120" height="120" aria-hidden="true">
-        <circle cx="60" cy="60" r={r} className="big-ring-track" />
-        <circle cx="60" cy="60" r={r} className="big-ring-fill" strokeDasharray={c} strokeDashoffset={c * (1 - f)} transform="rotate(-90 60 60)" />
-      </svg>
-      <div className="big-ring-in">{children}</div>
-    </div>
-  );
-}

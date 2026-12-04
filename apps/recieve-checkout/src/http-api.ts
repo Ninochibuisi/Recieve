@@ -7,7 +7,7 @@
  * screenshots. Every request sends it in a header; nothing else identifies
  * the session.
  */
-import type { CheckoutApi, Mode, Progress, QuoteView, SessionView } from "./api";
+import type { CheckoutApi, Mode, Progress, QuoteView, ReportAnswer, SessionView } from "./api";
 
 const TOKEN_RE = /^cs_[A-Za-z0-9_-]{43}$/;
 
@@ -51,6 +51,21 @@ export function httpApi(token: string, base = ""): CheckoutApi {
 
   return {
     session: () => call<SessionView>("/v1/checkout"),
+    report: (r) =>
+      call<ReportAnswer>("/v1/checkout/report", {
+        method: "POST",
+        body: JSON.stringify({
+          category: r.category,
+          ...(r.txHash ? { tx_hash: r.txHash } : {}),
+          ...(r.chain ? { chain: r.chain } : {}),
+          ...(r.message ? { message: r.message } : {}),
+          ...(r.contact ? { contact: r.contact } : {}),
+          ...(r.askPerson ? { ask_person: true } : {}),
+        }),
+      }),
+    feedback: async (rating, comment) => {
+      await call("/v1/checkout/feedback", { method: "POST", body: JSON.stringify({ rating, ...(comment ? { comment } : {}) }) });
+    },
     quote: (optionId: string, mode: Mode) => call<QuoteView>("/v1/checkout/quote", { method: "POST", body: JSON.stringify({ option_id: optionId, mode }) }),
     async payFromWallet(_quoteId, wallet, onStage) {
       // The server builds the exact router call for this checkout's live quote.

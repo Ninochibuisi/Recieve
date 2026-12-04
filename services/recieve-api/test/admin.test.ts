@@ -469,3 +469,23 @@ test("the signer client: 202 is waiting (never a failure), 400 is a refusal, eve
   const no = await post("/v1/forward", { x: 1 }).catch((e: unknown) => e);
   assert.ok(no instanceof Error && !isSignerPending(no));
 });
+
+test("customer reports a person must see are listed with what the check found, and closed with a note", async () => {
+  const t = await setup();
+  const { cookie } = await t.enroll();
+  const m = await t.h.merchant();
+  const s = await t.h.session(m.api_key);
+  await t.h.engine.reportIssue(s.client_token, { category: "other", message: "<img src=x onerror=alert(1)>", contact: "buyer@example.com" });
+  const list = (await t.get("/admin/api/reports", cookie)).json() as { id: string; session: string; message: string; contact: string; outcome: string; projectName: string }[];
+  assert.equal(list.length, 1);
+  assert.equal(list[0]!.message, "<img src=x onerror=alert(1)>", "returned as data; the page shows it as text");
+  assert.equal(list[0]!.contact, "buyer@example.com");
+  assert.equal(list[0]!.outcome, "needs_person");
+  assert.equal((await t.get("/admin/api/reports")).statusCode, 401);
+  const ov = (await t.get("/admin/api/overview", cookie)).json() as { attention: { kind: string; note: string }[] };
+  assert.ok(ov.attention.some((a) => a.kind === "report" && /1 customer report needs a person/.test(a.note)));
+  const close = await t.post(`/admin/api/reports/${list[0]!.session}/${list[0]!.id}/resolve`, { note: "Arrived late; matched to the order." }, cookie);
+  assert.equal(close.statusCode, 200, close.body);
+  assert.equal(((await t.get("/admin/api/reports", cookie)).json() as unknown[]).length, 0);
+  assert.match(JSON.stringify((await t.get("/admin/api/activity", cookie)).json()), /customer report closed/);
+});

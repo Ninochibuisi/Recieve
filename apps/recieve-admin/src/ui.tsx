@@ -253,6 +253,7 @@ export const Icon = {
   projects: <svg {...s}><rect x="2.5" y="3.5" width="6.5" height="6.5" rx="2" /><rect x="11" y="3.5" width="6.5" height="6.5" rx="2" /><rect x="2.5" y="12" width="6.5" height="5" rx="2" /><rect x="11" y="12" width="6.5" height="5" rx="2" /></svg>,
   activity: <svg {...s}><path d="M2.5 10h3l2-5 4 10 2-5h4" /></svg>,
   shield: <svg {...s}><path d="M10 2.5 16 5v4.5c0 4-2.6 6.8-6 8-3.4-1.2-6-4-6-8V5Z" /><path d="m7.5 10 1.8 1.8L13 8" /></svg>,
+  flag: <svg {...s}><path d="M5 17.5V3.5M5 4h9.5l-2 3.5 2 3.5H5" /></svg>,
   check: <svg {...s}><rect x="3" y="3" width="14" height="14" rx="4" /><path d="m7 10.2 2.2 2.2L13.5 8" /></svg>,
   plus: <svg {...s}><path d="M10 4v12M4 10h12" /></svg>,
   out: <svg {...s}><path d="M8 3.5H5A1.5 1.5 0 0 0 3.5 5v10A1.5 1.5 0 0 0 5 16.5h3M12.5 13.5 16 10l-3.5-3.5M16 10H8" /></svg>,

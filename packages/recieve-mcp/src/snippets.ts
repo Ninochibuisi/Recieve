@@ -68,13 +68,13 @@ end
 `;
 
 const NEXT = `// npm: copy @recieve/node (one file, no dependencies) into lib/recieve.ts, or depend on it.
-// .env (server only): RECIEVE_URL, RECIEVE_API_KEY, RECIEVE_WEBHOOK_SECRET
+// .env (server only): RECIEVE_API_KEY, RECIEVE_WEBHOOK_SECRET
 
 // app/api/checkout/route.ts
 import { Recieve } from "@/lib/recieve";
 import { orders } from "@/lib/orders"; // your database
 
-const recieve = new Recieve({ apiKey: process.env.RECIEVE_API_KEY!, baseUrl: process.env.RECIEVE_URL! });
+const recieve = new Recieve({ apiKey: process.env.RECIEVE_API_KEY! });
 
 export async function POST(req: Request) {
   const { orderId } = (await req.json()) as { orderId: string };
@@ -90,7 +90,7 @@ export async function POST(req: Request) {
 import { Recieve, RecieveError } from "@/lib/recieve";
 import { orders } from "@/lib/orders";
 
-const recieve = new Recieve({ apiKey: process.env.RECIEVE_API_KEY!, baseUrl: process.env.RECIEVE_URL! });
+const recieve = new Recieve({ apiKey: process.env.RECIEVE_API_KEY! });
 const PAID = new Set(["paid", "converting", "forwarding", "settled"]);
 
 export async function POST(req: Request) {
@@ -112,13 +112,13 @@ export async function POST(req: Request) {
 }
 `;
 
-const EXPRESS = `// .env (server only): RECIEVE_URL, RECIEVE_API_KEY, RECIEVE_WEBHOOK_SECRET
+const EXPRESS = `// .env (server only): RECIEVE_API_KEY, RECIEVE_WEBHOOK_SECRET
 import express from "express";
 import { Recieve, RecieveError } from "./recieve.js"; // @recieve/node, one file
 import { orders } from "./orders.js"; // your database
 
 const app = express();
-const recieve = new Recieve({ apiKey: process.env.RECIEVE_API_KEY, baseUrl: process.env.RECIEVE_URL });
+const recieve = new Recieve({ apiKey: process.env.RECIEVE_API_KEY });
 const PAID = new Set(["paid", "converting", "forwarding", "settled"]);
 
 // The webhook route needs the raw body, so register it before express.json().
@@ -150,13 +150,13 @@ app.post("/api/checkout", async (req, res) => {
 });
 `;
 
-const FASTIFY = `// .env (server only): RECIEVE_URL, RECIEVE_API_KEY, RECIEVE_WEBHOOK_SECRET
+const FASTIFY = `// .env (server only): RECIEVE_API_KEY, RECIEVE_WEBHOOK_SECRET
 import Fastify from "fastify";
 import { Recieve, RecieveError } from "./recieve.js"; // @recieve/node, one file
 import { orders } from "./orders.js"; // your database
 
 const app = Fastify();
-const recieve = new Recieve({ apiKey: process.env.RECIEVE_API_KEY, baseUrl: process.env.RECIEVE_URL });
+const recieve = new Recieve({ apiKey: process.env.RECIEVE_API_KEY });
 const PAID = new Set(["paid", "converting", "forwarding", "settled"]);
 
 app.register(async (hooks) => {
@@ -191,7 +191,7 @@ app.post("/api/checkout", async (req, reply) => {
 
 const PY_CLIENT = `import os, requests
 
-RECIEVE_URL = os.environ["RECIEVE_URL"]
+RECIEVE_URL = os.environ.get("RECIEVE_URL", "https://pay.receive.su")
 API_KEY = os.environ["RECIEVE_API_KEY"]
 WEBHOOK_SECRET = os.environ["RECIEVE_WEBHOOK_SECRET"]
 PAID = {"paid", "converting", "forwarding", "settled"}
@@ -206,7 +206,7 @@ def recieve(method: str, path: str, body: dict | None = None, idempotency_key: s
 `;
 
 const FLASK = `# pip install flask requests
-# environment (server only): RECIEVE_URL, RECIEVE_API_KEY, RECIEVE_WEBHOOK_SECRET
+# environment (server only): RECIEVE_API_KEY, RECIEVE_WEBHOOK_SECRET
 ${VERIFY_PYTHON}
 ${PY_CLIENT}
 from flask import Flask, request, jsonify
@@ -241,7 +241,7 @@ def webhook():
 `;
 
 const DJANGO = `# pip install requests
-# settings / environment (server only): RECIEVE_URL, RECIEVE_API_KEY, RECIEVE_WEBHOOK_SECRET
+# settings / environment (server only): RECIEVE_API_KEY, RECIEVE_WEBHOOK_SECRET
 # views.py
 ${VERIFY_PYTHON}
 ${PY_CLIENT}
@@ -283,14 +283,14 @@ def webhook(request):
 `;
 
 const PHP = `<?php
-// Laravel or plain PHP. Environment (server only): RECIEVE_URL, RECIEVE_API_KEY, RECIEVE_WEBHOOK_SECRET
+// Laravel or plain PHP. Environment (server only): RECIEVE_API_KEY, RECIEVE_WEBHOOK_SECRET
 
 ${VERIFY_PHP}
 function recieve(string $method, string $path, ?array $body = null, ?string $idempotencyKey = null): array
 {
     $headers = ['Authorization: Bearer ' . getenv('RECIEVE_API_KEY'), 'Accept: application/json', 'Content-Type: application/json'];
     if ($idempotencyKey) $headers[] = 'Idempotency-Key: ' . $idempotencyKey;
-    $ch = curl_init(getenv('RECIEVE_URL') . $path);
+    $ch = curl_init((getenv('RECIEVE_URL') ?: 'https://pay.receive.su') . $path);
     curl_setopt_array($ch, [
         CURLOPT_CUSTOMREQUEST => $method,
         CURLOPT_HTTPHEADER => $headers,
@@ -337,7 +337,7 @@ function recieve_webhook(): void
 }
 `;
 
-const RAILS = `# Environment (server only): RECIEVE_URL, RECIEVE_API_KEY, RECIEVE_WEBHOOK_SECRET
+const RAILS = `# Environment (server only): RECIEVE_API_KEY, RECIEVE_WEBHOOK_SECRET
 # lib/recieve.rb
 ${VERIFY_RUBY}
 require "net/http"
@@ -345,7 +345,7 @@ require "net/http"
 PAID = %w[paid converting forwarding settled].freeze
 
 def recieve(method, path, body = nil, idempotency_key = nil)
-  uri = URI(ENV.fetch("RECIEVE_URL") + path)
+  uri = URI(ENV.fetch("RECIEVE_URL", "https://pay.receive.su") + path)
   req = (method == "POST" ? Net::HTTP::Post : Net::HTTP::Get).new(uri)
   req["Authorization"] = "Bearer #{ENV.fetch('RECIEVE_API_KEY')}"
   req["Accept"] = "application/json"

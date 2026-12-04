@@ -50,6 +50,28 @@ export type Overview = {
   open: number;
   attention: { project: string; projectName: string; kind: string; id: string; note: string; at: string }[];
   daily: { day: string; cents: number }[];
+  satisfaction: { score: number; average: number; answers: number } | null;
+};
+export type CustomerReport = {
+  id: string;
+  session: string;
+  project: string;
+  projectName: string;
+  reference: string;
+  amountCents: number;
+  state: string;
+  at: string;
+  category: "not_showing" | "wrong_amount" | "wrong_coin" | "other";
+  outcome: string;
+  txHash: string | null;
+  chain: string | null;
+  chainName: string | null;
+  message: string | null;
+  contact: string | null;
+  paidWith: { chainName: string; symbol: string; mode: string } | null;
+  depositAddress: string | null;
+  deposits: { txHash: string; amount: string; depth: number; succeeded: boolean }[];
+  earlier: { at: string; outcome: string; resolved: string | null }[];
 };
 export type Activity = { at: string; action: string; by?: string; project?: string; detail?: string; ip: string };
 export type NewProject = { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: string; symbol: string; address: string; settlementXpub?: string; singleAddress?: boolean };
@@ -154,6 +176,8 @@ export const api = {
   cancelPayout: (id: string, payout: string, proof: string) => call<{ id: string; status: string }>("POST", `/projects/${id}/payouts/${payout}/cancel`, { proof }),
   activity: () => call<Activity[]>("GET", "/activity"),
   approvals: () => call<Approvals>("GET", "/approvals"),
+  reports: () => call<CustomerReport[]>("GET", "/reports"),
+  resolveReport: (session: string, report: string, note: string) => call<{ ok: true }>("POST", `/reports/${encodeURIComponent(session)}/${encodeURIComponent(report)}/resolve`, { note }),
   /** The passkey signs this payout's own challenge, which the signer checks itself. */
   approveHeld: async (a: HeldPayout, credentials: string[], rpId: string) => {
     const r = await touch({ flow: "", options: { challenge: a.challenge, rpId, allowCredentials: credentials.map((id) => ({ id, type: "public-key" })), userVerification: "required", timeout: 120_000 } });

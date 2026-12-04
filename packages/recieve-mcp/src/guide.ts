@@ -16,7 +16,7 @@ Recieve takes crypto payments for a website or app and pays the money to the dev
 
 Values the project needs, as environment variables on its server:
 
-- RECIEVE_URL: the Recieve server, for example https://pay.example.com
+- RECIEVE_URL: optional. The Recieve API is https://pay.receive.su; set this only for your own server
 - RECIEVE_API_KEY: the secret key, rcsk_test_... while building, rcsk_live_... in production
 - RECIEVE_WEBHOOK_SECRET: the webhook signing secret shown when the project was created
 
@@ -32,7 +32,7 @@ Money amounts are whole US cents (12900 is $129.00). Never send a float.`,
 
   payment: `# Start a checkout (server)
 
-POST {RECIEVE_URL}/v1/sessions
+POST https://pay.receive.su/v1/sessions (or your RECIEVE_URL)
 Authorization: Bearer {RECIEVE_API_KEY}
 Idempotency-Key: a stable value per order attempt, for example checkout-{orderId}-{attempt}
 Body: {"amount_cents": 12900, "reference": "order_1042"}
@@ -47,7 +47,7 @@ Rules:
 
 With the Node server SDK (@recieve/node, one file, no dependencies):
 
-    const recieve = new Recieve({ apiKey: process.env.RECIEVE_API_KEY!, baseUrl: process.env.RECIEVE_URL! });
+    const recieve = new Recieve({ apiKey: process.env.RECIEVE_API_KEY! });
     const checkout = await recieve.sessions.create({ amountCents: order.totalCents, reference: order.id, idempotencyKey: \`checkout-\${order.id}\` });`,
 
   checkout: `# Show the checkout (browser)

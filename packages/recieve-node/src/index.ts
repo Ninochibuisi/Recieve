@@ -2,7 +2,7 @@
  * Recieve for your server. One file, no dependencies (Node 18+, Bun, Deno,
  * edge runtimes with fetch and Web Crypto all work).
  *
- *   const recieve = new Recieve({ apiKey: process.env.RECIEVE_API_KEY!, baseUrl: "https://pay.yourdomain.com" });
+ *   const recieve = new Recieve({ apiKey: process.env.RECIEVE_API_KEY! });
  *   const checkout = await recieve.sessions.create({ amountCents: 4900, reference: order.id });
  *   redirect(checkout.checkoutUrl);
  *
@@ -51,6 +51,7 @@ export type WebhookEventType =
   | "checkout.session.payment_detected"
   | "checkout.session.underpaid"
   | "checkout.session.held"
+  | "checkout.session.issue_reported"
   | "checkout.session.refund_due"
   | "payout.settled"
   | "payout.sent"
@@ -73,13 +74,15 @@ export class RecieveError extends Error {
 
 export type RecieveOptions = {
   apiKey: string;
-  /** Your Recieve server, e.g. https://pay.yourdomain.com */
-  baseUrl: string;
+  /** The Recieve API. Defaults to https://pay.receive.su; set it only for your own server. */
+  baseUrl?: string;
   timeoutMs?: number;
   /** Retries for network errors, 429 and 5xx. Writes are safe to retry: each carries an idempotency key. */
   maxRetries?: number;
   fetch?: typeof fetch;
 };
+
+export const DEFAULT_BASE_URL = "https://pay.receive.su";
 
 const KEY = /^rcsk_(live|test)_[A-Za-z0-9]{12}_[A-Za-z0-9_-]{43}$/;
 
@@ -93,7 +96,7 @@ export class Recieve {
   constructor(opts: RecieveOptions) {
     if (!KEY.test(opts.apiKey)) throw new TypeError("that isn't a Recieve secret key (rcsk_...)");
     if (typeof (globalThis as { document?: unknown }).document !== "undefined") throw new Error("@recieve/node runs on your server. Never put the secret key in a browser.");
-    const u = new URL(opts.baseUrl);
+    const u = new URL(opts.baseUrl ?? DEFAULT_BASE_URL);
     const local = u.hostname === "localhost" || u.hostname === "127.0.0.1";
     if (u.protocol !== "https:" && !(local && u.protocol === "http:")) throw new TypeError("baseUrl must be https (http only for localhost)");
     this.base = u.origin;

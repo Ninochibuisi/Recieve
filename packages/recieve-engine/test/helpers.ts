@@ -22,7 +22,7 @@ function bound(self: unknown): void {
   if (!self || typeof (self as { forward?: unknown }).forward !== "function") throw new Error("signer method called without its signer");
 }
 
-export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: number; flagged?: string[]; signerFails?: boolean | "pending"; store?: EngineStore; allocate?: () => string; vaults?: boolean; tunnel?: boolean; forwardFails?: boolean; delay?: [number, number]; float?: () => number; aged?: boolean; site?: string } = {}) {
+export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: number; flagged?: string[]; signerFails?: boolean | "pending"; store?: EngineStore; allocate?: () => string; vaults?: boolean; tunnel?: boolean; forwardFails?: boolean; delay?: [number, number]; float?: () => number; aged?: boolean; site?: string; txs?: Map<string, (DepositTransfer & { to: string })[]>; lookupFails?: boolean } = {}) {
   let t = new Date("2026-12-02T12:00:00Z").getTime();
   let n = 0;
   const sent: { url: string; headers: Record<string, string>; body: string }[] = [];
@@ -32,6 +32,7 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
   const forwardCalls: Parameters<EnginePorts["signer"]["forward"]>[0][] = [];
   const flushCalls: Parameters<NonNullable<EnginePorts["signer"]["flush"]>>[0][] = [];
   let vaultN = 0;
+  const lookups: string[] = [];
   const ports: EnginePorts = {
     clock: { now: () => new Date(t) },
     random: { id: (p) => `${p}_${String(++n).padStart(10, "0")}`, float: opts.float ?? (() => 0) },
@@ -86,6 +87,15 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
     },
     ...(opts.tunnel ? { tunnel: { address: (chain: ChainId, i: { ref: string }) => (chain === "arbitrum" ? tunnelAddr(i.ref) : null) } } : {}),
     ...(opts.vaults ? { vaults: { address: (chain: ChainId, i: number) => (chain === "tron" ? null : vaultAddr(i)), next: async () => ++vaultN } } : {}),
+    ...(opts.txs
+      ? {
+          txLookup: async (chain: ChainId, hash: string) => {
+            lookups.push(`${chain}:${hash}`);
+            if (opts.lookupFails) throw new Error("nodes unreachable");
+            return opts.txs?.get(`${chain}:${hash}`) ?? [];
+          },
+        }
+      : {}),
     resolver: { resolve: async () => (opts.privateWebhookIp ? ["169.254.169.254"] : ["93.184.215.14"]) },
     webhooks: {
       async post(url, _ip, headers, body) {
@@ -121,6 +131,7 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
     forwardCalls,
     collectCalls,
     flushCalls,
+    lookups,
     advance: (ms: number) => (t += ms),
     now: () => new Date(t),
   };

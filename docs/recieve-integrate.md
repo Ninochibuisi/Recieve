@@ -120,7 +120,7 @@ Copy `packages/recieve-node/src/index.ts` into the project, or depend on `@recie
 ```ts
 import { Recieve } from "@recieve/node";
 
-const recieve = new Recieve({ apiKey: process.env.RECIEVE_API_KEY!, baseUrl: "https://pay.yourdomain.com" });
+const recieve = new Recieve({ apiKey: process.env.RECIEVE_API_KEY!, });
 
 // the price comes from your database, never from the browser
 const checkout = await recieve.sessions.create({ amountCents: order.totalCents, reference: order.id });
@@ -252,7 +252,7 @@ Your checkout footer links to Recieve with your referral code. A shop that signs
     "recieve": {
       "command": "npx",
       "args": ["tsx", "/path/to/recieve/packages/recieve-mcp/src/main.ts"],
-      "env": { "RECIEVE_URL": "https://pay.yourdomain.com", "RECIEVE_API_KEY": "rcsk_test_...", "RECIEVE_WEBHOOK_SECRET": "..." }
+      "env": { "RECIEVE_API_KEY": "rcsk_test_...", "RECIEVE_WEBHOOK_SECRET": "..." }
     }
   }
 }

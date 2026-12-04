@@ -80,6 +80,11 @@ async function main() {
     checkXpub,
     ...(vaults ? { vaults } : {}),
     ...(Object.keys(cfg.tunnels).length ? { tunnel } : {}),
+    // A customer's reported transaction, read from our own nodes. Networks we can't read go to a person.
+    txLookup: async (chain: ChainId, hash: string) => {
+      const rpc = rpcs[chain];
+      return rpc && CHAINS[chain].family === "evm" ? transfersInTx(rpc, chain, hash) : null;
+    },
   };
   const evmWatched = ([...new Set([...Object.keys(cfg.xpubs), ...Object.keys(cfg.tunnels)])] as ChainId[]).filter((c) => CHAINS[c].family === "evm" && rpcs[c] && (cfg.hotWallets[c] || cfg.tunnels[c]));
   const engine = new RecieveEngine(ports, { pepper: cfg.pepper, checkoutBase: cfg.checkoutOrigin, routers: cfg.routers, hotWallets: cfg.hotWallets, livemode: cfg.production, ...(cfg.siteUrl ? { siteUrl: cfg.siteUrl } : {}), ...(cfg.forwardDelaySeconds ? { forwardDelayMinSeconds: cfg.forwardDelaySeconds[0], forwardDelayMaxSeconds: cfg.forwardDelaySeconds[1] } : {}) }, store);

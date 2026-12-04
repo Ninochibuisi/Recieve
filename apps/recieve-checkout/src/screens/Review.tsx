@@ -4,9 +4,10 @@ import type { Mode, QuoteView, SessionView } from "../api";
 import { Qr } from "../ui/Qr";
 import { CHAINS } from "@recieve/core/catalog";
 import { CopyField, PasteCheck } from "../ui/clipboard";
-import { AddressBlock, CountdownRing, LockIcon, mmss, useNow } from "../ui/primitives";
+import { AddressBlock, CountdownRing, LockIcon, ReportLink, mmss, useNow } from "../ui/primitives";
 import type { Connection } from "../wallet/wallet";
 import { WalletPanel } from "./WalletPanel";
+import { Listening } from "../ui/orb";
 import { Breakdown, ToPill } from "../ui/sheet";
 
 /**
@@ -50,6 +51,7 @@ export function Review({
   onRequote,
   onSwitch,
   onOtherToken,
+  onReport,
 }: {
   session: SessionView;
   quote: QuoteView;
@@ -58,8 +60,10 @@ export function Review({
   onRequote: () => Promise<void>;
   onSwitch: (mode: Mode) => void;
   onOtherToken: () => void;
+  onReport: () => void;
 }) {
   const now = useNow();
+  const [shownAt] = useState(() => Date.now());
   const total = useRef(Math.max(1, Math.round((quote.expiresAt - Date.now()) / 1000)));
   const left = Math.max(0, Math.ceil((quote.expiresAt - now) / 1000));
   const pay = displayPay(quote);
@@ -168,9 +172,8 @@ export function Review({
               Send only <b>{quote.option.symbol}</b> on <b>{quote.option.chainName}</b>. Anything else can't be recovered.
             </p>
           </div>
-          <div className="watching small">
-            <span className="pulse" aria-hidden="true" /> Waiting for your payment
-          </div>
+          <Listening chainName={quote.option.chainName} since={shownAt} />
+          <ReportLink onReport={onReport} label="Already sent it and nothing's happening? Tell us" />
         </>
       )}
 

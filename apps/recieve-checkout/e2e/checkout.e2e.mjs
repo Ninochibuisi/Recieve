@@ -276,6 +276,43 @@ try {
     await p.getByRole("button", { name: /Demo wallet/ }).waitFor();
   });
 
+  await step("journey: waiting, seen, confirming, confirmed, then the receipt asks one question", async () => {
+    const p = await newPage();
+    await open(p);
+    await pick(p, "USDT", "Tron");
+    await p.locator(".listening", { hasText: "Waiting for your payment" }).waitFor();
+    await p.locator(".orb-confirming").waitFor({ timeout: 15000 });
+    await p.locator(".tl-now", { hasText: "Confirming" }).waitFor();
+    await p.locator(".orb-confirmed").waitFor({ timeout: 15000 });
+    await p.getByRole("heading", { name: "Payment confirmed" }).waitFor();
+    assert.equal(await p.locator(".ticket").count(), 0, "the confirmed moment shows before the receipt");
+    await p.locator(".ticket").waitFor({ timeout: 6000 });
+    await p.getByRole("heading", { name: "Payment complete" }).waitFor();
+    await p.getByRole("radio", { name: "Loved it" }).click();
+    await p.locator("#rate-comment").fill("Quick and clear.");
+    await p.getByRole("button", { name: "Send", exact: true }).click();
+    await p.getByText("Thanks for telling us").waitFor();
+  });
+
+  await step("report: plain choices, a transaction check, and a person when asked", async () => {
+    const p = await newPage();
+    await open(p);
+    await pick(p, "USDT", "Tron");
+    await p.getByRole("button", { name: /Already sent it/ }).click();
+    const sheet = p.getByRole("dialog", { name: "Tell us what happened" });
+    await sheet.waitFor();
+    assert.equal(await sheet.getByRole("button", { name: "Send" }).isDisabled(), true, "nothing to send before a choice");
+    await sheet.getByText("I sent it, but it isn't showing").click();
+    await sheet.getByLabel(/Transaction ID/).fill("0x" + "ab".repeat(32));
+    await sheet.getByRole("button", { name: "Check my payment" }).click();
+    await p.getByRole("status").filter({ hasText: "We can't see that transaction yet" }).waitFor();
+    await p.getByRole("button", { name: "Ask a person to look" }).click();
+    await p.getByText("A person will look at this").waitFor();
+    await p.getByText(/^Reference /).waitFor();
+    await p.getByRole("button", { name: "Done" }).click();
+    assert.equal(await p.locator(".report-sheet").count(), 0);
+  });
+
   await step("no errors, failed requests or dialogs anywhere", async () => {
     assert.deepEqual(errors, []);
   });

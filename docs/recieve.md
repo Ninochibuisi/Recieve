@@ -95,6 +95,22 @@ The signature element is the **route**: what you send at the top, what the merch
 
 Screens (demo data): [desktop](recieve/screens/0-desktop.png), [choose a coin](recieve/screens/1-choose.png), [choose a network](recieve/screens/2-network.png), [send to address](recieve/screens/3-send-to-address.png), [confirming](recieve/screens/4-confirming.png), [receipt](recieve/screens/5-receipt.png), [short payment](recieve/screens/6-short-payment.png), [pay from wallet](recieve/screens/7-wallet.png), [dark](recieve/screens/8-dark.png).
 
+### Waiting, confirming and the receipt
+
+While an address is on screen a small listening orb, a rotating status line and an elapsed timer show we are watching the network. Once the payment is seen, the same orb grows a ring that fills one confirmation at a time beside a step list (Sent, Seen, Confirming n of m, Merchant paid). On completion the ring closes, turns green and draws a check; after a short pause the receipt prints in. Reduced motion gets the same states without movement.
+
+The receipt asks one question, "Did you enjoy paying with Recieve?" (five faces, optional comment, once per payment, only after the payment is paid). Ratings feed the satisfaction score on the owner dashboard.
+
+### Customer reports
+
+Every waiting screen and the receipt have "Something wrong? Tell us". The customer picks what happened and can give a transaction ID, the network, a note and an email.
+
+- **Checked automatically.** The transaction ID is looked up on our own nodes, never a third-party explorer. Only transfers in that transaction to this payment's own address are kept, and they go through the same path as the watcher, so every normal check (token, amount, confirmations, sanctions) applies. A report cannot credit anything by itself, cannot claim another order's payment, and the answer never says anything about other addresses or orders.
+- **Answers in plain words:** found, already counted, not on the network yet, not sent to this order, wrong coin, wrong network, or "a person will look".
+- **Guardrails.** Input is validated before any limit is spent. Per payment: 4 reports at once refilling one every 10 minutes, 12 in total, 3 sent to a person, and the same transaction is looked up at most once a minute. Notes and emails have control and direction characters removed and are stored sealed with the rest of the session.
+- **A person, when needed.** Anything not settled automatically is flagged (an indexed `attention` column) and listed under Customer reports on the owner dashboard, with what arrived for the payment. Closing one needs a note and is written to the activity log. The merchant gets a `checkout.session.issue_reported` webhook with the report id, category and outcome only, never the customer's words or email.
+- **Privacy.** Looking up a reported transaction happens on our nodes so the customer's transaction is not shown to anyone else. The email is used only to reply about that payment.
+
 ## Two ways to pay
 
 | | Wallet mode | Deposit mode |
@@ -225,7 +241,7 @@ Amounts are integer cents in the API and integer base units on chain. Floats nev
 
 ## Self-advertising and referrals
 
-Set `RECIEVE_SITE_URL` (https only) and every hosted checkout footer links the Recieve mark to `<site>/?ref=<CODE>`, where the code belongs to the shop (8 characters, derived from the project id under the server pepper, so it can't be guessed or enumerated). The link opens in a new tab with `noopener noreferrer`; customers paying are never sent away mid-payment. A new project registered with `referral_code` is tied to the referrer for `referralMonths` (12), and the referrer earns `referralShareBps` (20%) of Recieve's fee on that project's settled payments. `GET /admin/api/projects/:id/referrals` reports it. Payouts of referral earnings are a separate, manual decision: nothing is moved automatically, and earnings count only settled payments confirmed on chain. Unset the variable and no link is shown.
+Set `RECIEVE_SITE_URL` (https only, production `https://receive.su`) and every hosted checkout footer links the Recieve mark to `<site>/?ref=<CODE>`, where the code belongs to the shop (8 characters, derived from the project id under the server pepper, so it can't be guessed or enumerated). The link opens in a new tab with `noopener noreferrer`; customers paying are never sent away mid-payment. A new project registered with `referral_code` is tied to the referrer for `referralMonths` (12), and the referrer earns `referralShareBps` (20%) of Recieve's fee on that project's settled payments. `GET /admin/api/projects/:id/referrals` reports it. Payouts of referral earnings are a separate, manual decision: nothing is moved automatically, and earnings count only settled payments confirmed on chain. Unset the variable and no link is shown.
 
 ## Phases
 
@@ -234,6 +250,8 @@ Set `RECIEVE_SITE_URL` (https only) and every hosted checkout footer links the R
 3. **Then:** Tron, Bitcoin and native-coin watchers; treasury conversion and cross-chain rebalancing; refunds; store plugins and server SDKs. Deposit mode in production waits for the licensing decision below.
 
 ## Open decisions
+
+- **Name spelling.** Product "Recieve", domain "receive.su". See `docs/recieve-brand.md`.
 
 - **Licensing for deposit mode.** It depends on where Recieve is incorporated. Deposit mode stays off in production until this is settled.
 - **Fee.** Set: 0.5% of the settlement amount, fixed in the contracts and in `FEE_BPS`. In deposit mode it also covers stablecoin-to-stablecoin conversion, since customers are quoted at par.

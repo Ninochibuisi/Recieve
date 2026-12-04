@@ -85,6 +85,7 @@ export function demoApi(sessionId: string): CheckoutApi {
     receiptInvite: true,
   };
   const quotes = new Map<string, QuoteView>();
+  let paid = false;
   // The address belongs to this checkout, which closes an hour after it opens.
   const addressExpiresAt = Date.now() + 3_600_000;
 
@@ -169,13 +170,27 @@ export function demoApi(sessionId: string): CheckoutApi {
         const have = Math.round((need * i) / steps);
         at(start + 600 + i * 550, () => ({ step: "confirming", have, need, etaSeconds: etaSeconds(q.option.chain, need - have), detectedAt: detected }));
       }
-      at(start + 600 + steps * 550 + 500, () => ({
+      at(start + 600 + steps * 550 + 500, () => (paid = true, {
         step: "completed",
         txHash: CHAINS[q.option.chain].family === "utxo" ? "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b" : "0x7d3f9a1c4be2058e6a1f0c9d2b7e4a8f3c5d1e9b0a2f4c6e8d0b1a3c5e7f9a1b",
         paidAt: Date.now(),
         detectedAt: detected,
       }));
       return () => timers.forEach(clearTimeout);
+    },
+
+    async report(r) {
+      await sleep(900);
+      const id = `rpt_demo${Math.random().toString(36).slice(2, 8)}`;
+      if (paid) return { id, outcome: "complete", escalated: false, title: "This payment is complete", body: `${session.merchantName} has it. Your receipt is on this page.` };
+      if (r.askPerson || r.category === "other" || r.category === "wrong_amount")
+        return { id, outcome: "needs_person", escalated: true, title: "A person will look at this", body: `We've passed it to our team. They check it against the network and work it out with ${session.merchantName}.` };
+      if (r.txHash) return { id, outcome: "not_yet_visible", escalated: false, title: "We can't see that transaction yet", body: "If you just sent it, give it a minute and check again. Make sure it was sent on the network you chose." };
+      return { id, outcome: "status", escalated: false, title: "We're still waiting for your payment", body: "Nothing has arrived at this checkout's address yet. If you've sent it, add the transaction ID so we can check it now." };
+    },
+
+    async feedback() {
+      await sleep(500);
     },
 
     async checkToken(chain, address) {

@@ -5,6 +5,7 @@ import { NewProject } from "./screens/new-project";
 import { ProjectDetail } from "./screens/project";
 import { Projects } from "./screens/projects";
 import { Approvals } from "./screens/approvals";
+import { Reports } from "./screens/reports";
 import { Security } from "./screens/security";
 import { Button, Field, Icon, StepUpHost, Toasts } from "./ui";
 
@@ -334,6 +335,7 @@ function Shell({ email, onOut }: { email: string; onOut: () => void }) {
     { path: "/", label: "Overview", icon: Icon.home, on: section === "" },
     { path: "/projects", label: "Projects", icon: Icon.projects, on: section === "projects" || section === "new" },
     { path: "/approvals", label: "Approvals", icon: Icon.check, on: section === "approvals" },
+    { path: "/reports", label: "Customer reports", icon: Icon.flag, on: section === "reports" },
     { path: "/activity", label: "Activity", icon: Icon.activity, on: section === "activity" },
     { path: "/security", label: "Security", icon: Icon.shield, on: section === "security" },
   ];
@@ -344,6 +346,7 @@ function Shell({ email, onOut }: { email: string; onOut: () => void }) {
   else if (section === "activity") page = <Activity />;
   else if (section === "security") page = <Security />;
   else if (section === "approvals") page = <Approvals />;
+  else if (section === "reports") page = <Reports />;
   else page = <Overview />;
   const signOut = async () => {
     await api.logout().catch(() => {});

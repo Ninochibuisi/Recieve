@@ -4,10 +4,12 @@ import type { CheckoutApi, Mode, PayOption, Progress, QuoteView, SessionView } f
 import { Choose } from "./screens/Choose";
 import { Problem, ProgressView } from "./screens/Progress";
 import { Receipt } from "./screens/Receipt";
+import { ReportSheet } from "./screens/Report";
 import { Review, displayPay } from "./screens/Review";
 import { FeedbackProvider, OfflineBanner, useToast } from "./ui/feedback";
 import { BackIcon, CloseIcon, LockIcon } from "./ui/primitives";
 import { RecieveMark } from "./ui/route";
+import { BRAND } from "./brand";
 import { walletErrorMessage, type Connection } from "./wallet/wallet";
 
 type Screen =
@@ -64,6 +66,10 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
   const [walletStage, setWalletStage] = useState<"idle" | "approving" | "sent">("idle");
   const post = useParent(session?.id ?? null, embedded);
   const stopRef = useRef<(() => void) | null>(null);
+  const [reporting, setReporting] = useState(false);
+  // The confirmed moment plays before the receipt, unless the customer arrives after it's already done.
+  const [receiptReady, setReceiptReady] = useState(false);
+  const sawProgress = useRef(false);
   const milestone = useRef<string>("");
 
   useEffect(() => {
@@ -129,6 +135,7 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
     (quote: QuoteView) => (p: Progress) => {
       // While nothing has arrived, keep the address and QR on screen.
       if (p.step === "awaiting") return;
+      if (p.step !== "completed") sawProgress.current = true;
       setScreen({ name: "progress", quote, progress: p });
       // The screen itself shows each step; only the finish is announced to the store.
       if (p.step === milestone.current) return;
@@ -193,6 +200,16 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
 
   const canBack = screen.name === "review" && walletStage === "idle";
 
+  const completed = screen.name === "progress" && screen.progress.step === "completed";
+  useEffect(() => {
+    if (!completed) return setReceiptReady(false);
+    // Arrived on a finished payment (or the watcher jumped straight to done from the address screen): a short beat, then the receipt.
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const t = setTimeout(() => setReceiptReady(true), reduced ? 700 : sawProgress.current ? 2300 : 1600);
+    return () => clearTimeout(t);
+  }, [completed]);
+  const reportChain = screen.name === "review" || screen.name === "progress" ? screen.quote.option.chain : null;
+
   return (
     <div className={`shell ${embedded ? "embedded" : ""}`}>
       <main className="card">
@@ -238,27 +255,32 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
               onRequote={() => requote(screen.quote)}
               onSwitch={(m) => switchMode(screen.quote, m)}
               onOtherToken={back}
+              onReport={() => setReporting(true)}
             />
           )}
-          {session && screen.name === "progress" && screen.progress.step === "completed" && (
-            <Receipt session={session} quote={screen.quote} txHash={screen.progress.txHash} paidAt={screen.progress.paidAt} embedded={embedded} onDone={close} />
+          {session && screen.name === "progress" && screen.progress.step === "completed" && receiptReady && (
+            <div className="swap-in receipt-in">
+              <Receipt session={session} quote={screen.quote} txHash={screen.progress.txHash} paidAt={screen.progress.paidAt} embedded={embedded} onDone={close} api={api} onReport={() => setReporting(true)} />
+            </div>
           )}
           {session && screen.name === "progress" && (screen.progress.step === "expired" || screen.progress.step === "underpaid") && (
-            <Problem session={session} progress={screen.progress} />
+            <Problem session={session} progress={screen.progress} onReport={() => setReporting(true)} />
           )}
-          {session && screen.name === "progress" && !["completed", "expired", "underpaid"].includes(screen.progress.step) && (
-            <ProgressView session={session} quote={screen.quote} progress={screen.progress} />
+          {session && screen.name === "progress" && !["expired", "underpaid"].includes(screen.progress.step) && !(screen.progress.step === "completed" && receiptReady) && (
+            <ProgressView session={session} quote={screen.quote} progress={screen.progress} onReport={() => setReporting(true)} />
           )}
         </div>
+
+        {session && reporting && <ReportSheet api={api} session={session} chain={reportChain} onClose={() => setReporting(false)} />}
 
         <footer className="foot">
           {session?.poweredBy && /^https:\/\//.test(session.poweredBy) ? (
             <a className="foot-brand" href={session.poweredBy} target="_blank" rel="noopener noreferrer" title="Take crypto payments like this shop">
-              <RecieveMark size={14} /> <b>Recieve Secure</b>
+              <RecieveMark size={14} /> <b>{BRAND.name} Secure</b>
             </a>
           ) : (
             <>
-              <RecieveMark size={14} /> <b>Recieve Secure</b>
+              <RecieveMark size={14} /> <b>{BRAND.name} Secure</b>
             </>
           )}
           <span className="foot-sep" aria-hidden="true" />

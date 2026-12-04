@@ -24,17 +24,17 @@ const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
 const refuse = (t: string) => ({ content: [{ type: "text" as const, text: t }], isError: true });
 
 const SETUP = `Add these to this assistant's configuration for the Recieve server (not to the chat):
-  RECIEVE_URL      your Recieve server, for example https://pay.example.com
+  RECIEVE_URL      optional: your own Recieve server (default https://pay.receive.su)
   RECIEVE_API_KEY  a TEST secret key, rcsk_test_...`;
 
 /** A client for test mode only, or the reason there isn't one. */
 function testClient(env: Env, f?: typeof fetch): Recieve | string {
   const key = env.RECIEVE_API_KEY?.trim();
-  if (!key || !env.RECIEVE_URL) return `Test checkouts need a test key.\n${SETUP}`;
+  if (!key) return `Test checkouts need a test key.\n${SETUP}`;
   if (LIVE_KEY.test(key)) return "This tool only works with test keys. A live key moves real money, so it stays on your server and never with an assistant. Set RECIEVE_API_KEY to an rcsk_test_ key here.";
   if (!TEST_KEY.test(key)) return `RECIEVE_API_KEY isn't a Recieve test secret key (rcsk_test_...).\n${SETUP}`;
   try {
-    return new Recieve({ apiKey: key, baseUrl: env.RECIEVE_URL, maxRetries: 1, ...(f ? { fetch: f } : {}) });
+    return new Recieve({ apiKey: key, ...(env.RECIEVE_URL ? { baseUrl: env.RECIEVE_URL } : {}), maxRetries: 1, ...(f ? { fetch: f } : {}) });
   } catch (err) {
     return `Can't use those settings: ${(err as Error).message}`;
   }

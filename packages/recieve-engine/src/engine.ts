@@ -88,6 +88,7 @@ import {
   isSignerPending,
 } from "@recieve/core";
 import { ConflictError, MemoryStore, encode, type EngineStore, type Outbox } from "./store.js";
+import { REPORT_LIMITS, cleanText, isEmail, isTxId, normalizeTx, reportAnswer, type Feedback, type LookedUp, type Report, type ReportCategory, type ReportOutcome } from "./reports.js";
 
 /* ------------------------------------------------------------------ */
 /* Ports and configuration                                             */
@@ -146,12 +147,19 @@ export type EnginePorts = {
    * address payments use it and Recieve never holds the money.
    */
   tunnel?: TunnelPort;
+  /**
+   * Reads the token transfers inside one transaction, from our own nodes. Used
+   * when a customer reports a payment we haven't seen. Resolves [] when the
+   * network doesn't show it, null for a network it can't read; throws when
+   * the nodes can't be reached.
+   */
+  txLookup?: (chain: ChainId, txHash: string) => Promise<LookedUp[] | null>;
 };
 
 export type EngineConfig = {
   /** Server-side secret for hashing API keys. At least 32 characters. */
   pepper: string;
-  /** Hosted checkout origin, e.g. https://checkout.recieve.com */
+  /** Hosted checkout origin, e.g. https://pay.receive.su */
   checkoutBase: string;
   /** Deployed router contract per chain (wallet mode). */
   routers: Partial<Record<ChainId, string>>;
@@ -312,7 +320,15 @@ export type Session = {
   duplicates: string[];
   notes: string[];
   history: HistoryEntry[];
+  /** Problems the customer reported, and what the automatic check found. */
+  reports?: Report[];
+  /** How the customer rated paying, once, after it's done. */
+  feedback?: Feedback;
 };
+
+/** A report a person still has to look at. */
+export const needsPerson = (s: Pick<Session, "reports">) => (s.reports ?? []).some((r) => r.escalated && !r.resolved);
+const DONE_STATES = new Set(["paid", "converting", "forwarding", "settled"]);
 
 
 /** Short payments within this many cents still count as paid: the smaller of a flat amount and a share of the price. */
@@ -853,6 +869,143 @@ export class RecieveEngine {
     };
   }
 
+  /* ---------- the customer's voice ---------- */
+
+  /**
+   * A customer reports a problem from the checkout. Only a transaction ID ever
+   * reaches the chain lookup; only transfers into this checkout's own address
+   * are kept, and they go through the same path as the watcher's. See reports.ts.
+   */
+  async reportIssue(
+    clientToken: string,
+    input: { category: ReportCategory; txHash?: string; chain?: ChainId; message?: string; contact?: string; askPerson?: boolean },
+  ): Promise<{ id: string; outcome: ReportOutcome; escalated: boolean; title: string; body: string }> {
+    const id = await this.sessionIdByToken(clientToken);
+    const st = await this.store.getSession(id);
+    if (!st) throw new EngineError("NOT_FOUND", "checkout not found");
+    const s0 = st.value;
+    const prior = s0.reports ?? [];
+    if (prior.length >= REPORT_LIMITS.total) throw new EngineError("RATE_LIMITED", "You've sent several reports already. Our team has them and will be in touch.");
+    const chain = input.chain ?? s0.quote?.token.chain;
+    if (input.chain && !CHAINS[input.chain]) throw new EngineError("INVALID_REQUEST", "unknown network");
+    const hash = input.txHash?.trim();
+    if (hash && (!chain || !isTxId(chain, hash))) throw new EngineError("INVALID_REQUEST", "That doesn't look like a transaction ID for this network.");
+    const contact = input.contact?.trim();
+    if (contact && !isEmail(contact)) throw new EngineError("INVALID_REQUEST", "That email address doesn't look right.");
+    const message = input.message ? cleanText(input.message, 600) : "";
+    // Checked input only: a refused one costs nothing and looks up nothing.
+    this.limit(`report:${id}`, REPORT_LIMITS);
+
+    let outcome: ReportOutcome;
+    let otherChain: ChainId | undefined;
+    const now = this.ports.clock.now();
+    if (DONE_STATES.has(s0.state)) outcome = "complete";
+    else if (hash && chain) {
+      const tx = normalizeTx(chain, hash);
+      // The same transaction checked a moment ago: answer from that, no new lookup.
+      const recent = prior.find((r) => r.txHash === tx && r.chain === chain && now.getTime() - new Date(r.at).getTime() < REPORT_LIMITS.recheckMs);
+      if (recent) outcome = recent.outcome;
+      else ({ outcome, otherChain } = await this.checkReportedTx(s0, chain, tx));
+    } else outcome = s0.state === "open" || s0.state === "awaiting_payment" || s0.state === "confirming" ? "status" : "needs_person";
+
+    const escalations = prior.filter((r) => r.escalated).length;
+    // A person looks when the check can't settle it, when the customer describes something else, or when they ask.
+    let escalated = outcome === "needs_person" || outcome === "wrong_coin" || outcome === "wrong_network" || (outcome !== "complete" && (input.category === "other" || input.category === "wrong_amount" || !!input.askPerson));
+    // The team already has this checkout's reports: no more alerts, same answer.
+    if (escalated && escalations >= REPORT_LIMITS.escalations) escalated = false;
+    if (escalated && outcome !== "wrong_coin" && outcome !== "wrong_network") outcome = outcome === "found" || outcome === "already_seen" ? outcome : "needs_person";
+
+    const report: Report = {
+      id: this.ports.random.id("rpt"),
+      at: now,
+      category: input.category,
+      ...(hash && chain ? { txHash: normalizeTx(chain, hash), chain } : {}),
+      outcome,
+      escalated,
+      ...(message ? { message } : {}),
+      ...(contact ? { contact } : {}),
+    };
+    const saved = await this.mutate(id, (s) => {
+      (s.reports ??= []).push(report);
+      // The merchant hears that a person is looking, with no customer words or contact details.
+      if (escalated) this.emit(s, "checkout.session.issue_reported", { report_id: report.id, category: report.category, outcome });
+    });
+    const m = await this.store.getMerchant(s0.merchantId);
+    const ans = reportAnswer(outcome, { merchant: m?.name ?? "The store", ...(chain ? { chainName: CHAINS[chain].name } : {}), ...(otherChain ? { otherChainName: CHAINS[otherChain].name } : {}), state: saved?.state ?? s0.state });
+    return { id: report.id, outcome, escalated, ...ans };
+  }
+
+  /** Reads one transaction from our own nodes and keeps only what reached this checkout's address. */
+  private async checkReportedTx(s: Session, chain: ChainId, tx: string): Promise<{ outcome: ReportOutcome; otherChain?: ChainId }> {
+    const lookup = this.ports.txLookup;
+    const q = s.quote;
+    const address = s.depositKey ? s.depositKey.slice(s.depositKey.indexOf(":") + 1) : null;
+    // Wallet payments are matched by their on-chain reference, and need no address check: a person looks.
+    if (!lookup || !q || !address) return { outcome: "needs_person" };
+    let found: LookedUp[];
+    try {
+      const r = await lookup(chain, tx);
+      if (r === null) return { outcome: "needs_person" };
+      found = r;
+    } catch {
+      return { outcome: "not_yet_visible" };
+    }
+    const mine = found.filter((t) => normalizeKey(chain, t.to) === address);
+    if (chain !== q.token.chain) return mine.length ? { outcome: "wrong_network", otherChain: chain } : { outcome: found.length ? "not_to_this_order" : "not_yet_visible" };
+    if (!mine.length) return { outcome: found.length ? "not_to_this_order" : "not_yet_visible" };
+    const asked = normalizeKey(chain, q.token.address);
+    const right = mine.filter((t) => normalizeKey(chain, t.token) === asked);
+    if (!right.length) return { outcome: "wrong_coin" };
+    const known = right.every((t) => s.deposits.some((d) => d.txHash.toLowerCase() === t.txHash.toLowerCase() && d.logIndex === t.logIndex));
+    // Same door as the watcher: the deposit is checked in full when the session is evaluated.
+    for (const t of right) await this.ingestDeposit(chain, t.to, { txHash: t.txHash, logIndex: t.logIndex, token: t.token, amount: t.amount, senders: t.senders, depth: t.depth, canonical: t.canonical, succeeded: t.succeeded, seenAt: t.seenAt });
+    if (!known) await this.advanceOne(s.id);
+    return { outcome: known ? "already_seen" : "found" };
+  }
+
+  /** One rating per checkout, after the customer's part is done. */
+  async leaveFeedback(clientToken: string, input: { rating: number; comment?: string }): Promise<{ ok: true }> {
+    const id = await this.sessionIdByToken(clientToken);
+    if (!Number.isInteger(input.rating) || input.rating < 1 || input.rating > 5) throw new EngineError("INVALID_REQUEST", "rating must be 1 to 5");
+    this.limit(`feedback:${id}`, { burst: 3, perSecond: 1 / 60 });
+    const comment = input.comment ? cleanText(input.comment, 500) : "";
+    const s = await this.mutate(id, (s) => {
+      if (!DONE_STATES.has(s.state)) throw new EngineError("SESSION_CLOSED", "You can rate this once the payment is done.");
+      if (s.feedback) return false;
+      s.feedback = { rating: input.rating as Feedback["rating"], ...(comment ? { comment } : {}), at: this.ports.clock.now() };
+    });
+    if (!s) throw new EngineError("NOT_FOUND", "checkout not found");
+    return { ok: true };
+  }
+
+  /** Staff: reports a person still has to look at, newest first. */
+  async openReports(limit = 100): Promise<{ session: Session; merchantName: string; report: Report }[]> {
+    const ids = await this.store.attentionIds(limit);
+    const out: { session: Session; merchantName: string; report: Report }[] = [];
+    const names = new Map<string, string>();
+    for (const id of ids) {
+      const s = (await this.store.getSession(id))?.value;
+      if (!s) continue;
+      if (!names.has(s.merchantId)) names.set(s.merchantId, (await this.store.getMerchant(s.merchantId))?.name ?? s.merchantId);
+      for (const r of s.reports ?? []) if (r.escalated && !r.resolved) out.push({ session: s, merchantName: names.get(s.merchantId) as string, report: r });
+    }
+    return out.sort((a, b) => new Date(b.report.at).getTime() - new Date(a.report.at).getTime());
+  }
+
+  /** Staff: closes a report with a note. */
+  async resolveReport(sessionId: string, reportId: string, by: string, note: string): Promise<Report> {
+    let done: Report | undefined;
+    await this.mutate(sessionId, (s) => {
+      const r = (s.reports ?? []).find((x) => x.id === reportId);
+      if (!r || !r.escalated) throw new EngineError("NOT_FOUND", "report not found");
+      if (r.resolved) return false;
+      r.resolved = { at: this.ports.clock.now(), by, note: cleanText(note, 600) };
+      done = r;
+    });
+    if (!done) throw new EngineError("NOT_FOUND", "report not found");
+    return done;
+  }
+
   /* ---------- chain events in ---------- */
 
   /** A watcher saw a transfer into a deposit address. Unknown addresses are ignored. */
@@ -940,6 +1093,19 @@ export class RecieveEngine {
     }
     await this.sendForwards(waiting, this.ports.clock.now());
     await this.deliverWebhooks();
+  }
+
+  /** Moves one checkout forward now, as the next tick would. Payouts and webhooks still go on the tick. */
+  private async advanceOne(id: string): Promise<void> {
+    await this.mutate(id, async (s) => {
+      try {
+        await this.advance(s);
+      } catch (err) {
+        noteOnce(s, `advance failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }).catch((err) => {
+      if (!(err instanceof EngineError && err.code === "BUSY")) throw err;
+    });
   }
 
   private async advance(s: Session): Promise<void> {
