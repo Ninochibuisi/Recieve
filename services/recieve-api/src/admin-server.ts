@@ -83,6 +83,7 @@ function projectView(m: Merchant) {
     settlement: { chain: m.settlement.chain, chainName: CHAINS[m.settlement.chain].name, symbol: symbolOf(m.settlement.chain, m.settlement.token), address: m.settlement.address, usableFrom: settlementUnlocksAt(m.settlement).toISOString() },
     freshAddresses: !!m.settlementXpub,
     paused: !!m.pausedAt,
+    receiptInvite: m.receiptInvite !== false,
     createdAt: m.createdAt ?? null,
   };
 }
@@ -376,10 +377,10 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     });
   });
 
-  app.post("/admin/api/projects/:id/update", { schema: { ...idParams, body: obj({ name: { type: "string", maxLength: 80 }, webhookUrl: { type: "string", maxLength: 2048 }, allowedOrigins: { type: "array", maxItems: 10, items: { type: "string", maxLength: 255 } }, proof: PROOF }, ["proof"]) } }, async (req) => {
+  app.post("/admin/api/projects/:id/update", { schema: { ...idParams, body: obj({ name: { type: "string", maxLength: 80 }, webhookUrl: { type: "string", maxLength: 2048 }, allowedOrigins: { type: "array", maxItems: 10, items: { type: "string", maxLength: 255 } }, receiptInvite: { type: "boolean" }, proof: PROOF }, ["proof"]) } }, async (req) => {
     await stepUp(req);
     const id = (req.params as { id: string }).id;
-    const { proof: _p, ...changes } = req.body as { name?: string; webhookUrl?: string; allowedOrigins?: string[]; proof: string };
+    const { proof: _p, ...changes } = req.body as { name?: string; webhookUrl?: string; allowedOrigins?: string[]; receiptInvite?: boolean; proof: string };
     const m = await deps.engine.updateMerchant(id, changes);
     await audit(req, "project updated", id, Object.keys(changes).join(", "));
     return projectView(m);

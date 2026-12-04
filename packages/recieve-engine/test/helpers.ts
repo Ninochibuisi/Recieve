@@ -22,7 +22,7 @@ function bound(self: unknown): void {
   if (!self || typeof (self as { forward?: unknown }).forward !== "function") throw new Error("signer method called without its signer");
 }
 
-export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: number; flagged?: string[]; signerFails?: boolean; store?: EngineStore; allocate?: () => string; vaults?: boolean; tunnel?: boolean; forwardFails?: boolean; delay?: [number, number]; float?: () => number; aged?: boolean } = {}) {
+export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: number; flagged?: string[]; signerFails?: boolean; store?: EngineStore; allocate?: () => string; vaults?: boolean; tunnel?: boolean; forwardFails?: boolean; delay?: [number, number]; float?: () => number; aged?: boolean; site?: string } = {}) {
   let t = new Date("2026-12-02T12:00:00Z").getTime();
   let n = 0;
   const sent: { url: string; headers: Record<string, string>; body: string }[] = [];
@@ -101,6 +101,7 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
     hotWallets: { tron: HOT_TRON, arbitrum: HOT_ARB },
     forwardDelayMinSeconds: opts.delay?.[0] ?? 0,
     forwardDelayMaxSeconds: opts.delay?.[1] ?? 0,
+    ...(opts.site ? { siteUrl: opts.site } : {}),
   }, opts.store);
   const reg = await engine.registerMerchant({
     name: "Northwind Audio",

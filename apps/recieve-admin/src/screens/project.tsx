@@ -587,6 +587,27 @@ function Settings({ d, reload }: { d: Detail; reload: () => void }) {
         ) : (
           <p className="muted small">Loading…</p>
         )}
+        <div className="row between">
+          <p className="muted small">
+            {p.receiptInvite ? "Receipts show a quiet line after payment: Paid with Recieve. Take crypto payments on your own site." : "Receipts don't show the invitation line."}
+          </p>
+          <Button
+            kind="soft"
+            onClick={() =>
+              stepUp({
+                title: p.receiptInvite ? "Hide the receipt line" : "Show the receipt line",
+                confirm: p.receiptInvite ? "Hide" : "Show",
+                run: async (proof) => {
+                  await api.update(p.id, { receiptInvite: !p.receiptInvite }, proof);
+                  toast(p.receiptInvite ? "Receipts won't show the line." : "Receipts will show the line.");
+                  reload();
+                },
+              })
+            }
+          >
+            {p.receiptInvite ? "Hide on receipts" : "Show on receipts"}
+          </Button>
+        </div>
       </section>
 
       <section className="panel stack danger-zone">

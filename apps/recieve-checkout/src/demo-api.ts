@@ -81,6 +81,8 @@ export function demoApi(sessionId: string): CheckoutApi {
       .map((id) => ({ id, name: CHAINS[id].name, walletMode: CHAINS[id].walletMode, fee: FEE_LEVEL[id], etaSeconds: etaSeconds(id, confirmationsFor(id, 12_900)) })),
     options: OPTIONS,
     returnUrl: "/demo-store.html",
+    poweredBy: "https://recieve.example/?ref=DEMO2345",
+    receiptInvite: true,
   };
   const quotes = new Map<string, QuoteView>();
   // The address belongs to this checkout, which closes an hour after it opens.

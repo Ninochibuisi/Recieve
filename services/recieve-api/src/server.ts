@@ -297,6 +297,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       options,
       returnUrl: `https://${v.merchant.domain}/`,
       ...(v.poweredBy ? { poweredBy: v.poweredBy } : {}),
+      ...(v.poweredBy && v.receiptInvite ? { receiptInvite: true } : {}),
     };
   });
 

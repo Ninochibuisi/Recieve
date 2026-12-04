@@ -307,6 +307,8 @@ p { margin: 0; }
 .stub-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .ticket::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 12px; background: radial-gradient(circle at 12px 12px, var(--surface-2) 7px, transparent 7.5px) 0 0 / 24px 12px repeat-x; }
 .actions { display: flex; flex-direction: column; gap: 10px; }
+.invite { margin: 4px 0 0; text-align: center; font-size: 13px; color: var(--text-3); }
+.invite a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
 
 /* ---------- buttons: black acts, soft supports, links follow ---------- */
 .btn { appearance: none; border: 0; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 10px; height: 44px; padding: 0 20px; border-radius: var(--pill); font: 600 14px/1 var(--sans); letter-spacing: -0.01em; text-decoration: none; white-space: nowrap; transition: transform 0.2s ease, filter 0.2s ease, opacity 0.2s ease; }
@@ -495,7 +497,7 @@ p { margin: 0; }
 
 @media print {
   body { background: #fff; }
-  .masthead, .foot, .actions, .toasts, .offline { display: none !important; }
+  .masthead, .foot, .actions, .invite, .toasts, .offline { display: none !important; }
   .card { box-shadow: none !important; }
 }
 

@@ -82,3 +82,20 @@ test("live projects get a fresh payout address per payment unless they choose on
   const one = await live.registerMerchant({ ...base, singleAddress: true });
   assert.equal(one.merchant.settlementXpub, undefined, "one address, chosen knowingly");
 });
+
+test("the receipt invitation shows with the shop's referral link until the shop turns it off", async () => {
+  const w = await world({ aged: true, site: "https://recieve.example/" });
+  const s = await newCheckout(w);
+  const view = () => w.engine.checkout(s.client_token);
+  let v = await view();
+  assert.match(v.poweredBy ?? "", /^https:\/\/recieve\.example\/\?ref=[A-Za-z2-9]{8}$/);
+  assert.equal(v.receiptInvite, true);
+  await w.engine.updateMerchant(w.reg.merchant.id, { receiptInvite: false });
+  v = await view();
+  assert.equal(v.receiptInvite, undefined, "the shop turned it off");
+  assert.ok(v.poweredBy, "the footer mark still links");
+  const plain = await world({ aged: true });
+  const p = await plain.engine.checkout((await newCheckout(plain)).client_token);
+  assert.equal(p.poweredBy, undefined);
+  assert.equal(p.receiptInvite, undefined, "no public site, no invitation");
+});

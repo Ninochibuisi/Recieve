@@ -250,6 +250,8 @@ export type Merchant = {
   referredBy?: string;
   /** Paused projects can't start new checkouts; payments already under way still complete. */
   pausedAt?: Date;
+  /** False when the shop has turned off the line on its receipts inviting customers to take crypto payments too. */
+  receiptInvite?: boolean;
   createdAt?: Date;
 };
 
@@ -334,6 +336,8 @@ export type CheckoutView = {
   merchant: { name: string; domain: string };
   /** Link to Recieve's site carrying this project's referral code, when the server has a public site. */
   poweredBy?: string;
+  /** Show the invitation line on the receipt, after the payment is done. Only with poweredBy. */
+  receiptInvite?: boolean;
   reference: string;
   amountCents: number;
   settlement: { symbol: string; chain: ChainId };
@@ -529,9 +533,10 @@ export class RecieveEngine {
     return next;
   }
 
-  async updateMerchant(merchantId: string, input: { name?: string; webhookUrl?: string; allowedOrigins?: string[] }): Promise<Merchant> {
+  async updateMerchant(merchantId: string, input: { name?: string; webhookUrl?: string; allowedOrigins?: string[]; receiptInvite?: boolean }): Promise<Merchant> {
     const m = await this.merchant(merchantId);
     const next: Merchant = { ...m };
+    if (input.receiptInvite !== undefined) next.receiptInvite = input.receiptInvite;
     if (input.name !== undefined) {
       if (!input.name.trim()) throw new EngineError("INVALID_REQUEST", "name can't be empty");
       next.name = input.name.trim().slice(0, 80);
@@ -692,7 +697,7 @@ export class RecieveEngine {
     const view: CheckoutView = {
       id: s.id,
       merchant: { name: m.name, domain: m.domain },
-      ...(this.cfg.siteUrl ? { poweredBy: `${this.cfg.siteUrl.replace(/\/+$/, "")}/?ref=${this.referralCode(m)}` } : {}),
+      ...(this.cfg.siteUrl ? { poweredBy: `${this.cfg.siteUrl.replace(/\/+$/, "")}/?ref=${this.referralCode(m)}`, ...(m.receiptInvite !== false ? { receiptInvite: true } : {}) } : {}),
       reference: s.reference,
       amountCents: s.amountCents,
       settlement: { symbol: s.settlementToken.symbol, chain: s.settlementToken.chain },

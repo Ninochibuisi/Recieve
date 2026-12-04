@@ -44,6 +44,8 @@ export type SessionView = {
   returnUrl: string;
   /** Recieve's site with this shop's referral code; the footer mark links to it. */
   poweredBy?: string;
+  /** Show a quiet line on the receipt inviting the customer to take crypto payments too. */
+  receiptInvite?: boolean;
 };
 
 export type QuoteView = {

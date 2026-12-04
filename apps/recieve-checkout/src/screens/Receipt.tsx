@@ -75,6 +75,16 @@ export function Receipt({ session, quote, txHash, paidAt, embedded, onDone }: { 
           Save receipt
         </PayButton>
       </div>
+
+      {session.receiptInvite && session.poweredBy && /^https:\/\//.test(session.poweredBy) && (
+        <p className="invite">
+          Paid with Recieve.{" "}
+          <a href={session.poweredBy} target="_blank" rel="noopener noreferrer">
+            Take crypto payments on your own site
+          </a>
+          .
+        </p>
+      )}
     </section>
   );
 }
