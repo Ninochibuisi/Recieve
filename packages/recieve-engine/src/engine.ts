@@ -164,6 +164,8 @@ export type EngineConfig = {
    * minimum out may sit this far under the full amount. The contract's market floor still applies.
    */
   stableSwapToleranceBps: number;
+  /** Live projects must give an xpub for fresh payout addresses, or opt in to a single address explicitly. */
+  privatePayoutsByDefault: boolean;
   maxPriceImpactBps: number;
   walletQuoteSeconds: number;
   depositQuoteSeconds: number;
@@ -207,6 +209,7 @@ export const DEFAULT_CONFIG: Omit<EngineConfig, "pepper" | "checkoutBase" | "rou
   referralMonths: 12,
   slippageBps: 50,
   stableSwapToleranceBps: 30,
+  privatePayoutsByDefault: true,
   maxPriceImpactBps: 100,
   walletQuoteSeconds: 120,
   depositQuoteSeconds: 900,
@@ -366,7 +369,7 @@ export class RecieveEngine {
 
   /* ---------- merchants ---------- */
 
-  async registerMerchant(input: { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; settlement: { chain: ChainId; symbol: string; address: string }; settlementXpub?: string; referralCode?: string }): Promise<{
+  async registerMerchant(input: { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; settlement: { chain: ChainId; symbol: string; address: string }; settlementXpub?: string; singleAddress?: boolean; referralCode?: string }): Promise<{
     merchant: Merchant;
     apiKey: string;
     webhookSecret: string;
@@ -378,6 +381,11 @@ export class RecieveEngine {
     if (origins.some((o) => o === null)) throw new EngineError("INVALID_REQUEST", "allowed origins must be exact https origins");
     const asset = settlementAsset(input.settlement.chain, input.settlement.symbol);
     if (!isValidPayoutAddress(input.settlement.chain, input.settlement.address)) throw new EngineError("INVALID_REQUEST", "settlement address fails validation");
+    // Live projects get a fresh payout address for every payment unless they choose one address knowingly:
+    // with one address, anyone who pays the business once can follow the money and add up all its sales.
+    if (this.cfg.livemode && this.cfg.privatePayoutsByDefault && input.settlementXpub === undefined && input.singleAddress !== true) {
+      throw new EngineError("INVALID_REQUEST", "give an extended public key (settlement xpub) so each payment goes to a fresh address of yours, or choose a single payout address knowing anyone who pays you can see your other payments");
+    }
     if (input.settlementXpub !== undefined) {
       if (!this.ports.payTo || !this.ports.checkXpub) throw new EngineError("INVALID_REQUEST", "fresh settlement addresses aren't available on this server");
       try {

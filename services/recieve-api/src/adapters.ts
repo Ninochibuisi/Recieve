@@ -134,17 +134,37 @@ export const httpsWebhooks: WebhookTransport = {
  * plugs in behind the same port.
  */
 export class BlocklistScreening implements AddressScreeningPort {
-  private readonly set = new Set<string>();
-  constructor(file: string | null) {
-    if (!file) return;
-    const list = JSON.parse(readFileSync(file, "utf8")) as unknown;
+  private set = new Set<string>();
+  private loadedAt = 0;
+  constructor(
+    private readonly file: string | null,
+    /** Re-read the file this often, so a list refreshed on disk takes effect without a restart. */
+    private readonly refreshMs = 3_600_000,
+  ) {
+    this.load();
+  }
+  private load(): void {
+    this.loadedAt = Date.now();
+    if (!this.file) return;
+    const list = JSON.parse(readFileSync(this.file, "utf8")) as unknown;
     if (!Array.isArray(list)) throw new Error("blocklist must be a JSON array");
-    for (const a of list) if (typeof a === "string") this.set.add(a.toLowerCase());
+    const next = new Set<string>();
+    for (const a of list) if (typeof a === "string") next.add(a.toLowerCase());
+    // A list that suddenly lost most of its entries is more likely broken than cleaned: keep the old one.
+    if (this.set.size > 0 && next.size < this.set.size / 2) throw new Error(`blocklist shrank from ${this.set.size} to ${next.size}; kept the previous list`);
+    this.set = next;
   }
   get size() {
     return this.set.size;
   }
   async isFlagged(_chain: ChainId, address: string) {
+    if (this.file && Date.now() - this.loadedAt > this.refreshMs) {
+      try {
+        this.load();
+      } catch (err) {
+        console.error(`[recieve] sanctions list not refreshed: ${(err as Error).message}`);
+      }
+    }
     return this.set.has(address.toLowerCase());
   }
 }

@@ -13,6 +13,7 @@ const prod = {
   RECIEVE_HOT_ARBITRUM: "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
   RECIEVE_SIGNER_URL: "https://signer.internal",
   RECIEVE_SIGNER_KEY: "s".repeat(40),
+  RECIEVE_BLOCKLIST_FILE: "/etc/recieve/sanctions.json",
   RECIEVE_CHECKOUT_ORIGIN: "https://pay.example.com",
   RECIEVE_DASHBOARD_ORIGIN: "https://desk.example.com",
 };
@@ -30,4 +31,10 @@ test("a private key given as the company wallet branch is refused", () => {
 test("development fills in public test wallets, clearly not for real funds", () => {
   const cfg = loadConfig({});
   assert.ok(Object.keys(cfg.vaultXpubs).length > 0);
+});
+
+test("production refuses to start without a sanctions list", () => {
+  const env = { ...prod } as Record<string, string | undefined>;
+  delete env.RECIEVE_BLOCKLIST_FILE;
+  assert.throws(() => loadConfig(env as NodeJS.ProcessEnv), /RECIEVE_BLOCKLIST_FILE is required/);
 });

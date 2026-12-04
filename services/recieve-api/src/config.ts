@@ -99,6 +99,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (Object.keys(xpubs).length === 0) problems.push("at least one RECIEVE_XPUB_<CHAIN> is required");
     for (const c of Object.keys(hotWallets)) if (!vaultXpubs[c as ChainId]) problems.push(`RECIEVE_VAULT_XPUB_${c.toUpperCase()} is required so each company has its own wallet on ${c}`);
     if (!env.RECIEVE_SIGNER_URL || !env.RECIEVE_SIGNER_KEY) problems.push("RECIEVE_SIGNER_URL and RECIEVE_SIGNER_KEY are required");
+    if (!env.RECIEVE_BLOCKLIST_FILE) problems.push("RECIEVE_BLOCKLIST_FILE is required: a sanctions list of addresses, refreshed at least daily");
     if (!/^https:\/\//.test(env.RECIEVE_CHECKOUT_ORIGIN ?? "")) problems.push("RECIEVE_CHECKOUT_ORIGIN must be an https origin");
     if (!/^https:\/\/[a-z0-9.-]+$/.test(env.RECIEVE_DASHBOARD_ORIGIN ?? "")) problems.push("RECIEVE_DASHBOARD_ORIGIN must be the dashboard's https origin, e.g. https://desk-7k2.senfive.com");
     if (env.RECIEVE_DEV_WEBHOOK_SINK || env.RECIEVE_DEV_CLOCK_OFFSET_MS) problems.push("RECIEVE_DEV_WEBHOOK_SINK and RECIEVE_DEV_CLOCK_OFFSET_MS are for rehearsals only; remove them");

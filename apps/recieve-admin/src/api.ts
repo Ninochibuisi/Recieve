@@ -51,7 +51,7 @@ export type Overview = {
   daily: { day: string; cents: number }[];
 };
 export type Activity = { at: string; action: string; by?: string; project?: string; detail?: string; ip: string };
-export type NewProject = { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: string; symbol: string; address: string; settlementXpub?: string };
+export type NewProject = { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: string; symbol: string; address: string; settlementXpub?: string; singleAddress?: boolean };
 
 let onSignedOut: () => void = () => {};
 export const whenSignedOut = (fn: () => void) => (onSignedOut = fn);

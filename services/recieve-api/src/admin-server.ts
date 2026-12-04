@@ -345,6 +345,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
             symbol: { type: "string", enum: ["USDC", "USDT"] },
             address: { type: "string", maxLength: 100 },
             settlementXpub: { type: "string", maxLength: 120 },
+            singleAddress: { type: "boolean" },
             proof: PROOF,
           },
           ["name", "domain", "webhookUrl", "allowedOrigins", "chain", "symbol", "address", "proof"],
@@ -353,8 +354,8 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     },
     async (req, reply) => {
       await stepUp(req);
-      const b = req.body as { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: ChainId; symbol: string; address: string; settlementXpub?: string };
-      const r = await deps.engine.registerMerchant({ name: b.name, domain: b.domain, webhookUrl: b.webhookUrl, allowedOrigins: b.allowedOrigins, settlement: { chain: b.chain, symbol: b.symbol, address: b.address }, ...(b.settlementXpub ? { settlementXpub: b.settlementXpub } : {}) });
+      const b = req.body as { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: ChainId; symbol: string; address: string; settlementXpub?: string; singleAddress?: boolean };
+      const r = await deps.engine.registerMerchant({ name: b.name, domain: b.domain, webhookUrl: b.webhookUrl, allowedOrigins: b.allowedOrigins, settlement: { chain: b.chain, symbol: b.symbol, address: b.address }, ...(b.settlementXpub ? { settlementXpub: b.settlementXpub } : {}), ...(b.singleAddress ? { singleAddress: true } : {}) });
       await audit(req, "project added", r.merchant.id, `${r.merchant.name}; settles ${b.symbol} on ${b.chain} to ${r.merchant.settlement.address}`);
       return reply.code(201).send({ project: projectView(r.merchant), apiKey: r.apiKey, webhookSecret: r.webhookSecret });
     },

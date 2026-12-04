@@ -3,7 +3,7 @@ import { api, type NewProject as Input } from "../api";
 import { go } from "../App";
 import { Address, Button, Field, SecretReveal, useLoad, useStepUp, useToast } from "../ui";
 
-type Draft = { name: string; domain: string; webhookUrl: string; origins: string; asset: string; address: string; xpub: string };
+type Draft = { name: string; domain: string; webhookUrl: string; origins: string; asset: string; address: string; xpub: string; single: boolean };
 
 const isHttps = (u: string) => {
   try {
@@ -23,7 +23,8 @@ function check(d: Draft) {
   if (origins.length === 0 || origins.some((o) => !isHttps(o) || new URL(o).origin !== o.replace(/\/$/, ""))) e.origins = "Full https origins, like https://shop.example.com, one per line.";
   if (!d.asset) e.asset = "Choose what you want to receive.";
   if (!/^0x[0-9a-fA-F]{40}$/.test(d.address.trim()) && !/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(d.address.trim())) e.address = "That doesn't look like a wallet address for this network.";
-  if (d.xpub && !/^xpub[1-9A-HJ-NP-Za-km-z]{100,115}$/.test(d.xpub.trim())) e.xpub = "An extended public key starts with xpub. Never paste a private key.";
+  if (!d.single && !d.xpub.trim()) e.xpub = "Add your wallet's extended public key, or choose one address for every payment below.";
+  else if (!d.single && !/^xpub[1-9A-HJ-NP-Za-km-z]{100,115}$/.test(d.xpub.trim())) e.xpub = "An extended public key starts with xpub. Never paste a private key.";
   return e;
 }
 
@@ -31,11 +32,10 @@ export function NewProject() {
   const opts = useLoad(() => api.options());
   const stepUp = useStepUp();
   const toast = useToast();
-  const [d, setD] = useState<Draft>({ name: "", domain: "", webhookUrl: "", origins: "", asset: "arbitrum:USDC", address: "", xpub: "" });
+  const [d, setD] = useState<Draft>({ name: "", domain: "", webhookUrl: "", origins: "", asset: "arbitrum:USDC", address: "", xpub: "", single: false });
   const [step, setStep] = useState<"form" | "review">("form");
   const [tried, setTried] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
-  const [advanced, setAdvanced] = useState(false);
   const [created, setCreated] = useState<{ id: string; apiKey: string; webhookSecret: string } | null>(null);
   const errors = useMemo(() => check(d), [d]);
   const show = (k: keyof Draft) => (tried ? (errors[k] ?? null) : null);
@@ -51,7 +51,7 @@ export function NewProject() {
     chain,
     symbol,
     address: d.address.trim(),
-    ...(d.xpub.trim() ? { settlementXpub: d.xpub.trim() } : {}),
+    ...(d.single ? { singleAddress: true } : { settlementXpub: d.xpub.trim() }),
   };
 
   if (created)
@@ -131,14 +131,16 @@ export function NewProject() {
           <Field label={`Your wallet address on ${chainName}`} hint="Paste it from your wallet. Don't type it, and don't copy it from a past transaction." error={show("address")}>
             {(id, dd) => <input id={id} aria-describedby={dd} className="input mono" value={d.address} onChange={set("address")} placeholder="0x…" autoCapitalize="off" autoComplete="off" spellCheck={false} />}
           </Field>
-          <button type="button" className="link left" onClick={() => setAdvanced(!advanced)} aria-expanded={advanced}>
-            {advanced ? "Hide" : "More privacy:"} a fresh address for every payment
-          </button>
-          {advanced ? (
-            <Field label="Wallet extended public key (optional)" hint="With it, each payment lands at a new address of yours, so nobody can add up your income from one address. Public key only; a private key is refused." error={show("xpub")}>
+          {!d.single ? (
+            <Field label="Wallet extended public key" hint="Each payment lands at a new address of yours, so nobody who pays you can see your other payments or add up your income. Public key only; a private key is refused." error={show("xpub")}>
               {(id, dd) => <input id={id} aria-describedby={dd} className="input mono" value={d.xpub} onChange={set("xpub")} placeholder="xpub…" autoCapitalize="off" autoComplete="off" spellCheck={false} />}
             </Field>
           ) : null}
+          <label className="row small">
+            <input type="checkbox" checked={d.single} onChange={(e) => setD({ ...d, single: e.target.checked })} />
+            Send every payment to the address above instead
+          </label>
+          {d.single ? <p className="muted small">Anyone who pays this project once can look up that address and see every other payment to it.</p> : null}
           <div className="row end">
             <Button type="button" onClick={() => go("/projects")}>
               Cancel

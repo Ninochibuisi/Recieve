@@ -230,6 +230,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
             settlement: S.obj({ chain: S.chain, symbol: { type: "string", enum: ["USDC", "USDT"] }, address: { type: "string", maxLength: 100 } }, ["chain", "symbol", "address"]),
             settlement_xpub: { type: "string", minLength: 100, maxLength: 120, pattern: "^xpub[1-9A-HJ-NP-Za-km-z]+$" },
             referral_code: { type: "string", pattern: "^[A-Za-z2-9]{8}$" },
+            single_address: { type: "boolean" },
           },
           ["name", "domain", "webhook_url", "allowed_origins", "settlement"],
         ),
@@ -238,8 +239,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     async (req, reply) => {
       const t = req.headers["x-admin-token"];
       if (!deps.adminToken || typeof t !== "string" || t.length !== deps.adminToken.length || !timingEq(t, deps.adminToken)) throw new EngineError("UNAUTHORIZED", "admin only");
-      const b = req.body as { name: string; domain: string; webhook_url: string; allowed_origins: string[]; settlement: { chain: ChainId; symbol: string; address: string }; settlement_xpub?: string; referral_code?: string };
-      const r = await deps.engine.registerMerchant({ name: b.name, domain: b.domain, webhookUrl: b.webhook_url, allowedOrigins: b.allowed_origins, settlement: b.settlement, ...(b.settlement_xpub ? { settlementXpub: b.settlement_xpub } : {}), ...(b.referral_code ? { referralCode: b.referral_code } : {}) });
+      const b = req.body as { name: string; domain: string; webhook_url: string; allowed_origins: string[]; settlement: { chain: ChainId; symbol: string; address: string }; settlement_xpub?: string; referral_code?: string; single_address?: boolean };
+      const r = await deps.engine.registerMerchant({ name: b.name, domain: b.domain, webhookUrl: b.webhook_url, allowedOrigins: b.allowed_origins, settlement: b.settlement, ...(b.settlement_xpub ? { settlementXpub: b.settlement_xpub } : {}), ...(b.referral_code ? { referralCode: b.referral_code } : {}), ...(b.single_address ? { singleAddress: true } : {}) });
       return reply.code(201).send({ id: r.merchant.id, api_key: r.apiKey, webhook_secret: r.webhookSecret, note: "Shown once. Store them in your server's secret manager." });
     },
   );

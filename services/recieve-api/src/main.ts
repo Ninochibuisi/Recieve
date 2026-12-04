@@ -61,7 +61,10 @@ async function main() {
     factory: (chain: ChainId) => cfg.tunnels[chain] ?? null,
   };
   const screening = new BlocklistScreening(cfg.blocklistFile);
-  if (screening.size === 0) console.warn("[recieve] no sanctions list loaded (RECIEVE_BLOCKLIST_FILE)");
+  if (screening.size === 0) {
+    if (cfg.production) throw new Error("refusing to start: the sanctions list in RECIEVE_BLOCKLIST_FILE is empty");
+    console.warn("[recieve] no sanctions list loaded (RECIEVE_BLOCKLIST_FILE)");
+  }
 
   const ports = {
     clock: { now },
