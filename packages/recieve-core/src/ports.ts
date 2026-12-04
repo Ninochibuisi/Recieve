@@ -49,7 +49,11 @@ export interface SignerPort {
    * wallet branch. The signer derives that index itself and refuses the swap
    * if the recipient isn't it. Without `vault`, the shared wallet.
    */
-  convert(request: { idempotencyKey: string; chain: ChainId; from: Token; to: Token; amountIn: bigint; minOut: bigint; recipient: string; vault?: number }): Promise<{ txHash: string }>;
+  /**
+   * Converts a payment where it landed. `source` is the deposit address holding it and its index under the
+   * deposit key, so the signer can derive that one address's key and nothing else.
+   */
+  convert(request: { idempotencyKey: string; chain: ChainId; from: Token; to: Token; amountIn: bigint; minOut: bigint; recipient: string; vault?: number; source?: { address: string; index: number } }): Promise<{ txHash: string }>;
   forward(plan: ForwardPlan): Promise<{ txHash: string }>;
   /**
    * Tunnel payments: asks the relayer key (network fees only, it holds no
@@ -68,4 +72,6 @@ export type TunnelIntent = { ref: string; merchant: string; token: string };
 export interface TunnelPort {
   /** The one-time forwarder address for this intent on `chain`, or null when the chain has no tunnel. */
   address(chain: ChainId, intent: TunnelIntent): string | null;
+  /** The factory that makes forwarders on `chain`. The merchant needs it, with the intent, to take back a wrong coin. */
+  factory?(chain: ChainId): string | null;
 }

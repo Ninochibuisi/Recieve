@@ -37,7 +37,7 @@ test("the codec keeps big integers and dates exact", () => {
 
 test("Postgres: wallet payment end to end, merchant notified once", async () => {
   const { store } = await sqlStore();
-  const w = await world({ store });
+  const w = await world({ store, aged: true });
   const s = await newCheckout(w);
   await w.engine.quote(s.client_token, { chain: "arbitrum", token: NATIVE, mode: "wallet" });
   await w.engine.ingestRouterEvent(routerEvent(s.id, { depth: 300 }));
@@ -92,7 +92,7 @@ test("Postgres: a stale save is refused (optimistic locking)", async () => {
 
 test("Postgres: two workers racing on one payment settle it once and notify once", async () => {
   const { store } = await sqlStore();
-  const w1 = await world({ store });
+  const w1 = await world({ store, aged: true });
   const s = await newCheckout(w1);
   await w1.engine.quote(s.client_token, { chain: "arbitrum", token: NATIVE, mode: "wallet" });
   await w1.engine.ingestRouterEvent(routerEvent(s.id, { depth: 300 }));

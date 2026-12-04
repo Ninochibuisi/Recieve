@@ -113,3 +113,50 @@ test("a checkout paid in the network's own coin never gets a forwarder, which co
   assert.equal(s.tunnel, undefined);
   assert.notEqual(c.address, tunnelAddr(s.ref));
 });
+
+test("switching from a token to the network's own coin never reuses the forwarder, and switching back does", async () => {
+  const w = await world({ tunnel: true, allocate: () => "0x1111111111111111111111111111111111111111" });
+  w.advance(25 * 3600_000);
+  const c = await checkout(w);
+  const s0 = (await w.engine.session(c.id))!;
+  assert.equal(c.address, tunnelAddr(s0.ref));
+  const eth = await w.engine.quote(c.token, { chain: "arbitrum", token: NATIVE, mode: "deposit" });
+  assert.notEqual(eth.quote!.depositAddress, c.address, "ETH sent to a forwarder could never be moved");
+  assert.equal((await w.engine.session(c.id))!.tunnel, undefined);
+  const back = await w.engine.quote(c.token, { chain: "arbitrum", token: usdcArb.address, mode: "deposit" });
+  assert.equal(back.quote!.depositAddress, c.address, "the same checkout always has the same forwarder");
+});
+
+test("a wallet payment waits out a just-added payout address, like a forwarder", async () => {
+  const w = await world({ tunnel: true });
+  const s = await w.engine.createSession(w.reg.apiKey, { amount_cents: 2_500, reference: "Order 7" }, "idem-wallet-wait");
+  await assert.rejects(w.engine.quote(s.client_token, { chain: "arbitrum", token: usdcArb.address, mode: "wallet" }), /Send to an address instead/);
+  const held = await w.engine.quote(s.client_token, { chain: "arbitrum", token: usdcArb.address, mode: "deposit" });
+  assert.ok(held.quote?.depositAddress, "paying to an address still works; that money is held");
+  w.advance(25 * 3600_000);
+  const s2 = await w.engine.createSession(w.reg.apiKey, { amount_cents: 2_500, reference: "Order 8" }, "idem-wallet-ok");
+  assert.equal((await w.engine.quote(s2.client_token, { chain: "arbitrum", token: usdcArb.address, mode: "wallet" })).state, "awaiting_payment");
+});
+
+test("the merchant can see the forwarder's details, in the session and in every webhook, to take back a wrong coin", async () => {
+  const w = await world({ tunnel: true });
+  w.advance(25 * 3600_000);
+  const c = await checkout(w);
+  const s = (await w.engine.session(c.id))!;
+  assert.deepEqual(w.engine.forwarderOf(s), { chain: "arbitrum", address: c.address, factory: null, ref: s.ref, payout_address: MERCHANT_ADDR, token: usdcArb.address });
+  await w.engine.ingestDeposit("arbitrum", c.address, deposit({ txHash: "0xpay9", token: usdcArb.address, amount: c.payAmount, senders: [PAYER], depth: 1, seenAt: w.now() }));
+  await w.engine.tick();
+  const hook = w.sent.map((x) => JSON.parse(x.body) as { data: { forwarder?: { ref: string } } }).find((e) => e.data.forwarder);
+  assert.equal(hook?.data.forwarder?.ref, s.ref);
+});
+
+test("a conversion from an ordinary deposit address names that address and its key index for the signer", async () => {
+  const w = await world({ allocate: () => "0x2222222222222222222222222222222222222222" });
+  const s = await w.engine.createSession(w.reg.apiKey, { amount_cents: 12_900, reference: "Order 9" }, "idem-source");
+  const q = await w.engine.quote(s.client_token, { chain: "arbitrum", token: usdtArb.address, mode: "deposit" });
+  const at = q.quote!.depositAddress!;
+  await w.engine.ingestDeposit("arbitrum", at, deposit({ txHash: "0xpay10", token: usdtArb.address, amount: BigInt(q.quote!.payAmount), senders: [PAYER], depth: 300, seenAt: w.now() }));
+  await w.engine.tick();
+  assert.equal(w.convertCalls.length, 1);
+  assert.deepEqual(w.convertCalls[0]!.source, { address: at, index: 1 });
+});

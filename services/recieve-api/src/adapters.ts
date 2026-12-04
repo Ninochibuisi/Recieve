@@ -46,9 +46,10 @@ export class HttpSigner implements SignerPort {
     return { txHash: json.txHash };
   }
 
-  convert(r: { idempotencyKey: string; chain: ChainId; from: Token; to: Token; amountIn: bigint; minOut: bigint; recipient: string; vault?: number }) {
-    // The signer derives the company wallet at `vault` itself and refuses a swap paying anywhere else.
-    const intent = { idempotencyKey: r.idempotencyKey, chain: r.chain, from: r.from.address, to: r.to.address, amountIn: r.amountIn, minOut: r.minOut, recipient: r.recipient, vault: r.vault ?? null };
+  convert(r: { idempotencyKey: string; chain: ChainId; from: Token; to: Token; amountIn: bigint; minOut: bigint; recipient: string; vault?: number; source?: { address: string; index: number } }) {
+    // The signer derives the company wallet at `vault` itself and refuses a swap paying anywhere else. It signs
+    // from `source`, the deposit address that holds the payment, after deriving it from `index` and checking it matches.
+    const intent = { idempotencyKey: r.idempotencyKey, chain: r.chain, from: r.from.address, to: r.to.address, amountIn: r.amountIn, minOut: r.minOut, recipient: r.recipient, vault: r.vault ?? null, source: r.source ?? null };
     if (!this.prepare) return this.post("/v1/convert", intent);
     return this.prepare(r).then((tx) => this.post("/v1/convert", { ...intent, tx }));
   }

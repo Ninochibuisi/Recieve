@@ -56,7 +56,10 @@ async function main() {
     return buildFlushTx(rpc, factory, r);
   };
   const signer = cfg.signerUrl && cfg.signerKey ? new HttpSigner(cfg.signerUrl, cfg.signerKey, fetch, prepareSwap, prepareFlush) : new RefusingSigner();
-  const tunnel = { address: (chain: ChainId, intent: { ref: string; merchant: string; token: string }) => (cfg.tunnels[chain] && rpcs[chain] ? forwarderAddress(cfg.tunnels[chain] as string, intent) : null) };
+  const tunnel = {
+    address: (chain: ChainId, intent: { ref: string; merchant: string; token: string }) => (cfg.tunnels[chain] && rpcs[chain] ? forwarderAddress(cfg.tunnels[chain] as string, intent) : null),
+    factory: (chain: ChainId) => cfg.tunnels[chain] ?? null,
+  };
   const screening = new BlocklistScreening(cfg.blocklistFile);
   if (screening.size === 0) console.warn("[recieve] no sanctions list loaded (RECIEVE_BLOCKLIST_FILE)");
 

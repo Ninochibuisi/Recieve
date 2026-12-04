@@ -200,6 +200,21 @@ Your money leaves your own Recieve wallet after a random wait of 30 minutes to 6
 
 Where Recieve runs the tunnel on your chain, the money doesn't wait: it goes from the customer's payment address straight to your wallet in one transfer, with no batch. Those events carry `"direct": true` and no batch fields. The fee is 0.5% either way.
 
+### A coin sent to the wrong place
+
+A checkout paid through the tunnel has its own one-time payment address, made by a contract that can only ever pay you. If a customer sends a coin there that can't be converted, you can take it back yourself. `GET /v1/sessions/{id}` and every webhook for that checkout carry what you need:
+
+```json
+"forwarder": { "chain": "arbitrum", "address": "0x...", "factory": "0x...", "ref": "0x...",
+  "payout_address": "0x...", "token": "0x..." }
+```
+
+From your payout wallet, call `rescue((ref, payout_address, token), coin)` on `factory`. The coin goes to your payout address, less the 0.5% fee. Nobody else can call it. Checkouts paid without the tunnel have `"forwarder": null`.
+
+### Wallet payments and a new payout address
+
+When you change your payout address, it waits 24 hours before money goes straight to it. During that time customers can still pay by sending to an address (that money is held and sent on once the wait ends), but paying from a connected wallet is turned off for your checkouts.
+
 `amount` is this order's part. `batch_amount` is what the transfer carried in total; it equals the sum of `amount` over the orders with the same `batch_id`. Fulfil on `checkout.session.completed` as before: batching only changes when the money reaches you, not when the payment is final.
 
 ## Privacy

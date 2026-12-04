@@ -19,7 +19,7 @@ test("records are encrypted at rest: a database dump shows no references, names 
   const sealer = new AesGcmSealer([["k1", randomBytes(32)]]);
   const store = new SqlStore(pglite(db), sealer);
   await store.migrate();
-  const w = await world({ store });
+  const w = await world({ store, aged: true });
   const s = await w.engine.createSession(w.reg.apiKey, { amount_cents: 12_900, reference: "Order SECRET-1042 for Jane" }, "order-SECRET-1042");
   // a deposit address is handed out, then the customer pays from their wallet instead
   const d = await w.engine.quote(s.client_token, { chain: "arbitrum", token: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", mode: "deposit" });
@@ -66,7 +66,7 @@ test("payout records are encrypted too", async () => {
 });
 
 test("each payment can settle to a fresh address of the merchant's, so revenue can't be added up on chain", async () => {
-  const w = await world();
+  const w = await world({ aged: true });
   const ports = (w.engine as unknown as { ports: { payTo?: unknown } }).ports;
   let i = 0;
   const fresh = ["0x976EA74026E726554dB657fA54763abd0C3a0aa9", "0x14dC79964da2C08b23698B3D3cc7Ca32193d9955"];

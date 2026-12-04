@@ -47,7 +47,7 @@ test("the checkout link carries its token in the fragment, which browsers never 
 /* ---------- wallet mode, end to end ---------- */
 
 test("wallet mode: quote, payment confirms on the real router, merchant notified with a signed webhook", async () => {
-  const w = await world();
+  const w = await world({ aged: true });
   const s = await newCheckout(w);
   const q = await w.engine.quote(s.client_token, { chain: "arbitrum", token: NATIVE, mode: "wallet" });
   assert.equal(q.state, "awaiting_payment");
@@ -76,7 +76,7 @@ test("wallet mode: quote, payment confirms on the real router, merchant notified
 });
 
 test("wallet mode: a look-alike event from another contract never settles", async () => {
-  const w = await world();
+  const w = await world({ aged: true });
   const s = await newCheckout(w);
   await w.engine.quote(s.client_token, { chain: "arbitrum", token: NATIVE, mode: "wallet" });
   await w.engine.ingestRouterEvent(routerEvent(s.id, { emitter: "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0", depth: 999 }));
@@ -87,7 +87,7 @@ test("wallet mode: a look-alike event from another contract never settles", asyn
 });
 
 test("wallet mode: paying twice raises a refund for the second payment", async () => {
-  const w = await world();
+  const w = await world({ aged: true });
   const s = await newCheckout(w);
   await w.engine.quote(s.client_token, { chain: "arbitrum", token: NATIVE, mode: "wallet" });
   await w.engine.ingestRouterEvent(routerEvent(s.id, { depth: 400 }));
@@ -202,7 +202,7 @@ test("quotes are refused for unsupported combinations with a plain reason", asyn
 /* ---------- webhook delivery safety ---------- */
 
 test("webhooks are never sent to a host that resolves to a private address", async () => {
-  const w = await world({ privateWebhookIp: true });
+  const w = await world({ privateWebhookIp: true, aged: true });
   const s = await newCheckout(w);
   await w.engine.quote(s.client_token, { chain: "arbitrum", token: NATIVE, mode: "wallet" });
   await w.engine.ingestRouterEvent(routerEvent(s.id, { depth: 300 }));
@@ -214,7 +214,7 @@ test("webhooks are never sent to a host that resolves to a private address", asy
 });
 
 test("failed webhooks retry with back-off and give up after about three days", async () => {
-  const w = await world({ webhookStatus: 500 });
+  const w = await world({ webhookStatus: 500, aged: true });
   const s = await newCheckout(w);
   await w.engine.quote(s.client_token, { chain: "arbitrum", token: NATIVE, mode: "wallet" });
   await w.engine.ingestRouterEvent(routerEvent(s.id, { depth: 300 }));

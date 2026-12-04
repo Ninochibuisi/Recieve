@@ -17,7 +17,7 @@ export const usdcArb = settlementAsset("arbitrum", "USDC");
 export const usdtTron = settlementAsset("tron", "USDT");
 export const ethArb = findVerified("arbitrum", NATIVE) as Token;
 
-export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: number; flagged?: string[]; signerFails?: boolean; store?: EngineStore; allocate?: () => string; vaults?: boolean; tunnel?: boolean; delay?: [number, number]; float?: () => number } = {}) {
+export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: number; flagged?: string[]; signerFails?: boolean; store?: EngineStore; allocate?: () => string; vaults?: boolean; tunnel?: boolean; delay?: [number, number]; float?: () => number; aged?: boolean } = {}) {
   let t = new Date("2026-12-02T12:00:00Z").getTime();
   let n = 0;
   const sent: { url: string; headers: Record<string, string>; body: string }[] = [];
@@ -92,6 +92,8 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
     allowedOrigins: ["https://northwind.example"],
     settlement: { chain: "arbitrum", symbol: "USDC", address: MERCHANT_ADDR },
   });
+  // A merchant whose payout address is past its 24-hour wait, as most are.
+  if (opts.aged) t += 25 * 3600_000;
   return {
     engine,
     reg,

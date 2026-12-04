@@ -253,6 +253,8 @@ export type Session = {
   tunnel?: { chain: ChainId; intent: TunnelIntent; transfers: ChainTransfer[] };
   /** "chain:address" of the deposit address, once one is assigned. */
   depositKey?: string;
+  /** Index of the deposit address under the deposit key, so the signer can derive its key to move the payment. */
+  depositIndex?: number;
   quote?: SessionQuote;
   deposits: DepositTransfer[];
   routerEvents: RouterPaidEvent[];
@@ -605,6 +607,9 @@ export class RecieveEngine {
     if (pick.mode === "wallet" && (!c.walletMode || !this.cfg.routers[pick.chain])) throw new EngineError("QUOTE_REFUSED", "Paying from a connected wallet isn't available on this network. Send to an address instead.");
     if (!isCheckoutChain(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This network isn't available for payments. Pick another one.");
     const m = (await this.store.getMerchant(s.merchantId)) as Merchant;
+    // A wallet payment goes straight to the payout address in the customer's own transaction, so it waits out
+    // a just-changed address exactly like a forwarder does. Paying to an address still works: that money is held.
+    if (pick.mode === "wallet" && !canForwardTo(m.settlement, now)) throw new EngineError("QUOTE_REFUSED", "Paying from a connected wallet isn't available for this checkout right now. Send to an address instead.");
     // A forwarder only passes tokens on: a native coin sent to one could never be moved.
     const tunnel = pick.mode === "deposit" && pick.token !== NATIVE ? this.tunnelIntent(s, m, pick.chain, now) : null;
     if (pick.mode === "deposit" && !tunnel && !this.walletFor(pick.chain, s.vault)) throw new EngineError("QUOTE_REFUSED", "This network isn't available right now. Try another one.");
@@ -644,13 +649,23 @@ export class RecieveEngine {
 
     const q: SessionQuote = { mode: pick.mode, token: payToken, payAmount: r.quote.payAmount, minOut: r.quote.minOut, expiresAt: r.quote.expiresAt };
     if (pick.mode === "deposit") {
-      // Reuse the address if this session already has one on this chain.
-      const existing = s.quote?.mode === "deposit" && s.quote.token.chain === pick.chain ? s.quote.depositAddress : undefined;
+      // Reuse the address if this session already has one on this chain of the same kind. A forwarder can only
+      // pass tokens on, so switching to the native coin (or back) must never reuse the other kind's address.
+      const sameKind = tunnel ? s.tunnel?.chain === pick.chain : !s.tunnel;
+      const existing = s.quote?.mode === "deposit" && s.quote.token.chain === pick.chain && sameKind ? s.quote.depositAddress : undefined;
       // Through the tunnel the address is the checkout's own forwarder, worked out from the contract.
-      const address = existing ?? (tunnel ? (this.ports.tunnel?.address(pick.chain, tunnel) as string) : (await this.ports.deposits.allocate(pick.chain, s.id)).address);
-      if (!existing) {
-        if (tunnel) s.tunnel = { chain: pick.chain, intent: tunnel, transfers: [] };
-        else delete s.tunnel;
+      let address = existing;
+      if (!address) {
+        if (tunnel) {
+          address = this.ports.tunnel?.address(pick.chain, tunnel) as string;
+          s.tunnel = { chain: pick.chain, intent: tunnel, transfers: [] };
+          delete s.depositIndex;
+        } else {
+          const fresh = await this.ports.deposits.allocate(pick.chain, s.id);
+          address = fresh.address;
+          s.depositIndex = fresh.derivationIndex;
+          delete s.tunnel;
+        }
       }
       // One address, one checkout, ever. The database refuses a second owner too; this says why.
       const owner = await this.store.sessionIdBy("deposit", `${pick.chain}:${normalizeKey(pick.chain, address)}`);
@@ -1005,7 +1020,8 @@ export class RecieveEngine {
     try {
       const w = this.wallet(q.token.chain, s.vault);
       if (!w) throw new Error(`no wallet on ${q.token.chain}`);
-      const { txHash } = await this.ports.signer.convert({ idempotencyKey: `convert:${s.id}`, chain: q.token.chain, from: q.token, to: s.settlementToken, amountIn: conv.amountIn, minOut, recipient: w.address, ...(w.vault !== undefined ? { vault: w.vault } : {}) });
+      const source = q.depositAddress && s.depositIndex !== undefined ? { source: { address: q.depositAddress, index: s.depositIndex } } : {};
+      const { txHash } = await this.ports.signer.convert({ idempotencyKey: `convert:${s.id}`, chain: q.token.chain, from: q.token, to: s.settlementToken, amountIn: conv.amountIn, minOut, recipient: w.address, ...(w.vault !== undefined ? { vault: w.vault } : {}), ...source });
       conv.hashes.push(txHash);
       this.apply(s, "conversion_started");
     } catch (err) {
@@ -1224,6 +1240,17 @@ export class RecieveEngine {
     return true;
   }
 
+  /**
+   * The checkout's one-time forwarder, when it has one: everything the merchant needs to call the factory
+   * themselves, for example to take back a coin that was sent there by mistake. Only the merchant's own
+   * payout address can receive anything from it.
+   */
+  forwarderOf(s: Session): { chain: ChainId; address: string | null; factory: string | null; ref: string; payout_address: string; token: string } | null {
+    const t = s.tunnel;
+    if (!t) return null;
+    return { chain: t.chain, address: this.ports.tunnel?.address(t.chain, t.intent) ?? null, factory: this.ports.tunnel?.factory?.(t.chain) ?? null, ref: t.intent.ref, payout_address: t.intent.merchant, token: t.intent.token };
+  }
+
   private emit(s: Session, type: WebhookEventType, data: Record<string, unknown>): void {
     const now = this.ports.clock.now();
     const event: WebhookEvent = {
@@ -1231,7 +1258,7 @@ export class RecieveEngine {
       type,
       created: Math.floor(now.getTime() / 1000),
       livemode: this.cfg.livemode,
-      data: { session_id: s.id, reference: s.reference, amount_cents: s.amountCents, ...data },
+      data: { session_id: s.id, reference: s.reference, amount_cents: s.amountCents, ...(s.tunnel ? { forwarder: this.forwarderOf(s) } : {}), ...data },
     };
     const out = this.pending.get(s);
     if (!out) throw new Error("events can only be raised while a session is being changed");

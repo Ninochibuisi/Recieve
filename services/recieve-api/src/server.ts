@@ -249,7 +249,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   app.get("/v1/sessions/:id", { schema: { params: S.obj({ id: S.id }, ["id"]) } }, async (req) => {
     const s = await deps.engine.getSession(bearer(req), (req.params as { id: string }).id);
-    return out({ id: s.id, state: s.state, amount_cents: s.amountCents, reference: s.reference, created_at: s.createdAt, expires_at: s.expiresAt, payment: s.payment ?? null, paid_with: s.quote ? { chain: s.quote.token.chain, symbol: s.quote.token.symbol, amount: s.quote.payAmount } : null });
+    return out({ id: s.id, state: s.state, amount_cents: s.amountCents, reference: s.reference, created_at: s.createdAt, expires_at: s.expiresAt, payment: s.payment ?? null, paid_with: s.quote ? { chain: s.quote.token.chain, symbol: s.quote.token.symbol, amount: s.quote.payAmount } : null, forwarder: deps.engine.forwarderOf(s) });
   });
 
   /* ----- sending: payouts ----- */

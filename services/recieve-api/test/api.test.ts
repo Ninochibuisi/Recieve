@@ -99,6 +99,7 @@ test("paying from a wallet: the server hands back one exact approval and the rou
   const usdc = "0xaf88d065e77c8cC2239327C5EDb3A432268e5831";
   const h = await harness({ wallet: true });
   const m = await h.merchant();
+  h.advance(25 * 3600_000); // past the payout address wait: wallet payments go straight to it
   const s = await h.session(m.api_key);
   const headers = { "x-checkout-token": s.client_token };
 
