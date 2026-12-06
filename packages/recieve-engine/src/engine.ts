@@ -59,6 +59,7 @@ import {
   signWebhook,
   splitFee,
   take,
+  BoundedMap,
   transition,
   verifyApiKey,
   FEE_BPS,
@@ -374,8 +375,8 @@ export type CheckoutView = {
 export class RecieveEngine {
   private readonly cfg: EngineConfig;
   // Per worker, not shared: rate-limit counters and the screening cache.
-  private readonly buckets = new Map<string, Bucket>();
-  private readonly flaggedCache = new Map<string, boolean>();
+  private readonly buckets = new BoundedMap<string, Bucket>(200_000);
+  private readonly flaggedCache = new BoundedMap<string, boolean>(50_000);
   /** Events raised while a session is being changed; saved with it. */
   private readonly pending = new WeakMap<Session, Outbox[]>();
 

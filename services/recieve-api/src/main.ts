@@ -4,7 +4,7 @@
  *   deposits and top-ups, and confirm our own outgoing transfers by hash.
  */
 import { randomBytes } from "node:crypto";
-import { CHAINS, NATIVE, VERIFIED_TOKENS, sameAddress, type ChainId, type Token } from "@recieve/core";
+import { CHAINS, FailureGuard, FallbackFailureStore, NATIVE, SIGN_IN_RULES, VERIFIED_TOKENS, sameAddress, type ChainId, type Token } from "@recieve/core";
 import { CatalogScreening, DEFAULT_ENDPOINTS, LivePrices, OnChainRoutes, ChainWatcher, RouterWatcher, XpubAddresses, buildFlushTx, buildSwap, buildWalletTx, defaultRpcs, forwarderAddress, quoteExactIn, transfersInTx } from "@recieve/chain";
 import { RecieveEngine, PayoutService } from "@recieve/engine";
 import { BlocklistScreening, HttpSigner, RefusingSigner, dnsResolver, httpsWebhooks } from "./adapters.js";
@@ -17,7 +17,7 @@ import { buildServer } from "./server.js";
 
 async function main() {
   const cfg = loadConfig();
-  const { store, payoutStore, counter, owner, payTo, checkXpub, vaults, where, encrypted } = await openRuntime(cfg);
+  const { store, payoutStore, counter, owner, failures, payTo, checkXpub, vaults, where, encrypted } = await openRuntime(cfg);
   console.log(`[recieve] records in ${where}; encrypted at rest: ${encrypted ? "yes" : "no (set RECIEVE_DATA_KEY)"}`);
 
   const rpcs = defaultRpcs({ ...DEFAULT_ENDPOINTS, ...cfg.rpcs });
@@ -129,6 +129,17 @@ async function main() {
   if (!adminToken) console.log("[recieve] onboarding over HTTP is off; add projects with: pnpm recieve projects add");
   console.log(`[recieve] receiving on: ${evmWatched.join(", ") || "none"}; wallet payments on: ${Object.keys(cfg.routers).join(", ") || "none (router not deployed)"}`);
 
+  /* ---------- sign-in limits shared by every server; local memory if the database can't be reached ---------- */
+  let lastLimitError = 0;
+  const signInGuard = new FailureGuard(
+    new FallbackFailureStore(failures, undefined, (e) => {
+      if (Date.now() - lastLimitError > 60_000) console.error("[recieve] shared sign-in limits unreachable; limiting from this server's memory", e);
+      lastLimitError = Date.now();
+    }),
+    SIGN_IN_RULES,
+  );
+  setInterval(() => void failures.prune(Date.now(), 24 * 60 * 60_000).catch(() => {}), 60 * 60_000).unref();
+
   /* ---------- owner dashboard (its own origin; the listener stays on this machine) ---------- */
   let admin: Awaited<ReturnType<typeof buildAdminServer>> | null = null;
   if ((await owner.list()).length) {
@@ -137,7 +148,7 @@ async function main() {
     admin = buildAdminServer({
       engine,
       payouts,
-      auth: new OwnerAuth(owner, { origin: cfg.admin.origin, rpID: cfg.admin.rpID, rpName: "Recieve" }, alerts),
+      auth: new OwnerAuth(owner, { origin: cfg.admin.origin, rpID: cfg.admin.rpID, rpName: "Recieve" }, alerts, Date.now, signInGuard),
       owner,
       dist: process.env.RECIEVE_ADMIN_DIST || new URL("../../../apps/recieve-admin/dist", import.meta.url).pathname,
       publicUrl: process.env.RECIEVE_PUBLIC_URL || cfg.checkoutOrigin,

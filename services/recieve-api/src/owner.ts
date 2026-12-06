@@ -15,9 +15,13 @@
  *    (a single-use proof, valid two minutes, bound to the session).
  *  - Changing the recovery address needs a passkey touch or an authenticator
  *    code; changing passkeys or recovery codes needs a passkey touch.
- *  - Attempts are limited per address and overall; a burst of failures locks
- *    sign-in for everyone for 15 minutes. Sessions live in memory, are stored
- *    as hashes and end after 30 idle minutes or 12 hours.
+ *  - Failed attempts slow down the address they come from (IPv6 by /64, /56
+ *    and /48), with delays that double up to 15 minutes. Nothing ever locks
+ *    an account or sign-in as a whole, so an attacker can't lock owners out;
+ *    a surge of failures alerts the owners instead. Recovery, which includes
+ *    a 6-digit code, is also slowed per email across all addresses. Counts can
+ *    live in Postgres so every server shares them. Sessions live in memory,
+ *    are stored as hashes and end after 30 idle minutes or 12 hours.
  */
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import {
@@ -31,6 +35,7 @@ import {
   type RegistrationResponseJSON,
 } from "@simplewebauthn/server";
 import type { Sealer, SqlClient } from "@recieve/engine";
+import { FailureGuard, MemoryFailureStore, SIGN_IN_RULES } from "@recieve/core";
 
 export const MAX_OWNERS = 2;
 
@@ -221,10 +226,21 @@ export const NO_ALERTS: Notifier = { send: async () => {} };
 
 /* ---------- sign-in, sessions, proofs ---------- */
 
+/** "a few seconds", "2 minutes": a wait in words for the person waiting. */
+export function waitWords(ms: number): string {
+  const s = Math.ceil(ms / 1000);
+  if (s < 10) return "a few seconds";
+  if (s < 60) return `${s} seconds`;
+  const m = Math.ceil(s / 60);
+  return m === 1 ? "a minute" : `${m} minutes`;
+}
+
 const IDLE_MS = 30 * 60_000;
 const MAX_MS = 12 * 60 * 60_000;
 const RECOVERY_MS = 15 * 60_000;
-const WINDOW_MS = 15 * 60_000;
+const SURGE_WINDOW_MS = 15 * 60_000;
+const SURGE_FAILURES = 20;
+const SURGE_ALERT_EVERY_MS = 60 * 60_000;
 const FLOW_MS = 3 * 60_000;
 const PROOF_MS = 2 * 60_000;
 const MAX_FLOWS = 2_000;
@@ -240,9 +256,7 @@ export class OwnerAuth {
   private sessions = new Map<string, OwnerSession>();
   private flows = new Map<string, Flow>();
   private proofs = new Map<string, { session: string; expires: number }>();
-  private attempts = new Map<string, number[]>();
-  private failures: number[] = [];
-  private lockedUntil = 0;
+  private surge = { start: 0, count: 0, alertedAt: -Infinity };
   private readonly decoyKey = randomBytes(32);
 
   constructor(
@@ -250,22 +264,37 @@ export class OwnerAuth {
     readonly rp: RelyingParty,
     private readonly notifier: Notifier = NO_ALERTS,
     private readonly clock: () => number = Date.now,
+    private readonly guard: FailureGuard = new FailureGuard(new MemoryFailureStore(), SIGN_IN_RULES, clock),
   ) {}
 
   /* ----- rate limits ----- */
 
-  private gate(ip: string): Refused | null {
-    const now = this.clock();
-    if (now < this.lockedUntil) return { refused: "Sign-in is locked for a few minutes after too many failed attempts.", retryAfterMs: this.lockedUntil - now };
-    const mine = (this.attempts.get(ip) ?? []).filter((t) => now - t < WINDOW_MS);
-    if (mine.length >= 5) return { refused: "Too many attempts from here. Try again in 15 minutes.", retryAfterMs: WINDOW_MS - (now - (mine[0] as number)) };
-    return null;
+  /** Refuses only this source (and, for steps with a 6-digit code, this account) while its delay runs. */
+  private async gate(ip: string, account?: string): Promise<Refused | null> {
+    const wait = await this.guard.wait(ip, account);
+    return wait > 0 ? { refused: `Too many tries from here. Try again in ${waitWords(wait)}.`, retryAfterMs: wait } : null;
   }
-  private failed(ip: string) {
+  private async failed(ip: string, account?: string): Promise<void> {
+    await this.guard.failed(ip, account);
     const now = this.clock();
-    this.attempts.set(ip, [...(this.attempts.get(ip) ?? []).filter((t) => now - t < WINDOW_MS), now]);
-    this.failures = [...this.failures.filter((t) => now - t < WINDOW_MS), now];
-    if (this.failures.length >= 20) this.lockedUntil = now + WINDOW_MS;
+    if (now - this.surge.start >= SURGE_WINDOW_MS) this.surge = { ...this.surge, start: now, count: 0 };
+    this.surge.count++;
+    if (this.surge.count >= SURGE_FAILURES && now - this.surge.alertedAt >= SURGE_ALERT_EVERY_MS) {
+      this.surge.alertedAt = now;
+      void this.alertAll(
+        "Many failed sign-ins on your Recieve dashboard",
+        `There were ${this.surge.count} failed sign-in attempts in the last 15 minutes. Nothing is locked: you can still sign in with your passkey, and each address trying is slowed down. If this continues, tighten the firewall in front of the dashboard.`,
+      );
+    }
+  }
+  private async alertAll(subject: string, text: string): Promise<void> {
+    try {
+      const owners = await this.store.list();
+      const to = [...new Set(owners.flatMap((o) => [o.email, ...(o.recoveryEmail ? [o.recoveryEmail] : [])]))];
+      if (to.length) await this.notifier.send(to, subject, text);
+    } catch {
+      /* alerts never block sign-in */
+    }
   }
 
   private newFlow(f: Omit<Flow, "expires">): string {
@@ -303,7 +332,7 @@ export class OwnerAuth {
    * can't be used to find owners.
    */
   async loginOptions(ip: string, emailIn: string): Promise<{ flow: string; options: PublicKeyCredentialRequestOptionsJSON } | Refused> {
-    const g = this.gate(ip);
+    const g = await this.gate(ip);
     if (g) return g;
     const email = normalizeEmail(String(emailIn));
     const o = validEmail(email) ? await this.store.byEmail(email) : null;
@@ -313,16 +342,16 @@ export class OwnerAuth {
   }
 
   async loginFinish(ip: string, flowId: unknown, response: AuthenticationResponseJSON): Promise<{ token: string; owner: OwnerRecord } | Refused> {
-    const g = this.gate(ip);
+    const g = await this.gate(ip);
     if (g) return g;
     const f = this.takeFlow(flowId, "login");
     const o = f?.ownerId ? await this.store.byId(f.ownerId) : null;
     const ok = o && f ? await this.verifyAssertion(o, f.challenge, response) : false;
     if (!o || !ok) {
-      this.failed(ip);
+      await this.failed(ip);
       return { refused: "That passkey wasn't accepted. Try again." };
     }
-    this.attempts.delete(ip);
+    await this.guard.succeeded(ip);
     this.alert(o, "New sign-in to your Recieve dashboard", `Someone signed in to the Recieve owner dashboard as ${o.email} with a passkey, from ${ip}, at ${new Date(this.clock()).toUTCString()}.`);
     return { token: this.startSession(o, "full"), owner: o };
   }
@@ -401,11 +430,11 @@ export class OwnerAuth {
 
   /** First passkey, from the one-time link the server printed. */
   async enrollOptions(ip: string, token: unknown): Promise<{ flow: string; email: string; options: PublicKeyCredentialCreationOptionsJSON } | Refused> {
-    const g = this.gate(ip);
+    const g = await this.gate(ip);
     if (g) return g;
     const o = await this.ownerByEnrollToken(token);
     if (!o) {
-      this.failed(ip);
+      await this.failed(ip);
       return { refused: "This setup link has expired or was already used. Ask for a new one on the server." };
     }
     const options = await this.registrationOptions(o);
@@ -419,7 +448,7 @@ export class OwnerAuth {
     if (!f || !o || !o.enroll || o.enroll.tokenHash !== f.session || Date.parse(o.enroll.expiresAt) < this.clock()) return { refused: "This setup link has expired or was already used. Ask for a new one on the server." };
     const pk = await this.saveRegistration(o, f.challenge, response, name);
     if (!pk) {
-      this.failed(ip);
+      await this.failed(ip);
       return { refused: "That passkey couldn't be saved. Try again." };
     }
     this.alert(o, "A passkey was added to your Recieve dashboard", `A passkey named "${pk.name}" was registered for ${o.email} from ${ip}.`);
@@ -468,19 +497,20 @@ export class OwnerAuth {
 
   /** Lost every passkey: the authenticator code AND a recovery code open a session that can only add a passkey. */
   async recover(ip: string, emailIn: string, code: string, recoveryCode: string): Promise<{ token: string; owner: OwnerRecord } | Refused> {
-    const g = this.gate(ip);
-    if (g) return g;
     const email = normalizeEmail(String(emailIn));
+    const account = sha(`recover:${email}`);
+    const g = await this.gate(ip, account);
+    if (g) return g;
     const o = validEmail(email) ? await this.store.byEmail(email) : null;
     const step = o ? matchTotp(unbase32(o.totp), String(code), this.clock()) : null;
     const rc = sha(cleanRecoveryCode(String(recoveryCode)));
     const rcOk = !!o && o.recoveryCodes.some((h) => timingSafeEqual(Buffer.from(h), Buffer.from(rc)));
     if (!o || step === null || step <= o.totpLastStep || !rcOk) {
-      this.failed(ip);
+      await this.failed(ip, account);
       return { refused: "Those codes don't match." };
     }
     await this.store.put({ ...o, totpLastStep: step, recoveryCodes: o.recoveryCodes.filter((h) => h !== rc) });
-    this.attempts.delete(ip);
+    await this.guard.succeeded(ip, account);
     this.alert(o, "Recovery was used on your Recieve dashboard", `Someone used a recovery code for ${o.email} from ${ip}. They can add a passkey in the next 15 minutes. ${o.recoveryCodes.length - 1} recovery codes are left.`);
     return { token: this.startSession(o, "recovery"), owner: o };
   }

@@ -1,0 +1,86 @@
+# Build plan: from today to production
+
+December 2026. Turns [`recieve-platform-plan.md`](recieve-platform-plan.md) and the evidence in [`recieve-research.md`](recieve-research.md) into milestones. Each has a definition of done that a test, or a named person, can check. A milestone isn't done until `pnpm test` and `pnpm typecheck` pass and `docs/recieve.md` is updated.
+
+Decisions taken (the recommendations in the platform plan): merchants sign in with passkeys only; test and live are separate stacks; a stablecoin, if any, goes through a licensed issuer; no custody, swap or stablecoin product before the legal decision.
+
+## What "production" means here
+
+| Stage | Who can use it | Money | Gate |
+| --- | --- | --- | --- |
+| **P0. Public sandbox** | Anyone, after email sign-up | None. Testnets and simulations only | Milestones 1 to 5 |
+| **P1. Private beta** | Merchants we invite | Real, capped at $5,000 a payment and $20,000 a merchant a day | P0 plus milestones 6 and 7, and the outside gates below |
+| **P2. Public launch** | Anyone who passes business checks | Real, caps raised as volume proves the system | P1 for 90 days without an unexplained loss, plus the bug bounty open |
+
+### Outside gates: only you can clear these
+
+| Gate | Blocks | Who |
+| --- | --- | --- |
+| Hosting account, `recieve.to` DNS, CDN and firewall in front of it | P0 | Owner |
+| The email API for sign-up codes (launch-readiness item 3) | P0 | Owner |
+| Signer on its own machine, approvers enrolled, one small payout per network | P1 | Owner, with the signer runbook |
+| Contract audit by an outside firm | Wallet payments and forwarders in P1 | Audit firm |
+| Crypto lawyer: entity, launch countries, deposit-mode licensing, terms and privacy notice | P1 | Lawyer |
+| Business-verification (KYB) provider chosen | P1 live keys | Owner |
+| Sanctions list feed (`RECIEVE_BLOCKLIST_FILE`) | P1 (production already refuses to start without it) | Owner |
+
+## Milestones
+
+### M1. Sign-in and rate-limit hardening (fixes three weaknesses that exist today)
+- Remove the global sign-in lock. Use escalating per-source delays (a few free tries, then 2 s, 4 s, 8 s and so on, capped at 15 minutes), never applied to the account itself.
+- Count IPv6 clients by /64, /56 and /48 in parallel; normalise IPv4-mapped IPv6.
+- Bounded, least-recently-used maps for every in-memory limiter, so flooding can't wipe or grow them.
+- A shared limiter in Postgres for sign-in and sign-up, so several API servers enforce one limit. If the database is unreachable, each server falls back to the failures it has counted itself, never to no limit.
+- An alert to the owners when failed sign-ins surge, instead of locking them out.
+
+**Done when** tests show: a flood of failures from many addresses can't stop the owner signing in; one IPv6 /64 can't rotate addresses to escape; a full limiter map evicts old entries instead of clearing; two servers sharing Postgres share one limit.
+
+### M2. Sandbox
+- Testnets in the catalog, marked `testnet`, with contract addresses checked against the issuers' published lists. The live stack refuses them; the test stack accepts only them.
+- `POST /v1/test/sessions/:id/simulate` for paid, underpaid, overpaid, expired, reorged and held. It feeds a made-up chain event through the normal path, and the live stack doesn't register the route.
+- `POST /v1/test/clock/advance` per project.
+- A router in front of both stacks that picks one by key prefix and fails closed.
+
+**Done when** tests show a live server returns 404 for every `/v1/test` route, a simulated payment fires the same webhooks as a real one, and a test key sent to the live stack is refused before any lookup.
+
+### M3. Merchant accounts
+- Email sign-up with a 6-digit code (hashed, 10 minutes, 5 tries), then a passkey; second-passkey prompt; recovery codes.
+- Organisations, the five roles, invitations, sandbox-only access, two people for big moves.
+- Recovery: recovery code plus email, 72-hour wait with alerts and a cancel link; optional recovery contact.
+- Shared session store, 30-minute idle and 12-hour limits, sign out everywhere, new-device alerts; device-bound sessions where the browser supports them.
+
+**Done when** the pen-test suite covers: an email code alone can't add a passkey; a recovery in progress can't touch keys, addresses or payouts; a viewer can't create keys; one person can't both create and approve a large payout.
+
+### M4. Abuse layer for sign-up
+- A self-hosted proof-of-work challenge shown only when a source's failure rate rises, with challenge issuance limited separately.
+- Distinct-emails-per-network counting to catch credential stuffing; a disposable-domain list for sign-up; email sending capped per address and per network.
+
+**Done when** a load test of 5,000 abusive requests a second leaves real sign-in p95 under 300 ms.
+
+### M5. Landing page (`apps/recieve-site`)
+- Static, no third-party scripts, strict CSP. Hero with email sign-up straight into test mode, live test checkout, pricing, developers, security, `?ref=` kept through sign-up.
+
+**Done when** Lighthouse scores at least 95 on performance and accessibility, there's no horizontal scroll from 320 px up, the contrast test passes, and the copy has no vendor names or em dashes.
+
+### M6. Money foundations
+- Double-entry ledger with database-enforced immutability, `recieve_balances` rebuilt from it, reconciliation per block range that pauses outflows on any difference.
+- Signer: the emergency stop (one owner on, two owners off), refusing upgrades, owner changes, approvals and long-lived transactions; independent decoding and simulation.
+- Decoy keys, hash-chained audit log copied off the box, separate database roles.
+
+**Done when** a test that edits a ledger row fails at the database, a forced difference between ledger and chain pauses payouts, and using a decoy key pauses the signer.
+
+### M7. Operations
+- Two node providers per chain that must agree; alerts from platform plan section 5.5; incident runbook; tested restore of encrypted backups; staff security from plan 5.3 in place.
+
+**Done when** a restore drill and a pause drill have each been run and written up.
+
+### M8 onwards. Products, after the legal decision
+Non-custodial swap gateway, then the unverified-coin tier, then custody and a stablecoin, in that order.
+
+## Progress
+
+| Milestone | State |
+| --- | --- |
+| M1 | Done. Per-source escalating delays, IPv6 by /64, /56 and /48, bounded limiter maps, shared counts in Postgres with a local fallback, surge alert, recovery slowed per email. Tests: `packages/recieve-core/test/limits.test.ts`, `packages/recieve-engine/test/limits.test.ts`, the sign-in tests in `services/recieve-api/test/admin.test.ts` and the IPv6 pen test |
+| M2 | Next |
+| M3 to M8 | Not started |

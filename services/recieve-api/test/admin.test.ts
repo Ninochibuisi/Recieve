@@ -140,17 +140,42 @@ test("the sign-in form doesn't reveal which emails are owners", async () => {
   assert.deepEqual(Object.keys(real.options).sort(), Object.keys(fake.options).sort());
 });
 
-test("guessing is cut off per address, then for everyone", async () => {
+test("failures slow the address they come from, with delays that grow and then pass", async () => {
   const t = await setup();
   const { pk } = await t.enroll();
   const stranger = new SoftPasskey(ORIGIN, RP);
   for (let i = 0; i < 5; i++) assert.equal((await t.login(stranger, ME, "10.9.9.9")).statusCode, 401);
-  const locked = await t.login(pk, ME, "10.9.9.9");
-  assert.equal(locked.statusCode, 429);
-  assert.ok(locked.headers["retry-after"]);
-  assert.equal((await t.login(pk, ME, "10.8.8.8")).statusCode, 200);
-  for (let i = 0; i < 20; i++) await t.login(stranger, ME, `10.7.7.${i}`);
-  assert.equal((await t.login(pk, ME, "10.6.6.6")).statusCode, 429);
+  const slowed = await t.login(pk, ME, "10.9.9.9");
+  assert.equal(slowed.statusCode, 429);
+  assert.equal(slowed.headers["retry-after"], "2");
+  assert.doesNotMatch(slowed.body, /locked/i);
+  assert.equal((await t.login(pk, ME, "10.8.8.8")).statusCode, 200, "another address is unaffected");
+  t.tick(2_000);
+  assert.equal((await t.login(stranger, ME, "10.9.9.9")).statusCode, 401);
+  assert.equal((await t.login(pk, ME, "10.9.9.9")).headers["retry-after"], "4", "each failure doubles the wait");
+  t.tick(4_000);
+  assert.equal((await t.login(pk, ME, "10.9.9.9")).statusCode, 200, "the wait passes on its own");
+});
+
+test("a flood of failures from many addresses can't lock the owner out; it alerts them instead", async () => {
+  const t = await setup();
+  const { pk } = await t.enroll();
+  const stranger = new SoftPasskey(ORIGIN, RP);
+  for (let i = 0; i < 60; i++) await t.login(stranger, ME, `10.7.${i >> 4}.${i}`);
+  assert.equal((await t.login(pk, ME, "10.6.6.6")).statusCode, 200);
+  await new Promise((r) => setImmediate(r));
+  const alerts = t.sent.filter((m) => /Many failed sign-ins/.test(m.subject));
+  assert.equal(alerts.length, 1, "one alert, not one per failure");
+  assert.deepEqual(alerts[0]!.to, [ME]);
+});
+
+test("an IPv6 attacker can't escape the delay by rotating addresses inside their /64", async () => {
+  const t = await setup();
+  const { pk } = await t.enroll();
+  const stranger = new SoftPasskey(ORIGIN, RP);
+  for (let i = 1; i <= 5; i++) await t.login(stranger, ME, `2001:db8:aa:bb::${i}`);
+  assert.equal((await t.login(stranger, ME, "2001:db8:aa:bb:ffff::9")).statusCode, 429);
+  assert.equal((await t.login(pk, ME, "2001:db8:aa:cc::1")).statusCode, 200, "the next /64 is fine");
 });
 
 test("at most two owners; owner emails are encrypted at rest", async () => {
@@ -488,4 +513,17 @@ test("customer reports a person must see are listed with what the check found, a
   assert.equal(close.statusCode, 200, close.body);
   assert.equal(((await t.get("/admin/api/reports", cookie)).json() as unknown[]).length, 0);
   assert.match(JSON.stringify((await t.get("/admin/api/activity", cookie)).json()), /customer report closed/);
+});
+
+test("guessing recovery codes from many addresses is slowed for that email, but passkey sign-in still works", async () => {
+  const t = await setup();
+  const { creds, pk } = await t.enroll();
+  for (let i = 0; i < 5; i++) {
+    const r = await t.post("/admin/api/recover", { email: ME, code: t.wrongCode(creds), recoveryCode: creds.recoveryCodes[0] }, "", { ip: `10.40.0.${i}` });
+    assert.equal(r.statusCode, 401);
+  }
+  const fresh = await t.post("/admin/api/recover", { email: ME, code: t.code(creds), recoveryCode: creds.recoveryCodes[0] }, "", { ip: "10.41.0.1" });
+  assert.equal(fresh.statusCode, 429, "a new address doesn't reset the count for this email");
+  assert.ok(Number(fresh.headers["retry-after"]) >= 30);
+  assert.equal((await t.login(pk, ME, "10.41.0.2")).statusCode, 200, "the owner can still sign in");
 });

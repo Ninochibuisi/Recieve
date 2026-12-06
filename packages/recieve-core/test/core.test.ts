@@ -341,7 +341,8 @@ test("API keys are stored as a peppered hash and revocable", () => {
   assert.ok(verifyApiKey(k.plaintext, { hash: k.hash }, pepper));
   assert.ok(!verifyApiKey(k.plaintext, { hash: k.hash }, "q".repeat(32)));
   assert.ok(!verifyApiKey(k.plaintext, { hash: k.hash, revokedAt: now }, pepper));
-  assert.ok(!verifyApiKey(k.plaintext.slice(0, -1) + "A", { hash: k.hash }, pepper));
+  const tampered = k.plaintext.slice(0, -1) + (k.plaintext.endsWith("A") ? "B" : "A"); // always a different key
+  assert.ok(!verifyApiKey(tampered, { hash: k.hash }, pepper));
 });
 
 test("client tokens are random and only their hash is kept", () => {

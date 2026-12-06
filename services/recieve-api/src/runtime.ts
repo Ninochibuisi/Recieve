@@ -6,7 +6,7 @@ import { PGlite } from "@electric-sql/pglite";
 import pg from "pg";
 import type { ChainId, VaultPort } from "@recieve/core";
 import { XpubAddresses } from "@recieve/chain";
-import { AesGcmSealer, PLAIN, SqlPayoutStore, SqlStore, type Merchant, type Sealer, type SqlClient } from "@recieve/engine";
+import { AesGcmSealer, PLAIN, SqlFailureStore, SqlPayoutStore, SqlStore, type Merchant, type Sealer, type SqlClient } from "@recieve/engine";
 import { sqlCounter } from "./adapters.js";
 import { OwnerStore } from "./owner.js";
 import type { Config } from "./config.js";
@@ -53,6 +53,9 @@ export async function openRuntime(cfg: Config) {
   await counter.migrate();
   const owner = new OwnerStore(db, sealer);
   await owner.migrate();
+  // Sign-in failure counts every server shares.
+  const failures = new SqlFailureStore(db, cfg.pepper);
+  await failures.migrate();
 
   // One deriver per merchant xpub, each with its own counter.
   const derivers = new Map<string, XpubAddresses>();
@@ -74,6 +77,6 @@ export async function openRuntime(cfg: Config) {
     ? { address: (chain, index) => (vaultKeys.supports(chain) ? vaultKeys.derive(chain, index) : null), next: () => counter.next("vault") }
     : undefined;
 
-  return { db, store, payoutStore, counter, owner, payTo, checkXpub, vaults, where, encrypted: sealer !== PLAIN };
+  return { db, store, payoutStore, counter, owner, failures, payTo, checkXpub, vaults, where, encrypted: sealer !== PLAIN };
 }
 

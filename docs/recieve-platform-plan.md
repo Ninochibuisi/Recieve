@@ -85,7 +85,7 @@ Lost every device? Recovery needs a recovery code plus the email code. It then w
 
 ## 4. Stopping spam sign-ins without slowing sign-in
 
-### 4.1 Findings in today's code
+### 4.1 Findings in the code (all three fixed in build milestone M1)
 
 1. **Anyone can lock the owner out** (`services/recieve-api/src/owner.ts:268`). Twenty failed sign-ins from anywhere lock sign-in for everyone for 15 minutes. A script can do that every 15 minutes indefinitely. Passkeys can't be guessed, so this lock adds almost nothing. OWASP names lockouts that attackers can trigger as a denial-of-service risk. **Fix:** remove the global lock. Replace it with escalating per-source delays (1 s, 2 s, 4 s, up to 15 minutes), applied to the source and never to the account.
 2. **The IP limiter can be reset** (`services/recieve-api/src/server.ts:166`). Once 50,000 addresses are tracked the map is cleared, which wipes every bucket, including the attacker's. Anyone with an IPv6 block can fill it in seconds. **Fix:** a bounded LRU that evicts the oldest entries, or the shared store from 4.2.

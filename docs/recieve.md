@@ -14,7 +14,7 @@ Senfive is the first merchant. Recieve is built as its own product in this repo 
 | Live on-chain prices, conversion quotes, swap builder and signer-side check, address derivation, private deposit watcher | `packages/recieve-chain` | Done, 27 tests plus 7 live checks against Ethereum, Arbitrum and Base (incl. a real swap simulated on Arbitrum) |
 | Payment engine, encrypted Postgres persistence, payouts | `packages/recieve-engine` | Done, 39 tests on memory and real Postgres, incl. races, restarts and encryption at rest |
 | API: receiving, sending, hosted checkout, owner CLI | `services/recieve-api` | Done, 28 tests incl. 19 penetration tests |
-| Owner dashboard: add projects, payments, payouts, keys, settlement | `apps/recieve-admin` + `services/recieve-api/src/admin-server.ts` | Done; passkey-only sign-in for at most two owner emails, authenticator and recovery codes as backup; 16 server tests, 10 browser tests in CI |
+| Owner dashboard: add projects, payments, payouts, keys, settlement | `apps/recieve-admin` + `services/recieve-api/src/admin-server.ts` | Done; passkey-only sign-in for at most two owner emails, authenticator and recovery codes as backup; failed attempts slow only the address they come from (IPv6 by /64, /56 and /48), counted in Postgres across servers, so nobody can lock an owner out; 16 server tests, 10 browser tests in CI |
 | Server SDK for your projects | `packages/recieve-node` | Done, 6 tests against the real API; no dependencies |
 | Checkout page | `apps/recieve-checkout` | Done; demo mode and live mode; 11 browser tests in CI |
 | Drop-in embed for any site | `packages/recieve-js` | Done |

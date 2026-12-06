@@ -13,7 +13,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { CHAINS, FEE_LEVEL, NATIVE, VERIFIED_TOKENS, confirmationsFor, etaSeconds, isCheckoutChain, isSameToken, settlementAsset, take, type Bucket, type ChainId, type Token } from "@recieve/core";
+import { CHAINS, FEE_LEVEL, NATIVE, VERIFIED_TOKENS, confirmationsFor, etaSeconds, isCheckoutChain, isSameToken, settlementAsset, take, BoundedMap, clientKeys, type Bucket, type ChainId, type Token } from "@recieve/core";
 import type { LivePrices } from "@recieve/chain";
 import { EngineError, REPORT_CATEGORIES, type CheckoutView, type RecieveEngine, type PayoutService, type ReportCategory, type Session } from "@recieve/engine";
 
@@ -156,14 +156,23 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     genReqId: () => `req_${Math.random().toString(36).slice(2, 12)}`,
   });
 
-  const ipBuckets = new Map<string, Bucket>();
+  // Per client: IPv4 by address, IPv6 by /64 and, more loosely, by /48. Least recently
+  // seen clients are forgotten first, so a flood can neither grow nor wipe the table.
+  const ipBuckets = new BoundedMap<string, Bucket>(100_000);
+  const CLIENT_LIMITS = { ip: { burst: 120, perSecond: 20 }, "v6/64": { burst: 120, perSecond: 20 }, "v6/48": { burst: 480, perSecond: 80 } } as const;
   const checkoutRoute = (url: string) => url.startsWith("/v1/checkout");
 
   app.addHook("onRequest", async (req, reply) => {
     // Per-IP limit across the whole API.
-    const r = take(ipBuckets.get(req.ip), { burst: 120, perSecond: 20 }, Date.now());
-    ipBuckets.set(req.ip, r.bucket);
-    if (ipBuckets.size > 50_000) ipBuckets.clear();
+    const now = Date.now();
+    let r = { allowed: true, retryAfterMs: 0 };
+    for (const k of clientKeys(req.ip)) {
+      const limit = k.scope === "v6/56" ? null : CLIENT_LIMITS[k.scope];
+      if (!limit) continue;
+      const t = take(ipBuckets.get(k.key), limit, now);
+      ipBuckets.set(k.key, t.bucket);
+      if (!t.allowed && t.retryAfterMs > r.retryAfterMs) r = { allowed: false, retryAfterMs: t.retryAfterMs };
+    }
     if (!r.allowed) {
       reply.header("retry-after", Math.ceil(r.retryAfterMs / 1000));
       return reply.code(429).send({ error: { code: "RATE_LIMITED", message: "too many requests" } });
