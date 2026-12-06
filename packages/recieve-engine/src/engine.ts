@@ -43,6 +43,7 @@ import {
   parseApiKey,
   parseRestrictedKey,
   settlementUnlocksAt,
+  SETTLEMENT_LOCK_MS,
   verifyRestrictedKey,
   issueRestrictedKey,
   API_SCOPES,
@@ -203,6 +204,11 @@ export type EngineConfig = {
   forwardBatchMax: number;
   livemode: boolean;
   /**
+   * The sandbox: test keys only, simulated payments, and new payout addresses usable at once so a
+   * developer sees a payment settle without waiting a day. Refused together with livemode.
+   */
+  sandbox: boolean;
+  /**
    * Recieve's public site. When set, the checkout's "Recieve Secure" mark links there with the project's
    * referral code, so every checkout doubles as an invitation.
    */
@@ -233,6 +239,7 @@ export const DEFAULT_CONFIG: Omit<EngineConfig, "pepper" | "checkoutBase" | "rou
   forwardDelayMaxSeconds: 6 * 3600,
   forwardBatchMax: 50,
   livemode: false,
+  sandbox: false,
 });
 
 /* ------------------------------------------------------------------ */
@@ -387,6 +394,12 @@ export class RecieveEngine {
   ) {
     this.cfg = { ...DEFAULT_CONFIG, ...config };
     if (this.cfg.pepper.length < 32) throw new RangeError("pepper must be at least 32 characters");
+    if (this.cfg.sandbox && this.cfg.livemode) throw new RangeError("a live engine can't be a sandbox");
+  }
+
+  /** When a payout address counts as confirmed. In the sandbox the 24-hour wait is already over. */
+  private confirmedAt(now: Date): Date {
+    return this.cfg.sandbox && !this.cfg.livemode ? new Date(now.getTime() - SETTLEMENT_LOCK_MS) : now;
   }
 
   /* ---------- merchants ---------- */
@@ -425,7 +438,7 @@ export class RecieveEngine {
       webhookUrl: hook.url.toString(),
       webhookSecrets: [secret],
       allowedOrigins: origins as string[],
-      settlement: { chain: asset.chain, token: asset.address, address: normalizeAddress(asset.chain, input.settlement.address), confirmedAt: now },
+      settlement: { chain: asset.chain, token: asset.address, address: normalizeAddress(asset.chain, input.settlement.address), confirmedAt: this.confirmedAt(now) },
       apiKey: { keyId: key.keyId, hash: key.hash, revokedAt: null },
       createdAt: now,
     };
@@ -584,7 +597,7 @@ export class RecieveEngine {
     if (issues.includes("invalid")) throw new EngineError("INVALID_REQUEST", "that address isn't valid on this network");
     if (issues.includes("same_as_current")) throw new EngineError("INVALID_REQUEST", "that's already the settlement address");
     if (issues.includes("lookalike_of_known")) throw new EngineError("INVALID_REQUEST", "that address looks like the current one but isn't; this is how address poisoning works, so it's refused");
-    const next: Merchant = { ...m, settlement: { ...m.settlement, address: normalizeAddress(m.settlement.chain, address), confirmedAt: this.ports.clock.now() } };
+    const next: Merchant = { ...m, settlement: { ...m.settlement, address: normalizeAddress(m.settlement.chain, address), confirmedAt: this.confirmedAt(this.ports.clock.now()) } };
     await this.store.putMerchant(next);
     // Told at once, before any money can reach the new address: if this wasn't them, they have a day to act.
     await this.notify(next, "project.payout_address_changed", { chain: next.settlement.chain, previous_address: m.settlement.address, new_address: next.settlement.address, usable_from: settlementUnlocksAt(next.settlement).toISOString() });
@@ -746,7 +759,10 @@ export class RecieveEngine {
 
   /** Customer picked a token. Checks the token, prices it and, in deposit mode, assigns a fresh address. */
   async quote(clientToken: string, pick: { chain: ChainId; token: string; mode: PaymentMode }): Promise<CheckoutView> {
-    const id = await this.sessionIdByToken(clientToken);
+    return this.quoteById(await this.sessionIdByToken(clientToken), pick);
+  }
+
+  private async quoteById(id: string, pick: { chain: ChainId; token: string; mode: PaymentMode }): Promise<CheckoutView> {
     this.limit(`quote:${id}`, LIMITS.quote);
     const st = await this.store.getSession(id);
     if (!st) throw new EngineError("NOT_FOUND", "checkout not found");
@@ -1007,6 +1023,49 @@ export class RecieveEngine {
     return done;
   }
 
+  /* ---------- sandbox only ---------- */
+
+  /**
+   * A sandbox checkout of the project holding this key. Anywhere but the sandbox every sandbox call
+   * answers "not found", exactly like a route that doesn't exist.
+   */
+  async sandboxSession(apiKey: string, id: string): Promise<Session> {
+    if (!this.cfg.sandbox || this.cfg.livemode) throw new EngineError("NOT_FOUND", "not found");
+    const m = await this.authenticate(apiKey, "sessions:write");
+    const st = typeof id === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(id) ? await this.store.getSession(id) : null;
+    if (!st || st.value.merchantId !== m.id) throw new EngineError("NOT_FOUND", "session not found");
+    return st.value;
+  }
+
+  /** Quotes a sandbox checkout as if the customer had picked a coin. */
+  async sandboxQuote(apiKey: string, id: string, pick: { chain: ChainId; token: string; mode: PaymentMode }): Promise<Session> {
+    await this.sandboxSession(apiKey, id);
+    await this.quoteById(id, pick);
+    return this.sandboxSession(apiKey, id);
+  }
+
+  /** Ends a sandbox checkout's payment window now, as if its hour had passed. */
+  async sandboxExpire(apiKey: string, id: string): Promise<Session> {
+    await this.sandboxSession(apiKey, id);
+    await this.mutate(id, (s) => {
+      if (s.state !== "open" && s.state !== "awaiting_payment" && s.state !== "confirming") return false;
+      const now = this.ports.clock.now();
+      s.expiresAt = now;
+      if (s.quote && s.quote.expiresAt > now) s.quote.expiresAt = now;
+    });
+    return this.sandboxAdvance(apiKey, id);
+  }
+
+  /** Runs one sandbox checkout through what the next tick would do for it, including its payout and webhooks. */
+  async sandboxAdvance(apiKey: string, id: string): Promise<Session> {
+    await this.sandboxSession(apiKey, id);
+    await this.advanceOne(id);
+    const s = await this.sandboxSession(apiKey, id);
+    if (s.state === "forwarding" && !s.forward?.hashes.length) await this.sendForwards([s], this.ports.clock.now());
+    await this.deliverWebhooks();
+    return this.sandboxSession(apiKey, id);
+  }
+
   /* ---------- chain events in ---------- */
 
   /** A watcher saw a transfer into a deposit address. Unknown addresses are ignored. */
@@ -1112,7 +1171,8 @@ export class RecieveEngine {
   private async advance(s: Session): Promise<void> {
     const now = this.ports.clock.now();
     if (s.state === "open") {
-      if (now >= s.expiresAt) this.apply(s, "window_closed_empty");
+      // Nobody picked a coin. The merchant is told, as for any other checkout that closes empty.
+      if (now >= s.expiresAt && this.apply(s, "window_closed_empty")) this.emit(s, "checkout.session.expired", {});
       return;
     }
     const q = s.quote;
@@ -1224,7 +1284,12 @@ export class RecieveEngine {
           this.emit(s, "checkout.session.underpaid", { amount_cents: s.amountCents, received_cents: r.valuedCents, shortfall_cents: s.amountCents - r.valuedCents });
         }
         break;
+      case "awaiting":
+        // What was confirming left the chain (a reorganisation): back to waiting, so the window can still close.
+        if (s.state === "confirming") this.apply(s, "payment_reorged");
+        break;
       case "expired":
+        if (s.state === "confirming") this.apply(s, "payment_reorged");
         if (s.state === "awaiting_payment" && this.apply(s, "window_closed_empty")) this.emit(s, "checkout.session.expired", {});
         break;
       case "reorged":

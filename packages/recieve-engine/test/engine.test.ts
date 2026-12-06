@@ -341,3 +341,30 @@ test("only the allowed networks can be paid on", async () => {
     await assert.rejects(w.engine.quote(s.client_token, { chain, token: NATIVE, mode: "deposit" }), (e: EngineError) => e.code === "QUOTE_REFUSED" && /isn't available/.test(e.message));
   }
 });
+
+test("a payment that disappears while confirming sends the checkout back to waiting, and it still expires", async () => {
+  const w = await world();
+  const s = await newCheckout(w);
+  await w.engine.quote(s.client_token, { chain: "tron", token: usdtTron.address, mode: "deposit" });
+  await w.engine.ingestDeposit("tron", DEPOSIT_TRON, deposit({ depth: 3 }));
+  await w.engine.tick();
+  assert.equal((await w.engine.checkout(s.client_token)).state, "confirming");
+  // The block holding it falls off the chain.
+  await w.engine.ingestDeposit("tron", DEPOSIT_TRON, deposit({ depth: 0, canonical: false }));
+  await w.engine.tick();
+  assert.equal((await w.engine.checkout(s.client_token)).state, "awaiting_payment", "no longer shown as confirming");
+  w.advance(2 * 3600_000);
+  await w.engine.tick();
+  assert.equal((await w.engine.checkout(s.client_token)).state, "expired", "closes when its window ends, instead of staying open forever");
+  const types = w.sent.map((h) => JSON.parse(h.body).type);
+  assert.deepEqual(types, ["checkout.session.payment_detected", "checkout.session.expired"]);
+});
+
+test("a checkout where nobody picked a coin still tells the merchant it expired", async () => {
+  const w = await world();
+  const s = await newCheckout(w);
+  w.advance(2 * 3600_000);
+  await w.engine.tick();
+  assert.equal((await w.engine.checkout(s.client_token)).state, "expired");
+  assert.deepEqual(w.sent.map((h) => JSON.parse(h.body).type), ["checkout.session.expired"]);
+});
