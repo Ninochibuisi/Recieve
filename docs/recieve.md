@@ -4,7 +4,7 @@ Recieve is a crypto checkout any business can add to its product. A customer pay
 
 Senfive is the first merchant. Recieve is built as its own product in this repo and depends on nothing Senfive-specific.
 
-**Today it runs in owner mode:** one Recieve server you own, with each of your sites as a project, added on the server with `pnpm recieve projects add`. Nobody can sign up over the internet. How to plug it into a project: [`docs/recieve-integrate.md`](recieve-integrate.md). How tokens are converted: [`docs/recieve-settlement.md`](recieve-settlement.md). What stays private: [`docs/recieve-privacy.md`](recieve-privacy.md).
+**Today it runs in owner mode:** one Recieve server you own, with each of your sites as a project, added on the server with `pnpm recieve projects add`. Nobody can sign up over the internet. How to plug it into a project: [`docs/recieve-integrate.md`](recieve-integrate.md). How tokens are converted: [`docs/recieve-settlement.md`](recieve-settlement.md). What stays private: [`docs/recieve-privacy.md`](recieve-privacy.md). Sandbox, merchant accounts, abuse protection, the landing page and future products: [`docs/recieve-platform-plan.md`](recieve-platform-plan.md).
 
 ## What is built
 
