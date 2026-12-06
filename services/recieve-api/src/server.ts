@@ -15,7 +15,7 @@ import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { CHAINS, FEE_LEVEL, NATIVE, VERIFIED_TOKENS, confirmationsFor, etaSeconds, isCheckoutChain, isSameToken, settlementAsset, take, BoundedMap, clientKeys, type Bucket, type ChainId, type Token } from "@recieve/core";
 import type { LivePrices } from "@recieve/chain";
-import { EngineError, REPORT_CATEGORIES, type CheckoutView, type RecieveEngine, type PayoutService, type ReportCategory, type Session } from "@recieve/engine";
+import { EngineError, REPORT_CATEGORIES, SIMULATED_OUTCOMES, type CheckoutView, type RecieveEngine, type PayoutService, type ReportCategory, type SandboxSimulator, type Session, type SimulatedOutcome } from "@recieve/engine";
 
 export type ServerDeps = {
   engine: RecieveEngine;
@@ -44,6 +44,11 @@ export type ServerDeps = {
   checkoutDist?: string | null;
   trustProxy?: boolean;
   logger?: boolean;
+  /**
+   * The sandbox's payment simulator. Only a sandbox server has one; elsewhere the /v1/test routes
+   * don't exist at all.
+   */
+  sandbox?: SandboxSimulator;
 };
 
 /** What the customer's wallet sends: exact allowances first (never unlimited), then the payment. */
@@ -148,6 +153,8 @@ function progressOf(v: CheckoutView, s?: Session) {
 /* ---------- server ---------- */
 
 export function buildServer(deps: ServerDeps): FastifyInstance {
+  // The sandbox has no deployed contracts, so it can't offer paying from a wallet.
+  if (deps.sandbox && deps.walletChains.length) throw new Error("a sandbox server takes no wallet payments");
   const app = Fastify({
     bodyLimit: 16_384,
     trustProxy: deps.trustProxy ?? false,
@@ -260,10 +267,23 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     return reply.code(201).send(r);
   });
 
-  app.get("/v1/sessions/:id", { schema: { params: S.obj({ id: S.id }, ["id"]) } }, async (req) => {
-    const s = await deps.engine.getSession(bearer(req), (req.params as { id: string }).id);
-    return out({ id: s.id, state: s.state, amount_cents: s.amountCents, reference: s.reference, created_at: s.createdAt, expires_at: s.expiresAt, payment: s.payment ?? null, paid_with: s.quote ? { chain: s.quote.token.chain, symbol: s.quote.token.symbol, amount: s.quote.payAmount } : null, forwarder: deps.engine.forwarderOf(s) });
-  });
+  const sessionOut = (s: Session) =>
+    out({ id: s.id, state: s.state, amount_cents: s.amountCents, reference: s.reference, created_at: s.createdAt, expires_at: s.expiresAt, payment: s.payment ?? null, paid_with: s.quote ? { chain: s.quote.token.chain, symbol: s.quote.token.symbol, amount: s.quote.payAmount } : null, forwarder: deps.engine.forwarderOf(s) });
+  app.get("/v1/sessions/:id", { schema: { params: S.obj({ id: S.id }, ["id"]) } }, async (req) => sessionOut(await deps.engine.getSession(bearer(req), (req.params as { id: string }).id)));
+
+  /* ----- sandbox only: simulated payments. Not registered anywhere else, so live answers 404. ----- */
+  const sim = deps.sandbox;
+  if (sim) {
+    app.post(
+      "/v1/test/sessions/:id/simulate",
+      { schema: { params: S.obj({ id: S.id }, ["id"]), body: S.obj({ outcome: { type: "string", enum: [...SIMULATED_OUTCOMES] } }, ["outcome"]) } },
+      async (req) => {
+        const key = bearer(req);
+        if (!key.startsWith("rcsk_test_") && !key.startsWith("rcrk_test_")) throw new EngineError("UNAUTHORIZED", "simulations take a test key");
+        return sessionOut(await sim.simulate(key, (req.params as { id: string }).id, (req.body as { outcome: SimulatedOutcome }).outcome));
+      },
+    );
+  }
 
   /* ----- sending: payouts ----- */
   app.post("/v1/payout-destinations", { schema: { body: S.obj({ chain: S.chain, symbol: { type: "string", enum: ["USDC", "USDT"] }, address: { type: "string", maxLength: 100 }, label: { type: "string", maxLength: 60 } }, ["chain", "symbol", "address"]) } }, async (req, reply) => {

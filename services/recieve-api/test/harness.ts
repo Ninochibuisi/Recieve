@@ -1,7 +1,7 @@
 /** An API with real stores (in-process Postgres) and fake chain, prices and signer. No network. */
 import { PGlite } from "@electric-sql/pglite";
 import { findVerified, type Route, type Token, type TokenFacts } from "@recieve/core";
-import { RecieveEngine, PayoutService, SqlPayoutStore, SqlStore, type EnginePorts, type SqlClient } from "@recieve/engine";
+import { RecieveEngine, PayoutService, SandboxChain, SandboxSimulator, SqlPayoutStore, SqlStore, sandboxScreening, type EnginePorts, type SqlClient } from "@recieve/engine";
 import { buildWalletTx } from "@recieve/chain";
 import { buildServer } from "../src/server.js";
 
@@ -18,7 +18,7 @@ function pglite(db: PGlite): SqlClient {
 
 export const ROUTER = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
 
-export async function harness(opts: { wallet?: boolean; siteUrl?: string } = {}) {
+export async function harness(opts: { wallet?: boolean; siteUrl?: string; sandbox?: boolean } = {}) {
   const db = new PGlite();
   const store = new SqlStore(pglite(db));
   await store.migrate();
@@ -27,6 +27,8 @@ export async function harness(opts: { wallet?: boolean; siteUrl?: string } = {})
   let t = Date.now();
   let n = 0;
   let idx = 0;
+  const HOT = "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65";
+  const sandboxChain = opts.sandbox ? new SandboxChain({ arbitrum: HOT }) : null;
   const ports: EnginePorts = {
     clock: { now: () => new Date(t) },
     random: { id: (p) => `${p}_${String(++n).padStart(12, "0")}`, float: () => 0 },
@@ -43,13 +45,13 @@ export async function harness(opts: { wallet?: boolean; siteUrl?: string } = {})
         return { amountIn, expectedOut: (amountIn * usd) / 10n ** BigInt(from.decimals), priceImpactBps: 5, crossChain: false, validUntil: new Date(t + 30_000), source: "pool" };
       },
     },
-    screening: { isFlagged: async () => false },
+    screening: opts.sandbox ? sandboxScreening() : { isFlagged: async () => false },
     deposits: { allocate: async () => ({ address: `0x${(++idx).toString(16).padStart(40, "a")}`.replace(/^0xa/, "0x9"), derivationIndex: idx }) },
-    signer: { convert: async () => ({ txHash: "0x" + "c".repeat(64) }), forward: async () => ({ txHash: "0x" + "f".repeat(64) }) },
+    signer: sandboxChain ? sandboxChain.signer : { convert: async () => ({ txHash: "0x" + "c".repeat(64) }), forward: async () => ({ txHash: "0x" + "f".repeat(64) }) },
     resolver: { resolve: async () => ["93.184.215.14"] },
     webhooks: { post: async () => 200 },
   };
-  const engine = new RecieveEngine(ports, { pepper: "p".repeat(40), checkoutBase: ORIGIN, routers: opts.wallet ? { arbitrum: ROUTER } : {}, hotWallets: { arbitrum: "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65" }, ...(opts.siteUrl ? { siteUrl: opts.siteUrl } : {}) }, store);
+  const engine = new RecieveEngine(ports, { pepper: "p".repeat(40), checkoutBase: ORIGIN, routers: opts.wallet ? { arbitrum: ROUTER } : {}, hotWallets: { arbitrum: HOT }, ...(opts.siteUrl ? { siteUrl: opts.siteUrl } : {}), ...(opts.sandbox ? { sandbox: true, forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0 } : {}) }, store);
   const payouts = new PayoutService(engine, ports, store, payoutStore, { pepper: "p".repeat(40), hotWallets: { arbitrum: "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65" } });
   const app = buildServer({
     engine,
@@ -63,6 +65,7 @@ export async function harness(opts: { wallet?: boolean; siteUrl?: string } = {})
     slippageBps: 50,
     adminToken: ADMIN,
     production: false,
+    ...(sandboxChain ? { sandbox: new SandboxSimulator(engine, sandboxChain, () => new Date(t)) } : {}),
   });
   await app.ready();
 

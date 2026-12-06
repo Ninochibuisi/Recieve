@@ -41,12 +41,34 @@ export function pgliteClient(db: PGlite): SqlClient {
   return wrap(db);
 }
 
+/** Which kind of server a database belongs to. Recorded on first start; never changes after. */
+const ENVIRONMENTS = { live: 1, sandbox: 2, development: 3 } as const;
+export type Environment = keyof typeof ENVIRONMENTS;
+
+export function environmentOf(cfg: Pick<Config, "livemode" | "sandbox">): Environment {
+  return cfg.livemode ? "live" : cfg.sandbox ? "sandbox" : "development";
+}
+
+/**
+ * Refuses to start on a database another kind of server has used, so a sandbox can never be pointed at
+ * live records, nor a live server at the sandbox's.
+ */
+export async function claimEnvironment(store: { getCursor(name: string): Promise<number | null>; setCursor(name: string, n: number): Promise<void> }, kind: Environment): Promise<void> {
+  const have = await store.getCursor("environment");
+  if (have === null) return store.setCursor("environment", ENVIRONMENTS[kind]);
+  if (have !== ENVIRONMENTS[kind]) {
+    const owner = (Object.keys(ENVIRONMENTS) as Environment[]).find((k) => ENVIRONMENTS[k] === have) ?? "unknown";
+    throw new Error(`refusing to start: this database belongs to the ${owner} server, and this is the ${kind} server`);
+  }
+}
+
 export async function openRuntime(cfg: Config) {
   const db = cfg.databaseUrl ? pgClient(cfg.databaseUrl) : pgliteClient(new PGlite(cfg.dataDir ?? undefined));
   const where = cfg.databaseUrl ? "Postgres" : cfg.dataDir ? `local database in ${cfg.dataDir}` : "memory (lost on restart)";
   const sealer: Sealer = cfg.dataKeys.length ? new AesGcmSealer(cfg.dataKeys) : PLAIN;
   const store = new SqlStore(db, sealer);
   await store.migrate();
+  await claimEnvironment(store, environmentOf(cfg));
   const payoutStore = new SqlPayoutStore(db, sealer);
   await payoutStore.migrate();
   const counter = sqlCounter(db);

@@ -38,7 +38,7 @@ Decisions taken (the recommendations in the platform plan): merchants sign in wi
 ### M2. Sandbox
 - Testnets in the catalog, marked `testnet`, with contract addresses checked against the issuers' published lists. The live stack refuses them; the test stack accepts only them.
 - `POST /v1/test/sessions/:id/simulate` for paid, underpaid, overpaid, expired, reorged and held. It feeds a made-up chain event through the normal path, and the live stack doesn't register the route.
-- `POST /v1/test/clock/advance` per project.
+- ~~`POST /v1/test/clock/advance` per project.~~ Replaced by the `expired` simulation and by sandbox payout addresses that unlock at once: a project-wide clock would also move other people's checkouts' expiry.
 - A router in front of both stacks that picks one by key prefix and fails closed.
 
 **Done when** tests show a live server returns 404 for every `/v1/test` route, a simulated payment fires the same webhooks as a real one, and a test key sent to the live stack is refused before any lookup.
@@ -82,5 +82,5 @@ Non-custodial swap gateway, then the unverified-coin tier, then custody and a st
 | Milestone | State |
 | --- | --- |
 | M1 | Done. Per-source escalating delays, IPv6 by /64, /56 and /48, bounded limiter maps, shared counts in Postgres with a local fallback, surge alert, recovery slowed per email. Tests: `packages/recieve-core/test/limits.test.ts`, `packages/recieve-engine/test/limits.test.ts`, the sign-in tests in `services/recieve-api/test/admin.test.ts` and the IPv6 pen test |
-| M2 | Next |
+| M2 | In progress. Done: simulated outcomes through the real engine path (`POST /v1/test/sessions/:id/simulate`, SDK `test.simulate`), sandbox config refusals, database environment guard, 404 on the live server, test keys only. The sandbox found and fixed two engine bugs: a payment vanishing while confirming left the checkout stuck, and a checkout nobody opened expired without a webhook. Left: testnets with verified addresses, routing by key prefix, a test-mode banner on the checkout |
 | M3 to M8 | Not started |

@@ -189,6 +189,26 @@ Fund payouts by sending USDC to `await recieve.balance.topUpAddress("arbitrum")`
 | `expired` | Nothing arrived in time; a late payment still completes it | Offer a new checkout |
 | `held`, `failed`, `refunded` | Needs a person, or returned | Check the project's records |
 
+## Try every outcome in the sandbox
+
+A sandbox server is a separate Recieve server with its own database, started with `RECIEVE_SANDBOX=1` and `RECIEVE_SANDBOX_CONFIRM=no-real-money`. It holds no signer, no swap router and no real chain, and it refuses to start on a database a live server has used. With a test key you can play any outcome through the normal checkout path, so your webhook route gets exactly the events a real payment sends:
+
+```ts
+const checkout = await recieve.sessions.create({ amountCents: 4900, reference: "order-1" });
+const s = await recieve.test.simulate(checkout.id, "paid"); // s.state === "settled"
+```
+
+| Outcome | Ends as | Webhooks |
+| --- | --- | --- |
+| `paid` | `settled` | `checkout.session.completed`, `payout.settled` |
+| `overpaid` | `settled`, with the extra noted | the same as paid |
+| `underpaid` | `underpaid` | `checkout.session.payment_detected`, `checkout.session.underpaid` |
+| `expired` | `expired` | `checkout.session.expired` |
+| `reorged` | back to `awaiting_payment` (the payment vanished from the chain) | `checkout.session.payment_detected` |
+| `held` | `held` (the payer was flagged) | `checkout.session.held` |
+
+The SDK refuses a live key before sending anything, and a live server has no simulation route at all, so it answers "not found".
+
 ## Payouts arrive in batches
 
 Your money leaves your own Recieve wallet after a random wait of 30 minutes to 6 hours, together with your other waiting payments, in one transfer. You still get one `payout.settled` per order:

@@ -15,7 +15,8 @@ Senfive is the first merchant. Recieve is built as its own product in this repo 
 | Payment engine, encrypted Postgres persistence, payouts | `packages/recieve-engine` | Done, 39 tests on memory and real Postgres, incl. races, restarts and encryption at rest |
 | API: receiving, sending, hosted checkout, owner CLI | `services/recieve-api` | Done, 28 tests incl. 19 penetration tests |
 | Owner dashboard: add projects, payments, payouts, keys, settlement | `apps/recieve-admin` + `services/recieve-api/src/admin-server.ts` | Done; passkey-only sign-in for at most two owner emails, authenticator and recovery codes as backup; failed attempts slow only the address they come from (IPv6 by /64, /56 and /48), counted in Postgres across servers, so nobody can lock an owner out; 16 server tests, 10 browser tests in CI |
-| Server SDK for your projects | `packages/recieve-node` | Done, 6 tests against the real API; no dependencies |
+| Server SDK for your projects | `packages/recieve-node` | Done, 8 tests against the real API; no dependencies; `test.simulate` for the sandbox |
+| Sandbox | `packages/recieve-engine/src/sandbox.ts`, `RECIEVE_SANDBOX=1` | Simulated payments (paid, underpaid, overpaid, expired, reorged, held) through the real engine path on a made-up chain with balances; refuses signer and router settings; a database guard stops a sandbox and a live server sharing data; the live server has no `/v1/test` routes. Testnets, key-prefix routing and a checkout test banner still to come |
 | Checkout page | `apps/recieve-checkout` | Done; demo mode and live mode; 11 browser tests in CI |
 | Drop-in embed for any site | `packages/recieve-js` | Done |
 | Threat model and pen test | `docs/recieve-security.md`, `docs/recieve-pentest.md` | Current |

@@ -12,11 +12,14 @@ import {
   BoundedMap,
   CHAINS,
   confirmationsFor,
+  findVerified,
   type AddressScreeningPort,
   type ChainId,
   type ChainTransfer,
   type SessionState,
   type SignerPort,
+  type TokenFacts,
+  type TokenScreeningPort,
 } from "@recieve/core";
 import { EngineError, type RecieveEngine, type Session } from "./engine.js";
 import { confirmOutgoing } from "./outgoing.js";
@@ -124,6 +127,21 @@ export function sandboxScreening(base?: AddressScreeningPort): AddressScreeningP
 }
 
 /** States a checkout leaves only with a person or a new payment. */
+/**
+ * Token checks for the sandbox. Verified dollar stablecoins always hold their dollar, so a test payment
+ * doesn't depend on live price feeds or the day's market; every other coin is checked by `base` as live.
+ */
+export function sandboxTokens(base: TokenScreeningPort): TokenScreeningPort {
+  return {
+    async facts(chain, address) {
+      const token = findVerified(chain, address);
+      if (token?.class !== "usd-stable") return base.facts(chain, address);
+      const f: TokenFacts = { token, verified: true, blocklisted: false, feeOnTransfer: false, rebasing: false, agreeingPriceSources: 2, liquidityCents: 1e12, parityDeviationBps: 0 };
+      return f;
+    },
+  };
+}
+
 const AT_REST: ReadonlySet<SessionState> = new Set<SessionState>(["settled", "expired", "underpaid", "held", "refunded", "failed"]);
 
 /** Simulated customer payments for sandbox checkouts. */

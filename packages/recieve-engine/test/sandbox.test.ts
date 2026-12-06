@@ -95,3 +95,14 @@ test("the simulated chain refuses to move money an address doesn't hold, like a 
   await assert.rejects(() => chain.signer.forward({ idempotencyKey: "f", chain: "arbitrum", token: usdc.address, to: MERCHANT, merchantAmount: 5n, feeAmount: 0n }), /doesn't hold enough/);
   assert.deepEqual(await chain.transfersInTx("arbitrum", "0xunknown"), []);
 });
+
+test("sandbox stablecoins hold their dollar without live price feeds; other coins are still checked as live", async () => {
+  const { sandboxTokens } = await import("../src/index.js");
+  const calls: string[] = [];
+  const t = sandboxTokens({ facts: async (_c, a) => (calls.push(a), null) });
+  const f = await t.facts("arbitrum", usdc.address);
+  assert.equal(f?.parityDeviationBps, 0);
+  assert.equal(calls.length, 0, "no live feed asked for a stablecoin");
+  assert.equal(await t.facts("arbitrum", "native"), null, "ETH goes to the live checks");
+  assert.deepEqual(calls, ["native"]);
+});

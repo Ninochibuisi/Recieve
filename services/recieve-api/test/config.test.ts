@@ -38,3 +38,50 @@ test("production refuses to start without a sanctions list", () => {
   delete env.RECIEVE_BLOCKLIST_FILE;
   assert.throws(() => loadConfig(env as NodeJS.ProcessEnv), /RECIEVE_BLOCKLIST_FILE is required/);
 });
+
+const sandboxEnv = (() => {
+  const env: Record<string, string | undefined> = { ...prod, RECIEVE_SANDBOX: "1", RECIEVE_SANDBOX_CONFIRM: "no-real-money", RECIEVE_VAULT_XPUB_ARBITRUM: root.derive("m/44'/60'/0'/2").publicExtendedKey };
+  delete env.RECIEVE_SIGNER_URL;
+  delete env.RECIEVE_SIGNER_KEY;
+  delete env.RECIEVE_BLOCKLIST_FILE;
+  return env as NodeJS.ProcessEnv;
+})();
+
+test("the hosted sandbox keeps production's checks but is never live", () => {
+  const cfg = loadConfig(sandboxEnv);
+  assert.equal(cfg.production, true);
+  assert.equal(cfg.sandbox, true);
+  assert.equal(cfg.livemode, false);
+  assert.throws(() => loadConfig({ ...sandboxEnv, DATABASE_URL: "" }), /DATABASE_URL or RECIEVE_DATA_DIR is required/);
+  assert.throws(() => loadConfig({ ...sandboxEnv, RECIEVE_DATA_KEY: "" }), /encrypted at rest/);
+});
+
+test("the sandbox refuses a signer, live contracts, and starting without saying it is the sandbox", () => {
+  assert.throws(() => loadConfig({ ...sandboxEnv, RECIEVE_SIGNER_URL: "https://signer.internal" }), /never talks to a signer/);
+  assert.throws(() => loadConfig({ ...sandboxEnv, RECIEVE_SIGNER_KEY: "s".repeat(40) }), /never talks to a signer/);
+  assert.throws(() => loadConfig({ ...sandboxEnv, RECIEVE_ROUTER_ARBITRUM: "0x5FbDB2315678afecb367f032d93F642f64180aa3" }), /no live contracts/);
+  assert.throws(() => loadConfig({ ...sandboxEnv, RECIEVE_SANDBOX_CONFIRM: undefined }), /RECIEVE_SANDBOX_CONFIRM=no-real-money/);
+  // Development sandbox, too.
+  assert.throws(() => loadConfig({ RECIEVE_SANDBOX: "1" }), /RECIEVE_SANDBOX_CONFIRM/);
+  assert.equal(loadConfig({ RECIEVE_SANDBOX: "1", RECIEVE_SANDBOX_CONFIRM: "no-real-money" }).livemode, false);
+});
+
+test("live is production without the sandbox", () => {
+  const live = loadConfig({ ...prod, RECIEVE_VAULT_XPUB_ARBITRUM: root.derive("m/44'/60'/0'/2").publicExtendedKey });
+  assert.equal(live.livemode, true);
+  assert.equal(live.sandbox, false);
+  assert.equal(loadConfig({}).livemode, false, "development is never live");
+});
+
+test("a database used by one kind of server refuses every other kind", async () => {
+  const { claimEnvironment, environmentOf } = await import("../src/runtime.js");
+  const cursors = new Map<string, number>();
+  const store = { getCursor: async (n: string) => cursors.get(n) ?? null, setCursor: async (n: string, v: number) => void cursors.set(n, v) };
+  await claimEnvironment(store, "sandbox");
+  await claimEnvironment(store, "sandbox"); // the same kind starts again
+  await assert.rejects(() => claimEnvironment(store, "live"), /belongs to the sandbox server, and this is the live server/);
+  await assert.rejects(() => claimEnvironment(store, "development"), /belongs to the sandbox server/);
+  assert.equal(environmentOf({ livemode: true, sandbox: false }), "live");
+  assert.equal(environmentOf({ livemode: false, sandbox: true }), "sandbox");
+  assert.equal(environmentOf({ livemode: false, sandbox: false }), "development");
+});

@@ -82,6 +82,14 @@ export type RecieveOptions = {
   fetch?: typeof fetch;
 };
 
+/** What `test.simulate` can play out. */
+export const SIMULATED_OUTCOMES = ["paid", "underpaid", "overpaid", "expired", "reorged", "held"] as const;
+export type SimulatedOutcome = (typeof SIMULATED_OUTCOMES)[number];
+
+function toSession(r: Record<string, unknown>): Session {
+  return { id: r.id as string, state: r.state as SessionState, amountCents: r.amount_cents as number, reference: r.reference as string, createdAt: r.created_at as string, expiresAt: r.expires_at as string, paidWith: (r.paid_with as Session["paidWith"]) ?? null, payment: (r.payment as Session["payment"]) ?? null };
+}
+
 export const DEFAULT_BASE_URL = "https://pay.recieve.to";
 
 const KEY = /^rcsk_(live|test)_[A-Za-z0-9]{12}_[A-Za-z0-9_-]{43}$/;
@@ -162,8 +170,22 @@ export class Recieve {
     },
     /** The current state. Fulfil orders from the webhook, or from this when it says `settled`. */
     retrieve: async (id: string): Promise<Session> => {
-      const r = await this.req<Record<string, unknown>>("GET", `/v1/sessions/${encodeURIComponent(id)}`);
-      return { id: r.id as string, state: r.state as SessionState, amountCents: r.amount_cents as number, reference: r.reference as string, createdAt: r.created_at as string, expiresAt: r.expires_at as string, paidWith: (r.paid_with as Session["paidWith"]) ?? null, payment: (r.payment as Session["payment"]) ?? null };
+      return toSession(await this.req<Record<string, unknown>>("GET", `/v1/sessions/${encodeURIComponent(id)}`));
+    },
+  };
+
+  /**
+   * Test mode only. Plays a made-up payment through the real checkout path,
+   * so your webhook handler gets the same events a real payment sends.
+   * Throws before sending anything if this client holds a live key.
+   *
+   *   const s = await recieve.test.simulate(checkout.id, "paid"); // s.state === "settled"
+   */
+  readonly test = {
+    simulate: async (id: string, outcome: SimulatedOutcome): Promise<Session> => {
+      if (this.mode !== "test") throw new RecieveError("TEST_ONLY", "simulations take a test key (rcsk_test_...)", 0);
+      if (!SIMULATED_OUTCOMES.includes(outcome)) throw new TypeError(`outcome must be one of ${SIMULATED_OUTCOMES.join(", ")}`);
+      return toSession(await this.req<Record<string, unknown>>("POST", `/v1/test/sessions/${encodeURIComponent(id)}/simulate`, { outcome }));
     },
   };
 

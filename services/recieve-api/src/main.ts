@@ -4,9 +4,9 @@
  *   deposits and top-ups, and confirm our own outgoing transfers by hash.
  */
 import { randomBytes } from "node:crypto";
-import { CHAINS, FailureGuard, FallbackFailureStore, NATIVE, SIGN_IN_RULES, VERIFIED_TOKENS, sameAddress, type ChainId, type Token } from "@recieve/core";
+import { CHAINS, FailureGuard, FallbackFailureStore, NATIVE, SIGN_IN_RULES, VERIFIED_TOKENS, type ChainId, type Token } from "@recieve/core";
 import { CatalogScreening, DEFAULT_ENDPOINTS, LivePrices, OnChainRoutes, ChainWatcher, RouterWatcher, XpubAddresses, buildFlushTx, buildSwap, buildWalletTx, defaultRpcs, forwarderAddress, quoteExactIn, transfersInTx } from "@recieve/chain";
-import { RecieveEngine, PayoutService } from "@recieve/engine";
+import { PayoutService, RecieveEngine, SandboxChain, SandboxSimulator, confirmOutgoing as confirmSession, sandboxScreening, sandboxTokens, type TransactionReader } from "@recieve/engine";
 import { BlocklistScreening, HttpSigner, RefusingSigner, dnsResolver, httpsWebhooks } from "./adapters.js";
 import { openRuntime } from "./runtime.js";
 import { buildAdminServer } from "./admin-server.js";
@@ -19,6 +19,9 @@ async function main() {
   const cfg = loadConfig();
   const { store, payoutStore, counter, owner, failures, payTo, checkXpub, vaults, where, encrypted } = await openRuntime(cfg);
   console.log(`[recieve] records in ${where}; encrypted at rest: ${encrypted ? "yes" : "no (set RECIEVE_DATA_KEY)"}`);
+  // The sandbox: a simulated chain and signer. Nothing in it can reach a real wallet or a real network's money.
+  const sandboxChain = cfg.sandbox ? new SandboxChain(cfg.hotWallets) : null;
+  if (sandboxChain) console.warn("[recieve] SANDBOX: test keys only; payments are simulated; no signer; real networks are not watched for deposits");
 
   const rpcs = defaultRpcs({ ...DEFAULT_ENDPOINTS, ...cfg.rpcs });
   const now = () => new Date(Date.now() + cfg.dev.clockOffsetMs);
@@ -55,21 +58,22 @@ async function main() {
     if (!rpc || !factory) throw new Error(`no node or tunnel on ${r.chain}`);
     return buildFlushTx(rpc, factory, r);
   };
-  const signer = cfg.signerUrl && cfg.signerKey ? new HttpSigner(cfg.signerUrl, cfg.signerKey, fetch, prepareSwap, prepareFlush) : new RefusingSigner();
+  const signer = sandboxChain ? sandboxChain.signer : cfg.signerUrl && cfg.signerKey ? new HttpSigner(cfg.signerUrl, cfg.signerKey, fetch, prepareSwap, prepareFlush) : new RefusingSigner();
   const tunnel = {
     address: (chain: ChainId, intent: { ref: string; merchant: string; token: string }) => (cfg.tunnels[chain] && rpcs[chain] ? forwarderAddress(cfg.tunnels[chain] as string, intent) : null),
     factory: (chain: ChainId) => cfg.tunnels[chain] ?? null,
   };
-  const screening = new BlocklistScreening(cfg.blocklistFile);
-  if (screening.size === 0) {
-    if (cfg.production) throw new Error("refusing to start: the sanctions list in RECIEVE_BLOCKLIST_FILE is empty");
+  const blocklist = new BlocklistScreening(cfg.blocklistFile);
+  const screening = sandboxChain ? sandboxScreening(blocklist) : blocklist;
+  if (blocklist.size === 0 && !sandboxChain) {
+    if (cfg.livemode) throw new Error("refusing to start: the sanctions list in RECIEVE_BLOCKLIST_FILE is empty");
     console.warn("[recieve] no sanctions list loaded (RECIEVE_BLOCKLIST_FILE)");
   }
 
   const ports = {
     clock: { now },
     random: { id: (p: string) => `${p}_${Date.now().toString(36)}${randomBytes(10).toString("hex")}`.slice(0, 40), float: () => Math.random() },
-    tokens: new CatalogScreening(prices),
+    tokens: sandboxChain ? sandboxTokens(new CatalogScreening(prices)) : new CatalogScreening(prices),
     routes: new OnChainRoutes(prices, rpcs, { clock: now }),
     screening,
     deposits,
@@ -86,8 +90,10 @@ async function main() {
       return rpc && CHAINS[chain].family === "evm" ? transfersInTx(rpc, chain, hash) : null;
     },
   };
-  const evmWatched = ([...new Set([...Object.keys(cfg.xpubs), ...Object.keys(cfg.tunnels)])] as ChainId[]).filter((c) => CHAINS[c].family === "evm" && rpcs[c] && (cfg.hotWallets[c] || cfg.tunnels[c]));
-  const engine = new RecieveEngine(ports, { pepper: cfg.pepper, checkoutBase: cfg.checkoutOrigin, routers: cfg.routers, hotWallets: cfg.hotWallets, livemode: cfg.production, ...(cfg.siteUrl ? { siteUrl: cfg.siteUrl } : {}), ...(cfg.forwardDelaySeconds ? { forwardDelayMinSeconds: cfg.forwardDelaySeconds[0], forwardDelayMaxSeconds: cfg.forwardDelaySeconds[1] } : {}) }, store);
+  const evmReceiving = ([...new Set([...Object.keys(cfg.xpubs), ...Object.keys(cfg.tunnels)])] as ChainId[]).filter((c) => CHAINS[c].family === "evm" && rpcs[c] && (cfg.hotWallets[c] || cfg.tunnels[c]));
+  // The sandbox receives only simulated payments, so it watches no real network for deposits.
+  const evmWatched = sandboxChain ? [] : evmReceiving;
+  const engine = new RecieveEngine(ports, { pepper: cfg.pepper, checkoutBase: cfg.checkoutOrigin, routers: cfg.routers, hotWallets: cfg.hotWallets, livemode: cfg.livemode, sandbox: cfg.sandbox, ...(cfg.siteUrl ? { siteUrl: cfg.siteUrl } : {}), ...(cfg.sandbox ? { forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0 } : cfg.forwardDelaySeconds ? { forwardDelayMinSeconds: cfg.forwardDelaySeconds[0], forwardDelayMaxSeconds: cfg.forwardDelaySeconds[1] } : {}) }, store);
   const payouts = new PayoutService(engine, ports, store, payoutStore, { pepper: cfg.pepper, hotWallets: cfg.hotWallets });
 
   // Which tokens can be priced right now (two or more agreeing live sources). Refreshed every 10 minutes.
@@ -109,8 +115,8 @@ async function main() {
     payouts,
     prices,
     checkoutOrigin: cfg.checkoutOrigin,
-    depositChains: evmWatched,
-    walletChains: (Object.keys(cfg.routers) as ChainId[]).filter((c) => rpcs[c]),
+    depositChains: evmReceiving,
+    walletChains: sandboxChain ? [] : (Object.keys(cfg.routers) as ChainId[]).filter((c) => rpcs[c]),
     walletTx: async (p) => {
       const rpc = rpcs[p.chain];
       if (!rpc) throw new Error(`no node on ${p.chain}`);
@@ -123,6 +129,7 @@ async function main() {
     checkoutDist: process.env.RECIEVE_CHECKOUT_DIST ?? new URL("../../../apps/recieve-checkout/dist", import.meta.url).pathname,
     trustProxy: cfg.trustProxy,
     logger: true,
+    ...(sandboxChain ? { sandbox: new SandboxSimulator(engine, sandboxChain, now) } : {}),
   });
   await app.listen({ port: cfg.port, host: cfg.production ? "0.0.0.0" : "127.0.0.1" });
   if (adminToken && !cfg.production) console.log(`[recieve] development admin token (merchant onboarding): ${adminToken}`);
@@ -239,33 +246,23 @@ async function main() {
     }
   }
 
-  /** Our own conversions, forwards and payouts, confirmed by transaction hash. */
+  /** Our own conversions, forwards and payouts, confirmed by transaction hash: from our nodes, or the sandbox's chain. */
+  const readTx: TransactionReader = sandboxChain
+    ? sandboxChain.transfersInTx
+    : async (chain, hash) => {
+        const rpc = rpcs[chain];
+        return rpc ? transfersInTx(rpc, chain, hash) : [];
+      };
   async function confirmOutgoing() {
     for (const id of await store.openSessionIds(500)) {
       const s = (await store.getSession(id))?.value;
-      if (!s) continue;
-      const chain = s.settlementToken.chain;
-      const rpc = rpcs[chain];
-      if (!rpc) continue;
-      if (s.state === "converting" && s.tunnel) {
-        // Tunnel push: the transfers out of the forwarder, read from the chain by hash.
-        for (const h of s.conversion?.hashes ?? []) for (const t of await transfersInTx(rpc, chain, h).catch(() => [])) await engine.ingestTunnelTransfer(id, t);
-      } else if (s.state === "converting") {
-        for (const h of s.conversion?.hashes ?? []) {
-          const ts = await transfersInTx(rpc, chain, h).catch(() => []);
-          const out = ts.find((t) => sameAddress(chain, t.token, s.settlementToken.address) && sameAddress(chain, t.to, engine.walletFor(chain, s.vault) ?? ""));
-          if (out) await engine.ingestConversionResult(id, { txHash: h, outAmount: out.amount, depth: out.depth, canonical: out.canonical, succeeded: out.succeeded });
-        }
-      }
-      if (s.state === "forwarding") {
-        for (const h of s.forward?.hashes ?? []) for (const t of await transfersInTx(rpc, chain, h).catch(() => [])) await engine.ingestForwardTransfer(id, t);
-      }
+      if (s && (sandboxChain || rpcs[s.settlementToken.chain])) await confirmSession(engine, s, readTx);
     }
     for (const id of await payoutStore.openPayouts(200)) {
       const p = (await payoutStore.getPayout(id))?.value;
       const rpc = p ? rpcs[p.chain] : undefined;
       if (!p || p.status !== "sent" || !rpc) continue;
-      for (const h of p.hashes) for (const t of await transfersInTx(rpc, p.chain, h).catch(() => [])) await payouts.ingestPayoutTransfer(id, t);
+      for (const h of p.hashes) for (const t of await readTx(p.chain, h).catch(() => [])) await payouts.ingestPayoutTransfer(id, t);
     }
   }
 

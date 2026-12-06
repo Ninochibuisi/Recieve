@@ -9,6 +9,13 @@ import type { ChainId } from "@recieve/core";
 
 export type Config = {
   production: boolean;
+  /**
+   * The hosted sandbox (RECIEVE_SANDBOX=1): test keys only, simulated payments, no real signer and no
+   * watching of real networks for deposits. In production it keeps every other startup check.
+   */
+  sandbox: boolean;
+  /** Real money: production and not the sandbox. */
+  livemode: boolean;
   port: number;
   databaseUrl: string | null;
   pepper: string;
@@ -78,6 +85,7 @@ const DEV_MNEMONIC = "test test test test test test test test test test test jun
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const production = env.NODE_ENV === "production";
+  const sandbox = env.RECIEVE_SANDBOX === "1";
   const per = (prefix: string) => {
     const out: Partial<Record<ChainId, string>> = {};
     for (const c of CHAIN_ENV) {
@@ -92,19 +100,26 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   let hotWallets = per("RECIEVE_HOT");
   let vaultXpubs = per("RECIEVE_VAULT_XPUB");
 
+  if (sandbox) {
+    // The sandbox must never be able to reach real money: no signer, no live contracts.
+    if (env.RECIEVE_SIGNER_URL || env.RECIEVE_SIGNER_KEY) problems.push("the sandbox never talks to a signer: remove RECIEVE_SIGNER_URL and RECIEVE_SIGNER_KEY");
+    if (Object.keys(per("RECIEVE_ROUTER")).length || Object.keys(per("RECIEVE_TUNNEL_FACTORY")).length) problems.push("the sandbox uses no live contracts: remove RECIEVE_ROUTER_* and RECIEVE_TUNNEL_FACTORY_*");
+    if (env.RECIEVE_SANDBOX_CONFIRM !== "no-real-money") problems.push('set RECIEVE_SANDBOX_CONFIRM=no-real-money to confirm this server is the sandbox');
+  }
   if (production) {
     if (pepper.length < 32) problems.push("RECIEVE_PEPPER must be at least 32 characters");
     if (!env.DATABASE_URL && !env.RECIEVE_DATA_DIR) problems.push("DATABASE_URL or RECIEVE_DATA_DIR is required");
     if (parseDataKeys(env.RECIEVE_DATA_KEY).length === 0) problems.push("RECIEVE_DATA_KEY is required so records are encrypted at rest");
     if (Object.keys(xpubs).length === 0) problems.push("at least one RECIEVE_XPUB_<CHAIN> is required");
     for (const c of Object.keys(hotWallets)) if (!vaultXpubs[c as ChainId]) problems.push(`RECIEVE_VAULT_XPUB_${c.toUpperCase()} is required so each company has its own wallet on ${c}`);
-    if (!env.RECIEVE_SIGNER_URL || !env.RECIEVE_SIGNER_KEY) problems.push("RECIEVE_SIGNER_URL and RECIEVE_SIGNER_KEY are required");
-    if (!env.RECIEVE_BLOCKLIST_FILE) problems.push("RECIEVE_BLOCKLIST_FILE is required: a sanctions list of addresses, refreshed at least daily");
+    if (!sandbox && (!env.RECIEVE_SIGNER_URL || !env.RECIEVE_SIGNER_KEY)) problems.push("RECIEVE_SIGNER_URL and RECIEVE_SIGNER_KEY are required");
+    if (!sandbox && !env.RECIEVE_BLOCKLIST_FILE) problems.push("RECIEVE_BLOCKLIST_FILE is required: a sanctions list of addresses, refreshed at least daily");
     if (!/^https:\/\//.test(env.RECIEVE_CHECKOUT_ORIGIN ?? "")) problems.push("RECIEVE_CHECKOUT_ORIGIN must be an https origin");
     if (!/^https:\/\/[a-z0-9.-]+$/.test(env.RECIEVE_DASHBOARD_ORIGIN ?? "")) problems.push("RECIEVE_DASHBOARD_ORIGIN must be the dashboard's https origin, e.g. https://desk-7k2.senfive.com");
     if (env.RECIEVE_DEV_WEBHOOK_SINK || env.RECIEVE_DEV_CLOCK_OFFSET_MS) problems.push("RECIEVE_DEV_WEBHOOK_SINK and RECIEVE_DEV_CLOCK_OFFSET_MS are for rehearsals only; remove them");
-    if (problems.length) throw new Error(`refusing to start:\n - ${problems.join("\n - ")}`);
-  } else {
+  }
+  if (problems.length) throw new Error(`refusing to start:\n - ${problems.join("\n - ")}`);
+  if (!production) {
     if (pepper.length < 32) pepper = "dev-only-pepper-not-secret-0123456789abcdef";
     if (Object.keys(xpubs).length === 0) {
       // Development only: the public test mnemonic. Anyone can spend these; never send real funds.
@@ -128,6 +143,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   for (const [c, x] of Object.entries(vaultXpubs)) if (/^[xtyz]prv/.test(x)) throw new Error(`RECIEVE_VAULT_XPUB_${c.toUpperCase()} is a private key: give the server an xpub only`);
   return {
     production,
+    sandbox,
+    livemode: production && !sandbox,
     port: Number(env.PORT ?? 8787),
     databaseUrl: env.DATABASE_URL || null,
     pepper,

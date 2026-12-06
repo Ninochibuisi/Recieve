@@ -5,8 +5,8 @@ import { signWebhook } from "@recieve/core";
 import { harness } from "../../../services/recieve-api/test/harness.js";
 import { Recieve, RecieveError, verifyWebhook } from "../src/index.js";
 
-async function live() {
-  const h = await harness();
+async function live(opts: { sandbox?: boolean } = {}) {
+  const h = await harness(opts);
   await h.app.listen({ port: 0, host: "127.0.0.1" });
   const port = (h.app.server.address() as { port: number }).port;
   const m = await h.merchant();
@@ -87,4 +87,33 @@ test("webhooks: genuine deliveries pass; forged, altered, stale and replayed one
   await assert.rejects(verifyWebhook(body, signWebhook(secret, body, now - 3600), secret), /too old/);
   await assert.rejects(verifyWebhook(body, undefined, secret), /no recieve-signature/);
   await assert.rejects(verifyWebhook(body, "t=1,v1=zz", secret), /malformed/);
+});
+
+test("test.simulate plays a payment out in the sandbox", async () => {
+  const { recieve, close } = await live({ sandbox: true });
+  try {
+    const c = await recieve.sessions.create({ amountCents: 2_500, reference: "order-sim" });
+    const paid = await recieve.test.simulate(c.id, "paid");
+    assert.equal(paid.state, "settled");
+    assert.equal((await recieve.sessions.retrieve(c.id)).state, "settled");
+    const u = await recieve.sessions.create({ amountCents: 2_500, reference: "order-sim-2" });
+    assert.equal((await recieve.test.simulate(u.id, "underpaid")).state, "underpaid");
+    await assert.rejects(recieve.test.simulate(u.id, "lost" as never), TypeError);
+  } finally {
+    await close();
+  }
+});
+
+test("test.simulate is refused outside the sandbox and with a live key", async () => {
+  const { recieve, close } = await live();
+  try {
+    const c = await recieve.sessions.create({ amountCents: 2_500, reference: "order-nosim" });
+    await assert.rejects(recieve.test.simulate(c.id, "paid"), (e: unknown) => e instanceof RecieveError && e.status === 404);
+  } finally {
+    await close();
+  }
+  let calls = 0;
+  const liveKey = new Recieve({ apiKey: "rcsk_live_abcdefghijkl_" + "a".repeat(43), fetch: (async () => { calls++; return new Response("{}"); }) as typeof fetch });
+  await assert.rejects(liveKey.test.simulate("cs_x", "paid"), (e: unknown) => e instanceof RecieveError && e.code === "TEST_ONLY");
+  assert.equal(calls, 0);
 });
