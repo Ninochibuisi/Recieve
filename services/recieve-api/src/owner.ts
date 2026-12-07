@@ -129,29 +129,31 @@ export class OwnerStore {
     return this.sealer.tag(`owner-email:${normalizeEmail(email)}`);
   }
   async list(): Promise<OwnerRecord[]> {
-    const r = await this.db.query<{ sealed: string }>(`select sealed from recieve_owners order by id`);
-    return r.rows.map((x) => JSON.parse(this.sealer.open(x.sealed)) as OwnerRecord);
+    const r = await this.db.query<{ id: string; email_tag: string; sealed: string }>(`select id, email_tag, sealed from recieve_owners order by id`);
+    return r.rows.map((x) => JSON.parse(this.sealer.open(x.sealed, `owner:${x.id}:${x.email_tag}`)) as OwnerRecord);
   }
   async byEmail(email: string): Promise<OwnerRecord | null> {
-    const r = await this.db.query<{ sealed: string }>(`select sealed from recieve_owners where email_tag = $1`, [this.tag(email)]);
-    return r.rows[0] ? (JSON.parse(this.sealer.open(r.rows[0].sealed)) as OwnerRecord) : null;
+    const r = await this.db.query<{ id: string; email_tag: string; sealed: string }>(`select id, email_tag, sealed from recieve_owners where email_tag = $1`, [this.tag(email)]);
+    const row = r.rows[0];
+    return row ? (JSON.parse(this.sealer.open(row.sealed, `owner:${row.id}:${row.email_tag}`)) as OwnerRecord) : null;
   }
   async byId(id: string): Promise<OwnerRecord | null> {
-    const r = await this.db.query<{ sealed: string }>(`select sealed from recieve_owners where id = $1`, [id]);
-    return r.rows[0] ? (JSON.parse(this.sealer.open(r.rows[0].sealed)) as OwnerRecord) : null;
+    const r = await this.db.query<{ email_tag: string; sealed: string }>(`select email_tag, sealed from recieve_owners where id = $1`, [id]);
+    const row = r.rows[0];
+    return row ? (JSON.parse(this.sealer.open(row.sealed, `owner:${id}:${row.email_tag}`)) as OwnerRecord) : null;
   }
   async put(rec: OwnerRecord) {
-    await this.db.query(`insert into recieve_owners (id, email_tag, sealed) values ($1, $2, $3) on conflict (id) do update set email_tag = excluded.email_tag, sealed = excluded.sealed`, [rec.id, this.tag(rec.email), this.sealer.seal(JSON.stringify(rec))]);
+    await this.db.query(`insert into recieve_owners (id, email_tag, sealed) values ($1, $2, $3) on conflict (id) do update set email_tag = excluded.email_tag, sealed = excluded.sealed`, [rec.id, this.tag(rec.email), this.sealer.seal(JSON.stringify(rec), `owner:${rec.id}:${this.tag(rec.email)}`)]);
   }
   async remove(id: string) {
     await this.db.query(`delete from recieve_owners where id = $1`, [id]);
   }
   async audit(e: AuditEntry) {
-    await this.db.query(`insert into recieve_audit (sealed) values ($1)`, [this.sealer.seal(JSON.stringify(e))]);
+    await this.db.query(`insert into recieve_audit (sealed) values ($1)`, [this.sealer.seal(JSON.stringify(e), "owner-audit")]);
   }
   async recentAudit(limit = 200): Promise<AuditEntry[]> {
     const r = await this.db.query<{ sealed: string }>(`select sealed from recieve_audit order by n desc limit $1`, [limit]);
-    return r.rows.map((x) => JSON.parse(this.sealer.open(x.sealed)) as AuditEntry);
+    return r.rows.map((x) => JSON.parse(this.sealer.open(x.sealed, "owner-audit")) as AuditEntry);
   }
 }
 

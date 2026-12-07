@@ -31,6 +31,8 @@ import {
   type PublicKeyCredentialRequestOptionsJSON,
   type RegistrationResponseJSON,
 } from "@simplewebauthn/server";
+
+type Transports = NonNullable<NonNullable<Parameters<typeof generateAuthenticationOptions>[0]["allowCredentials"]>[number]["transports"]>;
 import { FailureGuard, MemoryFailureStore, SIGN_IN_RULES } from "@recieve/core";
 import type { Sealer, SqlClient } from "@recieve/engine";
 import { cleanRecoveryCode, normalizeEmail, recoveryCodes, sha, validEmail, waitWords, type Notifier, type Passkey, type RelyingParty } from "./owner.js";
@@ -84,7 +86,7 @@ export type Org = {
   referral?: string;
   createdAt: string;
 };
-export type Member = { orgId: string; accountId: string; role: Role; addedAt: string; addedBy: string | null };
+export type Member = { orgId: string; accountId: string; role: Role; addedAt: string; addedBy: string | null; roleSince?: string };
 export type Invite = { id: string; orgId: string; email: string; role: Role; tokenHash: string; expiresAt: string; by: string };
 export type AccountAudit = { at: string; action: string; by?: string; org?: string; detail?: string; ip: string };
 
@@ -119,52 +121,71 @@ export class AccountStore {
   tag(v: string) {
     return createHmac("sha256", this.pepper).update(v).digest("base64url");
   }
-  private open<T>(s: string): T {
-    return JSON.parse(this.sealer.open(s)) as T;
+  // Every record is sealed to the row it lives in (see Sealer): a copy moved
+  // to another row, say a member record pasted into someone else's team, won't open.
+  private open<T>(s: string, bind: string): T {
+    return JSON.parse(this.sealer.open(s, bind)) as T;
   }
-  private seal(v: unknown) {
-    return this.sealer.seal(JSON.stringify(v));
+  private seal(v: unknown, bind: string) {
+    return this.sealer.seal(JSON.stringify(v), bind);
   }
 
   /* accounts */
   async byEmail(email: string): Promise<Account | null> {
-    const r = await this.db.query<{ sealed: string }>(`select sealed from recieve_accounts where email_tag = $1`, [this.tag(`email:${normalizeEmail(email)}`)]);
-    return r.rows[0] ? this.open<Account>(r.rows[0].sealed) : null;
+    const r = await this.db.query<{ id: string; email_tag: string; sealed: string }>(`select id, email_tag, sealed from recieve_accounts where email_tag = $1`, [this.tag(`email:${normalizeEmail(email)}`)]);
+    const row = r.rows[0];
+    return row ? this.open<Account>(row.sealed, `account:${row.id}:${row.email_tag}`) : null;
   }
   async byId(id: string): Promise<Account | null> {
-    const r = await this.db.query<{ sealed: string }>(`select sealed from recieve_accounts where id = $1`, [id]);
-    return r.rows[0] ? this.open<Account>(r.rows[0].sealed) : null;
+    const r = await this.db.query<{ email_tag: string; sealed: string }>(`select email_tag, sealed from recieve_accounts where id = $1`, [id]);
+    const row = r.rows[0];
+    return row ? this.open<Account>(row.sealed, `account:${id}:${row.email_tag}`) : null;
   }
   /** Fails if another account already has the address. */
   async insert(a: Account) {
-    await this.db.query(`insert into recieve_accounts (id, email_tag, sealed) values ($1, $2, $3)`, [a.id, this.tag(`email:${a.email}`), this.seal(a)]);
+    await this.db.query(`insert into recieve_accounts (id, email_tag, sealed) values ($1, $2, $3)`, [a.id, this.tag(`email:${a.email}`), this.seal(a, `account:${a.id}:${this.tag(`email:${a.email}`)}`)]);
   }
   async put(a: Account) {
-    await this.db.query(`update recieve_accounts set sealed = $2 where id = $1`, [a.id, this.seal(a)]);
+    await this.db.query(`update recieve_accounts set sealed = $2 where id = $1`, [a.id, this.seal(a, `account:${a.id}:${this.tag(`email:${a.email}`)}`)]);
   }
 
   /* organisations and members */
   async org(id: string): Promise<Org | null> {
     const r = await this.db.query<{ sealed: string }>(`select sealed from recieve_orgs where id = $1`, [id]);
-    return r.rows[0] ? this.open<Org>(r.rows[0].sealed) : null;
+    return r.rows[0] ? this.open<Org>(r.rows[0].sealed, `org:${id}`) : null;
+  }
+  /**
+   * Read, change and write an organisation as one step: the row is locked
+   * until the change is written, so two requests at once can't both pass a
+   * limit or overwrite each other's change.
+   */
+  async updateOrg<T>(id: string, change: (o: Org) => Promise<{ org: Org; result: T }>): Promise<T> {
+    return this.db.transaction(async (tx) => {
+      const r = await tx.query<{ sealed: string }>(`select sealed from recieve_orgs where id = $1 for update`, [id]);
+      if (!r.rows[0]) throw new Error("no such organisation");
+      const { org, result } = await change(this.open<Org>(r.rows[0].sealed, `org:${id}`));
+      if (org.id !== id) throw new Error("organisation id can't change");
+      await tx.query(`update recieve_orgs set sealed = $2 where id = $1`, [id, this.seal(org, `org:${id}`)]);
+      return result;
+    });
   }
   async putOrg(o: Org) {
-    await this.db.query(`insert into recieve_orgs (id, sealed) values ($1, $2) on conflict (id) do update set sealed = excluded.sealed`, [o.id, this.seal(o)]);
+    await this.db.query(`insert into recieve_orgs (id, sealed) values ($1, $2) on conflict (id) do update set sealed = excluded.sealed`, [o.id, this.seal(o, `org:${o.id}`)]);
   }
   async member(orgId: string, accountId: string): Promise<Member | null> {
     const r = await this.db.query<{ sealed: string }>(`select sealed from recieve_members where org_id = $1 and account_id = $2`, [orgId, accountId]);
-    return r.rows[0] ? this.open<Member>(r.rows[0].sealed) : null;
+    return r.rows[0] ? this.open<Member>(r.rows[0].sealed, `member:${orgId}:${accountId}`) : null;
   }
   async members(orgId: string): Promise<Member[]> {
-    const r = await this.db.query<{ sealed: string }>(`select sealed from recieve_members where org_id = $1`, [orgId]);
-    return r.rows.map((x) => this.open<Member>(x.sealed));
+    const r = await this.db.query<{ account_id: string; sealed: string }>(`select account_id, sealed from recieve_members where org_id = $1`, [orgId]);
+    return r.rows.map((x) => this.open<Member>(x.sealed, `member:${orgId}:${x.account_id}`));
   }
   async membershipsOf(accountId: string): Promise<Member[]> {
-    const r = await this.db.query<{ sealed: string }>(`select sealed from recieve_members where account_id = $1`, [accountId]);
-    return r.rows.map((x) => this.open<Member>(x.sealed));
+    const r = await this.db.query<{ org_id: string; sealed: string }>(`select org_id, sealed from recieve_members where account_id = $1`, [accountId]);
+    return r.rows.map((x) => this.open<Member>(x.sealed, `member:${x.org_id}:${accountId}`));
   }
   async putMember(m: Member) {
-    await this.db.query(`insert into recieve_members (org_id, account_id, sealed) values ($1, $2, $3) on conflict (org_id, account_id) do update set sealed = excluded.sealed`, [m.orgId, m.accountId, this.seal(m)]);
+    await this.db.query(`insert into recieve_members (org_id, account_id, sealed) values ($1, $2, $3) on conflict (org_id, account_id) do update set sealed = excluded.sealed`, [m.orgId, m.accountId, this.seal(m, `member:${m.orgId}:${m.accountId}`)]);
   }
   async removeMember(orgId: string, accountId: string) {
     await this.db.query(`delete from recieve_members where org_id = $1 and account_id = $2`, [orgId, accountId]);
@@ -172,24 +193,26 @@ export class AccountStore {
 
   /* invitations */
   async putInvite(i: Invite) {
-    await this.db.query(`insert into recieve_invites (id, org_id, token_tag, sealed) values ($1, $2, $3, $4)`, [i.id, i.orgId, i.tokenHash, this.seal(i)]);
+    await this.db.query(`insert into recieve_invites (id, org_id, token_tag, sealed) values ($1, $2, $3, $4)`, [i.id, i.orgId, i.tokenHash, this.seal(i, `invite:${i.orgId}:${i.id}:${i.tokenHash}`)]);
   }
   async takeInvite(tokenHash: string): Promise<Invite | null> {
-    const r = await this.db.query<{ sealed: string }>(`delete from recieve_invites where token_tag = $1 returning sealed`, [tokenHash]);
-    return r.rows[0] ? this.open<Invite>(r.rows[0].sealed) : null;
+    const r = await this.db.query<{ id: string; org_id: string; sealed: string }>(`delete from recieve_invites where token_tag = $1 returning id, org_id, sealed`, [tokenHash]);
+    const row = r.rows[0];
+    return row ? this.open<Invite>(row.sealed, `invite:${row.org_id}:${row.id}:${tokenHash}`) : null;
   }
   async invites(orgId: string): Promise<Invite[]> {
-    const r = await this.db.query<{ sealed: string }>(`select sealed from recieve_invites where org_id = $1`, [orgId]);
-    return r.rows.map((x) => this.open<Invite>(x.sealed));
+    const r = await this.db.query<{ id: string; token_tag: string; sealed: string }>(`select id, token_tag, sealed from recieve_invites where org_id = $1`, [orgId]);
+    return r.rows.map((x) => this.open<Invite>(x.sealed, `invite:${orgId}:${x.id}:${x.token_tag}`));
   }
 
   /* sessions */
   async session(tag: string): Promise<AppSession | null> {
-    const r = await this.db.query<{ sealed: string }>(`select sealed from recieve_app_sessions where tag = $1`, [tag]);
-    return r.rows[0] ? this.open<AppSession>(r.rows[0].sealed) : null;
+    const r = await this.db.query<{ account_id: string; sealed: string }>(`select account_id, sealed from recieve_app_sessions where tag = $1`, [tag]);
+    const row = r.rows[0];
+    return row ? this.open<AppSession>(row.sealed, `app-session:${tag}:${row.account_id}`) : null;
   }
   async putSession(tag: string, s: AppSession) {
-    await this.db.query(`insert into recieve_app_sessions (tag, account_id, sealed) values ($1, $2, $3) on conflict (tag) do update set sealed = excluded.sealed`, [tag, s.accountId, this.seal(s)]);
+    await this.db.query(`insert into recieve_app_sessions (tag, account_id, sealed) values ($1, $2, $3) on conflict (tag) do update set sealed = excluded.sealed`, [tag, s.accountId, this.seal(s, `app-session:${tag}:${s.accountId}`)]);
   }
   async dropSession(tag: string) {
     await this.db.query(`delete from recieve_app_sessions where tag = $1`, [tag]);
@@ -200,18 +223,18 @@ export class AccountStore {
 
   /* short-lived values */
   async kvPut(k: string, v: unknown, expires: number) {
-    await this.db.query(`insert into recieve_app_kv (k, v, expires) values ($1, $2, $3) on conflict (k) do update set v = excluded.v, expires = excluded.expires`, [k, this.seal(v), expires]);
+    await this.db.query(`insert into recieve_app_kv (k, v, expires) values ($1, $2, $3) on conflict (k) do update set v = excluded.v, expires = excluded.expires`, [k, this.seal(v, `kv:${k}`), expires]);
   }
   async kvGet<T>(k: string, now: number): Promise<T | null> {
     const r = await this.db.query<{ v: string; expires: string | number }>(`select v, expires from recieve_app_kv where k = $1`, [k]);
     const row = r.rows[0];
-    return row && Number(row.expires) >= now ? this.open<T>(row.v) : null;
+    return row && Number(row.expires) >= now ? this.open<T>(row.v, `kv:${k}`) : null;
   }
   /** Read and delete in one step, so a value can be used once even with many servers. */
   async kvTake<T>(k: string, now: number): Promise<T | null> {
     const r = await this.db.query<{ v: string; expires: string | number }>(`delete from recieve_app_kv where k = $1 returning v, expires`, [k]);
     const row = r.rows[0];
-    return row && Number(row.expires) >= now ? this.open<T>(row.v) : null;
+    return row && Number(row.expires) >= now ? this.open<T>(row.v, `kv:${k}`) : null;
   }
   async kvDel(k: string) {
     await this.db.query(`delete from recieve_app_kv where k = $1`, [k]);
@@ -234,15 +257,31 @@ export class AccountStore {
 
   /* activity */
   async audit(e: AccountAudit) {
-    await this.db.query(`insert into recieve_account_audit (org_id, sealed) values ($1, $2)`, [e.org ? this.tag(`org:${e.org}`) : null, this.seal(e)]);
+    await this.db.query(`insert into recieve_account_audit (org_id, sealed) values ($1, $2)`, [e.org ? this.tag(`org:${e.org}`) : null, this.seal(e, `audit:${e.org ? this.tag(`org:${e.org}`) : ""}`)]);
   }
   async activity(orgId: string, limit = 100): Promise<AccountAudit[]> {
     const r = await this.db.query<{ sealed: string }>(`select sealed from recieve_account_audit where org_id = $1 order by n desc limit $2`, [this.tag(`org:${orgId}`), limit]);
-    return r.rows.map((x) => this.open<AccountAudit>(x.sealed));
+    return r.rows.map((x) => this.open<AccountAudit>(x.sealed, `audit:${this.tag(`org:${orgId}`)}`));
   }
 }
 
 /* ---------- rules ---------- */
+
+/**
+ * An organisation's name goes into emails Recieve sends to other people
+ * (invitations), so it may not carry a link, a web address or anything that
+ * reads as one: otherwise anyone could sign up and send convincing messages
+ * from Recieve's own address. Returns null when the name isn't allowed.
+ */
+export function cleanOrgName(raw: unknown): string | null {
+  const name = String(raw ?? "").normalize("NFKC").replace(/\s+/g, " ").trim();
+  if (!name || name.length > 60) return null;
+  // Letters and digits in any script, spaces and a little punctuation. No control or invisible characters.
+  if (!/^[\p{L}\p{M}\p{N} &'.,()+-]+$/u.test(name)) return null;
+  // Nothing that reads as a web address: "word.word", "www", "http".
+  if (/[\p{L}\p{N}-]\.[\p{L}\p{N}]{2,}/u.test(name) || /\b(www|https?)\b/i.test(name)) return null;
+  return name;
+}
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -259,6 +298,8 @@ export const LIMITS = Object.freeze({
   flowMs: 3 * MIN,
   proofMs: 2 * MIN,
   inviteMs: 7 * 24 * HOUR,
+  /** A new member, or one just given a role that approves payouts, waits this long before approving. */
+  approverWaitMs: 24 * HOUR,
   maxPasskeys: 10,
   maxProjectsPerOrg: 20,
 });
@@ -412,7 +453,8 @@ export class Accounts {
       authenticatorSelection: { residentKey: "preferred", userVerification: "required" },
       timeout: 180_000,
     });
-    const name = String(orgName ?? "").trim().slice(0, 80);
+    const name = orgName === undefined || String(orgName).trim() === "" ? "" : cleanOrgName(orgName);
+    if (name === null) return no("Use your business name in letters and numbers, without a web address.");
     return { flow: await this.newFlow({ challenge: options.challenge, purpose: "signup", accountId: null, ticket: this.store.tag(t), ...(name ? { orgName: name } : {}) }), options };
   }
 
@@ -445,7 +487,7 @@ export class Accounts {
     } catch {
       return no("This address already has an account. Sign in with your passkey.", 409, "CONFLICT");
     }
-    const org: Org = { id: `org_${randomBytes(9).toString("hex")}`, name: f.orgName || ticket.email.split("@")[1] || "My business", mode: "test", projects: [], createdAt: this.iso() };
+    const org: Org = { id: `org_${randomBytes(9).toString("hex")}`, name: f.orgName || "My business", mode: "test", projects: [], createdAt: this.iso() };
     await this.store.putOrg(org);
     await this.store.putMember({ orgId: org.id, accountId: account.id, role: "owner", addedAt: this.iso(), addedBy: null });
     await this.store.audit({ at: this.iso(), action: "account opened", by: account.id, org: org.id, ip });
@@ -517,9 +559,21 @@ export class Accounts {
     if (g) return g;
     const email = normalizeEmail(String(emailIn ?? ""));
     const a = validEmail(email) ? await this.store.byEmail(email) : null;
-    const allow = a?.passkeys.length
-      ? a.passkeys.map((p) => ({ id: p.id, ...(p.transports ? { transports: p.transports } : {}) }))
-      : [{ id: createHmac("sha256", this.decoyKey).update(email).digest().subarray(0, 20).toString("base64url"), transports: ["internal", "hybrid"] }];
+    // Every address gets the same answer shape: ten ids, every transport, in an
+    // order that only the server can work out. Real ids are mixed with stand-ins
+    // derived from the address, so the list neither says whether an account
+    // exists nor how many passkeys it has, and asking twice gives the same list.
+    const mac = (x: string) => createHmac("sha256", this.decoyKey).update(x).digest();
+    const ids = (a?.passkeys ?? []).map((p) => p.id);
+    for (let i = 0; ids.length < LIMITS.maxPasskeys; i++) {
+      const d = mac(`decoy:${email}:${i}`);
+      const len = [16, 20, 32, 48, 64][d[0]! % 5]!;
+      ids.push(Buffer.concat([d, mac(`decoy2:${email}:${i}`)]).subarray(0, len).toString("base64url"));
+    }
+    const allow = ids
+      .map((id) => ({ id, transports: ["internal", "hybrid", "usb", "nfc", "ble"] as Transports, k: mac(`order:${email}:${id}`).toString("hex") }))
+      .sort((x, y) => (x.k < y.k ? -1 : 1))
+      .map(({ id, transports }) => ({ id, transports }));
     const options = await generateAuthenticationOptions({ rpID: this.rp.rpID, allowCredentials: allow, userVerification: "required", timeout: 120_000 });
     return { flow: await this.newFlow({ challenge: options.challenge, purpose: "login", accountId: a?.id ?? null }), options };
   }
@@ -624,6 +678,12 @@ export class Accounts {
     if (!a) return no("Sign in again.", 401, "UNAUTHORIZED");
     if (!m || !o) return no("not found", 404, "NOT_FOUND");
     if (!can(m.role, action)) return no("Your role can't do that. Ask an owner or admin.", 403, "FORBIDDEN");
+    // The second pair of eyes on a payout can't be an account added a moment ago,
+    // or anyone who took over an admin could invite themselves a second account and approve their own payouts.
+    // The person who created the organisation is exempt: nobody added them.
+    if (action === "payouts.approve" && m.addedBy !== null && this.now() - Date.parse(m.roleSince ?? m.addedAt) < LIMITS.approverWaitMs) {
+      return no("New team members, and people whose role just changed, can approve payouts after their first day.", 403, "FORBIDDEN");
+    }
     if (SENSITIVE.has(action)) {
       if (a.recovery) return no("A recovery is under way on your account, so keys, addresses and payouts are locked until it ends. If you didn't start it, cancel it from the email we sent or from Security.", 403, "RECOVERY_PENDING");
       if (!(await this.useProof(t, proof))) return no("Confirm with your passkey first.", 403, "STEP_UP_REQUIRED");
@@ -835,12 +895,12 @@ export class Accounts {
     if (!ROLES.includes(role as Role)) return no("Pick a role.");
     if (role === "owner" && ok.member.role !== "owner") return no("Only an owner can invite another owner.", 403, "FORBIDDEN");
     const n = await this.store.count(`n:invite:${orgId}`, 24 * HOUR, this.now());
-    if (n > 50) return no("That's a lot of invitations for one day. Try again tomorrow.", 429, "RATE_LIMITED");
+    if (n > 20) return no("That's a lot of invitations for one day. Try again tomorrow.", 429, "RATE_LIMITED");
     const t2 = token();
     const expiresAt = new Date(this.now() + LIMITS.inviteMs).toISOString();
     await this.store.putInvite({ id: `inv_${randomBytes(8).toString("hex")}`, orgId, email, role: role as Role, tokenHash: this.store.tag(`invite:${t2}`), expiresAt, by: ok.account.id });
     await this.store.audit({ at: this.iso(), action: "member invited", by: ok.account.id, org: orgId, detail: `${email} as ${role}`, ip });
-    this.send([email], `You're invited to ${ok.org.name} on Recieve`, `${ok.account.email} invited you to ${ok.org.name} on Recieve as ${role}. Sign in or sign up with this address, then open this link within 7 days:\n\n${this.rp.origin}/invite#${t2}`);
+    this.send([email], `You're invited to join a team on Recieve`, `${ok.account.email} invited you to the team "${ok.org.name}" on Recieve as ${role}. Sign in or sign up with this address, then open this link within 7 days:\n\n${this.rp.origin}/invite#${t2}`);
     return { invited: email, expiresAt };
   }
 
@@ -862,8 +922,14 @@ export class Accounts {
     }
     const org = await this.store.org(i.orgId);
     if (!org) return no("This invitation has expired or was already used. Ask for a new one.", 404, "NOT_FOUND");
-    if (!(await this.store.member(org.id, a.id))) await this.store.putMember({ orgId: org.id, accountId: a.id, role: i.role, addedAt: this.iso(), addedBy: i.by });
+    const already = await this.store.member(org.id, a.id);
+    if (already) return { org, role: already.role };
+    await this.store.putMember({ orgId: org.id, accountId: a.id, role: i.role, addedAt: this.iso(), addedBy: i.by });
     await this.store.audit({ at: this.iso(), action: "member joined", by: a.id, org: org.id, detail: i.role, ip });
+    // Every owner and admin hears about it, so an unexpected member is noticed the same day.
+    const leads = (await this.store.members(org.id)).filter((m) => (m.role === "owner" || m.role === "admin") && m.accountId !== a.id);
+    const emails = (await Promise.all(leads.map((m) => this.store.byId(m.accountId)))).map((x) => x?.email ?? null);
+    this.send(emails, "Someone joined your team on Recieve", `${a.email} joined the team "${org.name}" on Recieve as ${i.role}. If you don't recognise this, remove them from Team in the dashboard.`);
     return { org, role: i.role };
   }
 
@@ -876,7 +942,7 @@ export class Accounts {
     // Only an owner can make or unmake an owner.
     if ((role === "owner" || target.role === "owner") && ok.member.role !== "owner") return no("Only an owner can change an owner.", 403, "FORBIDDEN");
     if (target.role === "owner" && role !== "owner" && (await this.store.members(orgId)).filter((m) => m.role === "owner").length <= 1) return no("Every organisation keeps at least one owner.");
-    await this.store.putMember({ ...target, role: role as Role });
+    await this.store.putMember({ ...target, role: role as Role, ...(role !== target.role ? { roleSince: this.iso() } : {}) });
     await this.store.audit({ at: this.iso(), action: "role changed", by: ok.account.id, org: orgId, detail: `${accountId}: ${target.role} to ${role}`, ip });
     return { ok: true };
   }

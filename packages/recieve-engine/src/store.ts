@@ -214,8 +214,14 @@ export class MemoryStore implements EngineStore {
  * the one named in the record.
  */
 export interface Sealer {
-  seal(plain: string): string;
-  open(sealed: string): string;
+  /**
+   * `bind` names where the record lives (table and row). It is authenticated
+   * with the record, so a copy moved to another row, or another table, no
+   * longer opens: someone who can write to the database still can't swap one
+   * merchant's payout address into another's row.
+   */
+  seal(plain: string, bind?: string): string;
+  open(sealed: string, bind?: string): string;
   /**
    * A keyed hash for lookup columns (addresses, idempotency keys), so they can
    * be found by exact value but not read. Stable across key rotation: it uses
@@ -242,20 +248,37 @@ export class AesGcmSealer implements Sealer {
   tag(value: string): string {
     return `t_${createHmac("sha256", this.tagKey).update(value).digest("base64url")}`;
   }
-  seal(plain: string): string {
+  seal(plain: string, bind?: string): string {
     const iv = randomBytes(12);
     const c = createCipheriv("aes-256-gcm", this.keys.get(this.current)!, iv);
+    c.setAAD(Buffer.from(`recieve v1|${bind ?? ""}`, "utf8"));
     const ct = Buffer.concat([c.update(plain, "utf8"), c.final()]);
-    return JSON.stringify({ $enc: this.current, iv: iv.toString("base64"), ct: ct.toString("base64"), tag: c.getAuthTag().toString("base64") });
+    return JSON.stringify({ $enc: this.current, v: 1, iv: iv.toString("base64"), ct: ct.toString("base64"), tag: c.getAuthTag().toString("base64") });
   }
-  open(sealed: string): string {
-    const box = JSON.parse(sealed) as { $enc?: string; iv?: string; ct?: string; tag?: string };
-    if (!box.$enc) return sealed; // written before encryption was turned on
+  open(sealed: string, bind?: string): string {
+    let box: { $enc?: unknown; v?: unknown; iv?: unknown; ct?: unknown; tag?: unknown };
+    try {
+      box = JSON.parse(sealed) as typeof box;
+    } catch {
+      throw new Error("this record isn't encrypted; refusing to trust it");
+    }
+    // With encryption on, a record that isn't sealed is one nobody holding the key wrote.
+    if (!box || typeof box.$enc !== "string") throw new Error("this record isn't encrypted; refusing to trust it");
+    if (typeof box.iv !== "string" || typeof box.ct !== "string" || typeof box.tag !== "string") throw new Error("this record is damaged");
     const key = this.keys.get(box.$enc);
     if (!key) throw new Error(`no data key "${box.$enc}" to read this record`);
-    const d = createDecipheriv("aes-256-gcm", key, Buffer.from(box.iv!, "base64"));
-    d.setAuthTag(Buffer.from(box.tag!, "base64"));
-    return Buffer.concat([d.update(Buffer.from(box.ct!, "base64")), d.final()]).toString("utf8");
+    const iv = Buffer.from(box.iv, "base64");
+    const tag = Buffer.from(box.tag, "base64");
+    if (iv.length !== 12 || tag.length !== 16) throw new Error("this record is damaged");
+    const d = createDecipheriv("aes-256-gcm", key, iv, { authTagLength: 16 });
+    if (box.v === 1) d.setAAD(Buffer.from(`recieve v1|${bind ?? ""}`, "utf8"));
+    else if (bind !== undefined) throw new Error("this record isn't tied to its place; refusing to trust it");
+    d.setAuthTag(tag);
+    try {
+      return Buffer.concat([d.update(Buffer.from(box.ct, "base64")), d.final()]).toString("utf8");
+    } catch {
+      throw new Error("this record was changed or moved; refusing to trust it");
+    }
   }
 }
 
@@ -324,11 +347,11 @@ export class SqlStore implements EngineStore {
     private readonly sealer: Sealer = PLAIN,
   ) {}
 
-  private box(v: unknown): string {
-    return this.sealer.seal(encode(v));
+  private box(v: unknown, bind: string): string {
+    return this.sealer.seal(encode(v), bind);
   }
-  private unbox<T>(t: string): T {
-    return decode<T>(this.sealer.open(t));
+  private unbox<T>(t: string, bind: string): T {
+    return decode<T>(this.sealer.open(t, bind));
   }
   private dk(s: Session): string | null {
     return s.depositKey ? this.sealer.tag(s.depositKey) : null;
@@ -339,23 +362,23 @@ export class SqlStore implements EngineStore {
   }
 
   async putMerchant(m: Merchant) {
-    await this.db.query(`insert into recieve_merchants (id, key_id, data) values ($1, $2, $3::jsonb) on conflict (id) do update set key_id = excluded.key_id, data = excluded.data`, [m.id, m.apiKey.keyId, this.box(m)]);
+    await this.db.query(`insert into recieve_merchants (id, key_id, data) values ($1, $2, $3::jsonb) on conflict (id) do update set key_id = excluded.key_id, data = excluded.data`, [m.id, m.apiKey.keyId, this.box(m, `merchant:${m.id}:${m.apiKey.keyId}`)]);
   }
   async getMerchant(id: string) {
-    const r = await this.db.query<{ data: unknown }>(`select data::text as data from recieve_merchants where id = $1`, [id]);
-    return r.rows[0] ? this.unbox<Merchant>(r.rows[0].data as string) : null;
+    const r = await this.db.query<{ key_id: string; data: unknown }>(`select key_id, data::text as data from recieve_merchants where id = $1`, [id]);
+    return r.rows[0] ? this.unbox<Merchant>(r.rows[0].data as string, `merchant:${id}:${r.rows[0].key_id}`) : null;
   }
   async listMerchants() {
-    const r = await this.db.query<{ data: unknown }>(`select data::text as data from recieve_merchants order by id`);
-    return r.rows.map((x) => this.unbox<Merchant>(x.data as string));
+    const r = await this.db.query<{ id: string; key_id: string; data: unknown }>(`select id, key_id, data::text as data from recieve_merchants order by id`);
+    return r.rows.map((x) => this.unbox<Merchant>(x.data as string, `merchant:${x.id}:${x.key_id}`));
   }
   async sessionsFor(merchantId: string, limit: number) {
-    const r = await this.db.query<{ data: string }>(`select data::text as data from recieve_sessions where merchant_id = $1 order by updated_at desc limit $2`, [merchantId, limit]);
-    return r.rows.map((x) => this.unbox<Session>(x.data));
+    const r = await this.db.query<{ id: string; data: string }>(`select id, data::text as data from recieve_sessions where merchant_id = $1 order by updated_at desc limit $2`, [merchantId, limit]);
+    return r.rows.map((x) => this.unbox<Session>(x.data, `session:${merchantId}:${x.id}`));
   }
   async merchantByKeyId(keyId: string) {
-    const r = await this.db.query<{ data: unknown }>(`select data::text as data from recieve_merchants where key_id = $1`, [keyId]);
-    return r.rows[0] ? this.unbox<Merchant>(r.rows[0].data as string) : null;
+    const r = await this.db.query<{ id: string; data: unknown }>(`select id, data::text as data from recieve_merchants where key_id = $1`, [keyId]);
+    return r.rows[0] ? this.unbox<Merchant>(r.rows[0].data as string, `merchant:${r.rows[0].id}:${keyId}`) : null;
   }
 
   async saveSession(s: Session, version: number | null, events: Outbox[]) {
@@ -365,7 +388,7 @@ export class SqlStore implements EngineStore {
       if (version === null) {
         await tx.query(
           `insert into recieve_sessions (id, merchant_id, state, version, client_token_hash, ref, deposit_key, data, attention) values ($1, $2, $3, 1, $4, $5, $6, $7::jsonb, $8)`,
-          [s.id, s.merchantId, s.state, ix.client_token, ix.ref, this.dk(s), this.box(s), needsPerson(s)],
+          [s.id, s.merchantId, s.state, ix.client_token, ix.ref, this.dk(s), this.box(s, `session:${s.merchantId}:${s.id}`), needsPerson(s)],
         ).catch((err) => {
           throw /duplicate key/.test(String(err)) ? new ConflictError(s.id) : err;
         });
@@ -373,21 +396,21 @@ export class SqlStore implements EngineStore {
       } else {
         const r = await tx.query(
           `update recieve_sessions set state = $3, version = version + 1, deposit_key = $4, data = $5::jsonb, attention = $6, updated_at = now() where id = $1 and version = $2`,
-          [s.id, version, s.state, this.dk(s), this.box(s), needsPerson(s)],
+          [s.id, version, s.state, this.dk(s), this.box(s, `session:${s.merchantId}:${s.id}`), needsPerson(s)],
         );
         if (affected(r) !== 1) throw new ConflictError(s.id);
         next = version + 1;
       }
       for (const e of events) {
-        await tx.query(`insert into recieve_outbox (id, merchant_id, status, next_at, data) values ($1, $2, $3, $4, $5::jsonb)`, [e.id, e.merchantId, e.status, e.nextAt.toISOString(), this.box(e)]);
+        await tx.query(`insert into recieve_outbox (id, merchant_id, status, next_at, data) values ($1, $2, $3, $4, $5::jsonb)`, [e.id, e.merchantId, e.status, e.nextAt.toISOString(), this.box(e, `outbox:${e.merchantId}:${e.id}`)]);
       }
       return next;
     });
   }
   async getSession(id: string) {
-    const r = await this.db.query<{ data: unknown; version: number }>(`select data::text as data, version from recieve_sessions where id = $1`, [id]);
+    const r = await this.db.query<{ merchant_id: string; data: unknown; version: number }>(`select merchant_id, data::text as data, version from recieve_sessions where id = $1`, [id]);
     const row = r.rows[0];
-    return row ? { value: this.unbox<Session>(row.data as string), version: Number(row.version) } : null;
+    return row ? { value: this.unbox<Session>(row.data as string, `session:${row.merchant_id}:${id}`), version: Number(row.version) } : null;
   }
   async sessionIdBy(index: "client_token" | "ref" | "deposit", key: string) {
     const col = { client_token: "client_token_hash", ref: "ref", deposit: "deposit_key" }[index];
@@ -396,9 +419,9 @@ export class SqlStore implements EngineStore {
   }
   async watchedDepositKeys(retireBefore?: Date) {
     // the column only holds keyed hashes; the addresses themselves live inside the encrypted record
-    const r = await this.db.query<{ state: string; data: string }>(`select state, data::text as data from recieve_sessions where deposit_key is not null and state in ('awaiting_payment', 'confirming', 'expired', 'underpaid')`);
+    const r = await this.db.query<{ id: string; merchant_id: string; state: string; data: string }>(`select id, merchant_id, state, data::text as data from recieve_sessions where deposit_key is not null and state in ('awaiting_payment', 'confirming', 'expired', 'underpaid')`);
     return r.rows
-      .map((x) => ({ state: x.state, s: this.unbox<Session>(x.data) }))
+      .map((x) => ({ state: x.state, s: this.unbox<Session>(x.data, `session:${x.merchant_id}:${x.id}`) }))
       .filter(({ state, s }) => stillWatched(state, s, retireBefore))
       .map(({ s }) => s.depositKey)
       .filter((k): k is string => !!k);
@@ -421,31 +444,32 @@ export class SqlStore implements EngineStore {
   }
 
   async getIdempotency(key: string) {
-    const r = await this.db.query<{ data: unknown }>(`select data::text as data from recieve_idempotency where key = $1`, [this.sealer.tag(key)]);
-    return r.rows[0] ? this.unbox<IdempotencyRecord>(r.rows[0].data as string) : null;
+    const tag = this.sealer.tag(key);
+    const r = await this.db.query<{ data: unknown }>(`select data::text as data from recieve_idempotency where key = $1`, [tag]);
+    return r.rows[0] ? this.unbox<IdempotencyRecord>(r.rows[0].data as string, `idem:${tag}`) : null;
   }
   async putIdempotency(key: string, rec: IdempotencyRecord) {
-    await this.db.query(`insert into recieve_idempotency (key, data) values ($1, $2::jsonb) on conflict (key) do nothing`, [this.sealer.tag(key), this.box(rec)]);
+    await this.db.query(`insert into recieve_idempotency (key, data) values ($1, $2::jsonb) on conflict (key) do nothing`, [this.sealer.tag(key), this.box(rec, `idem:${this.sealer.tag(key)}`)]);
   }
 
   async claimOutbox(now: Date, limit: number, leaseMs: number) {
-    const r = await this.db.query<{ data: unknown }>(
+    const r = await this.db.query<{ id: string; merchant_id: string; data: unknown }>(
       `update recieve_outbox set next_at = $3
          where id in (select id from recieve_outbox where status = 'pending' and next_at <= $1 order by next_at limit $2 for update skip locked)
-       returning data::text as data`,
+       returning id, merchant_id, data::text as data`,
       [now.toISOString(), limit, new Date(now.getTime() + leaseMs).toISOString()],
     );
-    return r.rows.map((x) => this.unbox<Outbox>(x.data as string));
+    return r.rows.map((x) => this.unbox<Outbox>(x.data as string, `outbox:${x.merchant_id}:${x.id}`));
   }
   async appendOutbox(events: Outbox[]) {
-    for (const e of events) await this.db.query(`insert into recieve_outbox (id, merchant_id, status, next_at, data) values ($1, $2, $3, $4, $5::jsonb) on conflict (id) do nothing`, [e.id, e.merchantId, e.status, e.nextAt.toISOString(), this.box(e)]);
+    for (const e of events) await this.db.query(`insert into recieve_outbox (id, merchant_id, status, next_at, data) values ($1, $2, $3, $4, $5::jsonb) on conflict (id) do nothing`, [e.id, e.merchantId, e.status, e.nextAt.toISOString(), this.box(e, `outbox:${e.merchantId}:${e.id}`)]);
   }
   async updateOutbox(o: Outbox) {
-    await this.db.query(`update recieve_outbox set status = $2, next_at = $3, data = $4::jsonb where id = $1`, [o.id, o.status, o.nextAt.toISOString(), this.box(o)]);
+    await this.db.query(`update recieve_outbox set status = $2, next_at = $3, data = $4::jsonb where id = $1`, [o.id, o.status, o.nextAt.toISOString(), this.box(o, `outbox:${o.merchantId}:${o.id}`)]);
   }
   async outboxFor(merchantId: string) {
-    const r = await this.db.query<{ data: unknown }>(`select data::text as data from recieve_outbox where merchant_id = $1 order by next_at`, [merchantId]);
-    return r.rows.map((x) => this.unbox<Outbox>(x.data as string));
+    const r = await this.db.query<{ id: string; data: unknown }>(`select id, data::text as data from recieve_outbox where merchant_id = $1 order by next_at`, [merchantId]);
+    return r.rows.map((x) => this.unbox<Outbox>(x.data as string, `outbox:${merchantId}:${x.id}`));
   }
 }
 

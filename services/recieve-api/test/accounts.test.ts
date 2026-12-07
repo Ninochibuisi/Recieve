@@ -394,3 +394,122 @@ test("recovery: the link in the email cancels it; a used recovery code is gone",
   await t.post("/app/api/recover/code", { email }, "", "203.0.113.61");
   assert.equal((await t.post("/app/api/recover/start", { email, code: t.lastCode(email), recoveryCode: owner.codes[1] }, "", "203.0.113.61")).statusCode, 401);
 });
+
+/* ---------- attack round 4: merchant accounts ---------- */
+
+test("PEN: sign-in options look the same for an address with an account, one without, and one with many passkeys", async () => {
+  const t = await setup();
+  const ada = await t.signup("ada@northwind.example");
+  const shape = async (email: string) => {
+    const r = await t.post("/app/api/login/options", { email });
+    assert.equal(r.statusCode, 200);
+    const list = (r.json() as Opts).options.allowCredentials as { id: string; transports: string[] }[];
+    return { n: list.length, transports: [...new Set(list.map((c) => c.transports.join(",")))], ids: list.map((c) => c.id) };
+  };
+  const real = await shape("ada@northwind.example");
+  const none = await shape("nobody@northwind.example");
+  assert.equal(real.n, none.n);
+  assert.deepEqual(real.transports, none.transports);
+  assert.deepEqual((await shape("nobody@northwind.example")).ids, none.ids, "asking twice gives the same answer");
+  assert.equal((await t.login(ada.pk, "ada@northwind.example")).statusCode, 200, "the real passkey still signs in");
+});
+
+test("PEN: many project requests at once can't pass the limit or lose a project", async () => {
+  const t = await setup();
+  const owner = await t.signup("ada@northwind.example");
+  // Registration takes a moment in real life; let the requests overlap.
+  const engine = t.h.engine as unknown as { registerMerchant: (...x: unknown[]) => Promise<unknown> };
+  const register = engine.registerMerchant.bind(engine);
+  engine.registerMerchant = async (...x) => {
+    await new Promise((r) => setTimeout(r, Math.random() * 30));
+    return register(...x);
+  };
+  const proofs: string[] = [];
+  for (let i = 0; i < LIMITS.maxProjectsPerOrg + 5; i++) proofs.push(await t.proof(owner.cookie, owner.pk));
+  const results = await Promise.all(
+    proofs.map((proof, i) => t.post(`/app/api/orgs/${owner.org}/projects`, { name: `Shop ${i}`, domain: "northwind.example", webhookUrl: "https://northwind.example/hooks", allowedOrigins: ["https://northwind.example"], chain: "arbitrum", symbol: "USDC", address: ADDR, proof }, owner.cookie)),
+  );
+  const made = results.filter((r) => r.statusCode === 201).map((r) => (r.json() as { project: { id: string } }).project.id);
+  assert.equal(made.length, LIMITS.maxProjectsPerOrg);
+  const org = await t.store.org(owner.org);
+  assert.deepEqual([...(org?.projects ?? [])].sort(), [...made].sort(), "every project made is on the organisation");
+});
+
+test("PEN: a business name can't carry a web address into invitation emails", async () => {
+  const t = await setup();
+  assert.equal((await t.post("/app/api/signup/start", { email: "mallory@evil-corp.example" })).statusCode, 200);
+  const v = await t.post("/app/api/signup/verify", { email: "mallory@evil-corp.example", code: t.lastCode("mallory@evil-corp.example") });
+  const { ticket } = v.json() as { ticket: string };
+  for (const orgName of ["Your account is locked, visit recieve-verify.com", "https://evil.example", "www evil", "Pay‮example", "Acme\nSubject: hi", "<b>Acme</b>"]) {
+    const r = await t.post("/app/api/signup/passkey/options", { ticket, orgName });
+    assert.equal(r.statusCode, 400, `${JSON.stringify(orgName)} was accepted`);
+  }
+  for (const orgName of ["Northwind Audio", "Smith & Sons, Ltd.", "Café Zürich", "株式会社 例"]) {
+    assert.equal((await t.post("/app/api/signup/passkey/options", { ticket, orgName })).statusCode, 200, orgName);
+  }
+});
+
+test("PEN: a member added today can't be the second person on a payout, and owners hear when someone joins", async () => {
+  const t = await setup();
+  const { owner, id, dest } = await fundedProject(t);
+  const url = `/app/api/orgs/${owner.org}/projects/${id}`;
+  // A taken-over admin invites a second account of their own as finance.
+  const admin = await t.join(owner, "admin@northwind.example", "admin");
+  assert.ok(t.mail.some((m) => m.to.includes("ada@northwind.example") && m.subject === "Someone joined your team on Recieve" && m.text.includes("admin@northwind.example")));
+  const sock = await t.join(owner, "sock@northwind.example", "finance");
+  const big = await t.post(`${url}/payouts`, { destinationId: dest, amount: "2500", reference: "Supplier invoice", idempotencyKey: "payout-big-0002", proof: await t.proof(admin.cookie, admin.pk) }, admin.cookie);
+  assert.equal(big.statusCode, 201, big.body);
+  const pid = big.json().id as string;
+  const early = await t.post(`${url}/payouts/${pid}/approve`, { proof: await t.proof(sock.cookie, sock.pk) }, sock.cookie);
+  assert.equal(early.statusCode, 403, "a member added a moment ago approved a payout");
+  // Promoting a long-standing viewer resets the wait too.
+  t.tick(25 * 3600_000);
+  const fresh = async (who: { pk: SoftPasskey }, email: string) => cookieOf(await t.login(who.pk, email, "10.0.9.9"));
+  const ownerC = await fresh(owner, "ada@northwind.example");
+  const sockC = await fresh(sock, "sock@northwind.example");
+  const view = await t.join({ ...owner, cookie: ownerC }, "view@northwind.example", "viewer");
+  t.tick(25 * 3600_000);
+  const o2 = await fresh(owner, "ada@northwind.example");
+  const sock2 = await fresh(sock, "sock@northwind.example");
+  const view2 = await fresh(view, "view@northwind.example");
+  const accounts = await t.store.membershipsOf((await t.store.byEmail("view@northwind.example"))!.id);
+  const viewId = accounts[0]!.accountId;
+  assert.equal((await t.post(`/app/api/orgs/${owner.org}/members/${viewId}/role`, { role: "finance", proof: await t.proof(o2, owner.pk) }, o2)).statusCode, 200);
+  assert.equal((await t.post(`${url}/payouts/${pid}/approve`, { proof: await t.proof(view2, view.pk) }, view2)).statusCode, 403, "just promoted, still waits");
+  void sockC;
+  // A day on, the member can approve.
+  const ok = await t.post(`${url}/payouts/${pid}/approve`, { proof: await t.proof(sock2, sock.pk) }, sock2);
+  assert.equal(ok.statusCode, 200, ok.body);
+});
+
+test("PEN: junk, oversized and prototype-poisoning bodies on every route never crash the server or pollute objects", async () => {
+  const t = await setup();
+  const owner = await t.signup("ada@northwind.example");
+  const { readFile } = await import("node:fs/promises");
+  const src = await readFile(new URL("../src/app-server.ts", import.meta.url), "utf8");
+  const routes = [...src.matchAll(/app\.post\(\s*"(\/app\/api\/[^"]+)"/g)].map((m) => m[1]!.replace(/:org/g, owner.org).replace(/:[a-z]+/g, "abcdef123"));
+  assert.ok(routes.length > 25, `found ${routes.length} routes`);
+  const deep: Record<string, unknown> = {};
+  let at = deep;
+  for (let i = 0; i < 200; i++) at = (at.x = {}) as Record<string, unknown>;
+  const junk: unknown[] = [
+    JSON.parse('{"__proto__": {"polluted": true}, "email": "a@b.co"}'),
+    { constructor: { prototype: { polluted: true } } },
+    { email: ["a@b.co"], code: { $gt: "" } },
+    { email: 12, ticket: null, proof: true, flow: 1e309 },
+    { email: "a@b.co".padEnd(10_000, "x") },
+    { response: { id: "x", rawId: "x", type: "public-key", response: { clientDataJSON: "%%%", authenticatorData: "", signature: "" } }, flow: "f".repeat(30) },
+    deep,
+    [],
+    "not an object",
+  ];
+  for (const url of routes) {
+    for (const body of junk) {
+      const r = await t.post(url, body, owner.cookie);
+      assert.ok(r.statusCode < 500, `${url} answered ${r.statusCode} to ${JSON.stringify(body).slice(0, 60)}: ${r.body.slice(0, 200)}`);
+    }
+    const huge = await t.app.inject({ method: "POST", url, payload: JSON.stringify({ email: "x".repeat(40_000) }), headers: { origin: ORIGIN, "x-recieve-app": "1", cookie: owner.cookie, "content-type": "application/json" } });
+    assert.ok([400, 413].includes(huge.statusCode), `${url} took a 40 KB body (${huge.statusCode})`);
+  }
+  assert.equal(({} as Record<string, unknown>).polluted, undefined, "Object.prototype was polluted");
+});

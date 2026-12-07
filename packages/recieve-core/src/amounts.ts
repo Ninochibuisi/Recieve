@@ -30,6 +30,16 @@ export function unitsToCentsFloor(units: bigint, decimals: number): Cents {
   return Number(cents);
 }
 
+/** Cents rounded up: for limits, so a fraction of a cent always counts. */
+export function unitsToCentsCeil(units: bigint, decimals: number): Cents {
+  if (units < 0n) throw new RangeError("negative amount");
+  if (decimals < 2) throw new RangeError("token has fewer than 2 decimals");
+  const step = 10n ** BigInt(decimals - 2);
+  const cents = (units + step - 1n) / step;
+  if (cents > BigInt(Number.MAX_SAFE_INTEGER)) throw new RangeError("amount too large");
+  return Number(cents);
+}
+
 export const BPS = 10_000n;
 
 export function assertBps(bps: number, label = "basis points"): void {

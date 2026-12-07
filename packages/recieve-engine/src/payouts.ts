@@ -30,6 +30,7 @@ import {
   sameAddress,
   settlementUnlocksAt,
   unitsToCentsFloor,
+  unitsToCentsCeil,
   type ChainId,
   type ChainTransfer,
   type DepositTransfer,
@@ -201,32 +202,32 @@ export class SqlPayoutStore implements PayoutStore {
     private readonly db: SqlClient,
     private readonly sealer: Sealer = PLAIN,
   ) {}
-  private box(v: unknown): string {
-    return this.sealer.seal(encode(v));
+  private box(v: unknown, bind: string): string {
+    return this.sealer.seal(encode(v), bind);
   }
-  private unbox<T>(t: string): T {
-    return decode<T>(this.sealer.open(t));
+  private unbox<T>(t: string, bind: string): T {
+    return decode<T>(this.sealer.open(t, bind));
   }
   async migrate() {
     for (const stmt of PAYOUT_SCHEMA.split(";").map((x) => x.trim()).filter(Boolean)) await this.db.query(stmt);
   }
   async putDestination(d: Destination) {
-    await this.db.query(`insert into recieve_destinations (id, merchant_id, data) values ($1, $2, $3::jsonb) on conflict (id) do update set data = excluded.data`, [d.id, d.merchantId, this.box(d)]);
+    await this.db.query(`insert into recieve_destinations (id, merchant_id, data) values ($1, $2, $3::jsonb) on conflict (id) do update set data = excluded.data`, [d.id, d.merchantId, this.box(d, `destination:${d.merchantId}:${d.id}`)]);
   }
   async destinations(merchantId: string) {
-    const r = await this.db.query<{ data: string }>(`select data::text as data from recieve_destinations where merchant_id = $1`, [merchantId]);
-    return r.rows.map((x) => this.unbox<Destination>(x.data));
+    const r = await this.db.query<{ id: string; data: string }>(`select id, data::text as data from recieve_destinations where merchant_id = $1`, [merchantId]);
+    return r.rows.map((x) => this.unbox<Destination>(x.data, `destination:${merchantId}:${x.id}`));
   }
   async getPayout(id: string) {
-    const r = await this.db.query<{ data: string; version: number }>(`select data::text as data, version from recieve_payouts where id = $1`, [id]);
-    return r.rows[0] ? { value: this.unbox<Payout>(r.rows[0].data), version: Number(r.rows[0].version) } : null;
+    const r = await this.db.query<{ merchant_id: string; data: string; version: number }>(`select merchant_id, data::text as data, version from recieve_payouts where id = $1`, [id]);
+    return r.rows[0] ? { value: this.unbox<Payout>(r.rows[0].data, `payout:${r.rows[0].merchant_id}:${id}`), version: Number(r.rows[0].version) } : null;
   }
   async savePayout(p: Payout, version: number | null) {
     if (version === null) {
-      await this.db.query(`insert into recieve_payouts (id, merchant_id, status, amount_cents, created_at, version, data) values ($1, $2, $3, $4, $5, 1, $6::jsonb)`, [p.id, p.merchantId, p.status, p.amountCents, p.createdAt.toISOString(), this.box(p)]);
+      await this.db.query(`insert into recieve_payouts (id, merchant_id, status, amount_cents, created_at, version, data) values ($1, $2, $3, $4, $5, 1, $6::jsonb)`, [p.id, p.merchantId, p.status, p.amountCents, p.createdAt.toISOString(), this.box(p, `payout:${p.merchantId}:${p.id}`)]);
       return;
     }
-    const r = await this.db.query(`update recieve_payouts set status = $3, version = version + 1, data = $4::jsonb where id = $1 and version = $2`, [p.id, version, p.status, this.box(p)]);
+    const r = await this.db.query(`update recieve_payouts set status = $3, version = version + 1, data = $4::jsonb where id = $1 and version = $2`, [p.id, version, p.status, this.box(p, `payout:${p.merchantId}:${p.id}`)]);
     if ((r.affectedRows ?? r.rowCount ?? 0) !== 1) throw new EngineError("BUSY", "payout changed; try again");
   }
   async openPayouts(limit: number) {
@@ -238,8 +239,8 @@ export class SqlPayoutStore implements PayoutStore {
     return Number(r.rows[0]?.total ?? 0);
   }
   async payoutsFor(merchantId: string, limit: number) {
-    const r = await this.db.query<{ data: string }>(`select data::text as data from recieve_payouts where merchant_id = $1 order by created_at desc limit $2`, [merchantId, limit]);
-    return r.rows.map((x) => this.unbox<Payout>(x.data));
+    const r = await this.db.query<{ id: string; data: string }>(`select id, data::text as data from recieve_payouts where merchant_id = $1 order by created_at desc limit $2`, [merchantId, limit]);
+    return r.rows.map((x) => this.unbox<Payout>(x.data, `payout:${merchantId}:${x.id}`));
   }
   async balances(merchantId: string) {
     const r = await this.db.query<{ chain: ChainId; token: string; symbol: string; available: string; reserved: string }>(`select chain, token, symbol, available::text as available, reserved::text as reserved from recieve_balances where merchant_id = $1`, [merchantId]);
@@ -276,15 +277,20 @@ export class SqlPayoutStore implements PayoutStore {
     });
   }
   async setTopUpAddress(k: string, m: string) {
-    await this.db.query(`insert into recieve_topups (chain_key, merchant_id, sealed) values ($1, $2, $3) on conflict do nothing`, [this.sealer.tag(k), m, this.sealer.seal(k)]);
+    await this.db.query(`insert into recieve_topups (chain_key, merchant_id, sealed) values ($1, $2, $3) on conflict do nothing`, [this.sealer.tag(k), m, this.sealer.seal(k, `topup:${m}:${this.sealer.tag(k)}`)]);
   }
   async topUpOwner(k: string) {
-    const r = await this.db.query<{ merchant_id: string }>(`select merchant_id from recieve_topups where chain_key = $1`, [this.sealer.tag(k)]);
-    return r.rows[0]?.merchant_id ?? null;
+    const tag = this.sealer.tag(k);
+    const r = await this.db.query<{ merchant_id: string; sealed: string }>(`select merchant_id, sealed from recieve_topups where chain_key = $1`, [tag]);
+    const row = r.rows[0];
+    if (!row) return null;
+    // The owner column is checked against the sealed record, so editing it can't redirect a top-up.
+    if (this.sealer.open(row.sealed, `topup:${row.merchant_id}:${tag}`) !== k) throw new Error("top-up record doesn't match its address");
+    return row.merchant_id;
   }
   async topUpKeys() {
-    const r = await this.db.query<{ sealed: string }>(`select sealed from recieve_topups`);
-    return r.rows.map((x) => this.sealer.open(x.sealed));
+    const r = await this.db.query<{ chain_key: string; merchant_id: string; sealed: string }>(`select chain_key, merchant_id, sealed from recieve_topups`);
+    return r.rows.map((x) => this.sealer.open(x.sealed, `topup:${x.merchant_id}:${x.chain_key}`));
   }
   async setApprovalHash(m: string, h: string) {
     await this.db.query(`insert into recieve_approval_keys (merchant_id, hash) values ($1, $2) on conflict (merchant_id) do update set hash = excluded.hash`, [m, h]);
@@ -294,8 +300,8 @@ export class SqlPayoutStore implements PayoutStore {
     return r.rows[0]?.hash ?? null;
   }
   async idempotent(key: string, value: string) {
-    const r = await this.db.query<{ value: string }>(`insert into recieve_payout_idem (key, value) values ($1, $2) on conflict (key) do update set key = excluded.key returning value`, [this.sealer.tag(key), this.sealer.seal(value)]);
-    const stored = r.rows[0] ? this.sealer.open(r.rows[0].value) : undefined;
+    const r = await this.db.query<{ value: string }>(`insert into recieve_payout_idem (key, value) values ($1, $2) on conflict (key) do update set key = excluded.key returning value`, [this.sealer.tag(key), this.sealer.seal(value, `payout-idem:${this.sealer.tag(key)}`)]);
+    const stored = r.rows[0] ? this.sealer.open(r.rows[0].value, `payout-idem:${this.sealer.tag(key)}`) : undefined;
     return stored !== undefined && stored !== value ? stored : null;
   }
 }
@@ -309,13 +315,15 @@ export type PayoutConfig = {
   /** Recieve hot wallet per chain: payouts are sent from it. */
   hotWallets: Partial<Record<ChainId, string>>;
   maxPayoutCents: number;
+  /** Smaller payouts cost more to send than they move, and would slip fractions of a cent past the daily limit. */
+  minPayoutCents: number;
   dailyMaxCents: number;
   /** Payouts at or above this need the approval key. */
   approvalAboveCents: number;
   maxSignerAttempts: number;
 };
 
-export const DEFAULT_PAYOUT_LIMITS = { maxPayoutCents: 5_000_000, dailyMaxCents: 20_000_000, approvalAboveCents: 100_000, maxSignerAttempts: 5 } as const;
+export const DEFAULT_PAYOUT_LIMITS = { maxPayoutCents: 5_000_000, minPayoutCents: 100, dailyMaxCents: 20_000_000, approvalAboveCents: 100_000, maxSignerAttempts: 5 } as const;
 
 const keyHash = (pepper: string, secret: string) => createHmac("sha256", pepper).update(`approval:${secret}`).digest("hex");
 const safeEq = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
@@ -348,6 +356,9 @@ export class PayoutService {
     const existing = await this.store.destinations(m.id);
     const known = [...existing.filter((d) => d.chain === input.chain).map((d) => d.address), m.settlement.chain === input.chain ? m.settlement.address : ""].filter(Boolean);
     if (known.some((k) => sameAddress(input.chain, k, input.address))) throw new EngineError("INVALID_REQUEST", "this address is already a destination");
+    // Recieve's own wallets and top-up addresses: money sent there would loop back or vanish into Recieve's books.
+    const hot = this.cfg.hotWallets[input.chain];
+    if ((hot && sameAddress(input.chain, hot, input.address)) || (await this.store.topUpOwner(`${input.chain}:${input.address.toLowerCase()}`)) || (await this.engine.isDepositAddress(input.chain, input.address))) throw new EngineError("INVALID_REQUEST", "this is one of Recieve's own addresses, not yours");
     const issues = reviewSettlementChange(null, input.chain, input.address, known);
     if (issues.includes("lookalike_of_known")) throw new EngineError("INVALID_REQUEST", "this address looks like one you already use; that is how address-poisoning theft works, so it is refused");
     const d: Destination = {
@@ -443,7 +454,9 @@ export class PayoutService {
     const [whole, frac = ""] = body.amount.split(".");
     const amount = BigInt(whole as string) * 10n ** BigInt(token.decimals) + BigInt(frac.padEnd(token.decimals, "0") || "0");
     if (amount <= 0n) throw new EngineError("INVALID_REQUEST", "amount must be more than zero");
-    const cents = unitsToCentsFloor(amount, token.decimals);
+    // Limits count every fraction of a cent upward, so nothing rounds out of them.
+    const cents = unitsToCentsCeil(amount, token.decimals);
+    if (cents < this.cfg.minPayoutCents) throw new EngineError("INVALID_REQUEST", `the smallest payout is ${(this.cfg.minPayoutCents / 100).toFixed(2)}`);
     if (cents > this.cfg.maxPayoutCents) throw new EngineError("INVALID_REQUEST", "amount is above the per-payout limit");
     const day = await this.store.sentSince(m.id, new Date(now.getTime() - 86_400_000));
     if (day + cents > this.cfg.dailyMaxCents) throw new EngineError("INVALID_REQUEST", "this would pass the 24-hour payout limit");

@@ -28,6 +28,7 @@ import {
   evaluateDeposit,
   evaluateForward,
   evaluateWalletPayment,
+  DEFAULT_TOKEN_LIMITS,
   findVerified,
   hashClientToken,
   isDelivered,
@@ -1076,6 +1077,11 @@ export class RecieveEngine {
 
   /* ---------- chain events in ---------- */
 
+  /** Whether Recieve ever handed this address out for a payment. */
+  async isDepositAddress(chainId: ChainId, address: string): Promise<boolean> {
+    return (await this.store.sessionIdBy("deposit", `${chainId}:${normalizeKey(chainId, address)}`)) !== null;
+  }
+
   /** A watcher saw a transfer into a deposit address. Unknown addresses are ignored. */
   async ingestDeposit(chainId: ChainId, address: string, t: DepositTransfer): Promise<boolean> {
     const id = await this.store.sessionIdBy("deposit", `${chainId}:${normalizeKey(chainId, address)}`);
@@ -1255,12 +1261,21 @@ export class RecieveEngine {
       }
       if (hit) flagged.add(a);
     }
+    // Which dollar coins in these transfers hold their peg right now, from the live price sources.
+    const onPeg = new Set<string>();
+    for (const tok of new Set(s.deposits.map((d) => d.token))) {
+      const known = findVerified(chainId, tok);
+      if (known?.class !== "usd-stable") continue;
+      const f = await this.ports.tokens.facts(chainId, tok).catch(() => null);
+      const dev = f?.parityDeviationBps;
+      if (dev !== undefined && Math.abs(dev) <= DEFAULT_TOKEN_LIMITS.maxParityDeviationBps) onPeg.add(tok);
+    }
     const hot = this.walletFor(chainId, s.vault);
     const r = evaluateDeposit(
       { chain: chainId, amountCents: s.amountCents, toleranceCents: toleranceFor(s.amountCents, this.cfg), expiresAt: q.expiresAt < s.expiresAt ? s.expiresAt : q.expiresAt, quote: { token: q.token.address, payAmount: q.payAmount, expiresAt: q.expiresAt } },
       s.deposits,
       now,
-      { flaggedSenders: flagged, stableAtParity: () => true, trusted: hot ? [hot] : [], dustCents: this.cfg.dustCents },
+      { flaggedSenders: flagged, stableAtParity: (t) => onPeg.has(t), trusted: hot ? [hot] : [], dustCents: this.cfg.dustCents },
       s.state === "paid" ? "paid" : undefined,
     );
     s.progress = { have: r.status === "paid" ? r.requiredConfirmations : Math.min(r.pendingDepth, r.requiredConfirmations), need: r.requiredConfirmations };

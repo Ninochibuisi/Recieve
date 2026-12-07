@@ -165,7 +165,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     return ok(await A.signupVerify(req.ip, b.email, b.code.replace(/\s/g, "")));
   });
 
-  app.post("/app/api/signup/passkey/options", { schema: { body: obj({ ticket: TOKEN, orgName: { type: "string", maxLength: 80 } }, ["ticket"]) } }, async (req) => {
+  app.post("/app/api/signup/passkey/options", { schema: { body: obj({ ticket: TOKEN, orgName: { type: "string", maxLength: 120 } }, ["ticket"]) } }, async (req) => {
     const b = req.body as { ticket: string; orgName?: string };
     return ok(await A.signupPasskeyOptions(b.ticket, b.orgName));
   });
@@ -336,13 +336,15 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     },
     async (req, reply) => {
       const g = await allow(req, "projects.create");
-      if (g.org.projects.length >= LIMITS.maxProjectsPerOrg) throw new Refusal({ refused: `An organisation can have up to ${LIMITS.maxProjectsPerOrg} projects.`, status: 400, code: "INVALID_REQUEST" });
       const b = req.body as { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: ChainId; symbol: string; address: string; referralCode?: string };
-      const r = await deps.engine.registerMerchant({ name: b.name, domain: b.domain, webhookUrl: b.webhookUrl, allowedOrigins: b.allowedOrigins, settlement: { chain: b.chain, symbol: b.symbol, address: b.address } });
-      const fresh = (await A.store.org(g.org.id)) ?? g.org;
-      // Referral codes belong to live projects, so the code the person arrived with waits on the organisation until it goes live.
-      const referral = b.referralCode && !fresh.referral ? { referral: b.referralCode.toUpperCase() } : {};
-      await A.store.putOrg({ ...fresh, ...referral, projects: [...fresh.projects, r.merchant.id] });
+      // Locked for the whole step, so many requests at once can't pass the limit or drop each other's project.
+      const r = await A.store.updateOrg(g.org.id, async (fresh) => {
+        if (fresh.projects.length >= LIMITS.maxProjectsPerOrg) throw new Refusal({ refused: `An organisation can have up to ${LIMITS.maxProjectsPerOrg} projects.`, status: 400, code: "INVALID_REQUEST" });
+        const made = await deps.engine.registerMerchant({ name: b.name, domain: b.domain, webhookUrl: b.webhookUrl, allowedOrigins: b.allowedOrigins, settlement: { chain: b.chain, symbol: b.symbol, address: b.address } });
+        // Referral codes belong to live projects, so the code the person arrived with waits on the organisation until it goes live.
+        const referral = b.referralCode && !fresh.referral ? { referral: b.referralCode.toUpperCase() } : {};
+        return { org: { ...fresh, ...referral, projects: [...fresh.projects, made.merchant.id] }, result: made };
+      });
       await audit(req, g.account.id, g.org.id, "project added", `${r.merchant.name} (${r.merchant.id})`);
       // Secrets are shown once, here.
       return reply.code(201).send({ project: projectView(r.merchant), apiKey: r.apiKey, webhookSecret: r.webhookSecret });

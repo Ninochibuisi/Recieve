@@ -22,7 +22,7 @@ function bound(self: unknown): void {
   if (!self || typeof (self as { forward?: unknown }).forward !== "function") throw new Error("signer method called without its signer");
 }
 
-export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: number; flagged?: string[]; signerFails?: boolean | "pending"; store?: EngineStore; allocate?: () => string; vaults?: boolean; tunnel?: boolean; forwardFails?: boolean; delay?: [number, number]; float?: () => number; aged?: boolean; site?: string; txs?: Map<string, (DepositTransfer & { to: string })[]>; lookupFails?: boolean } = {}) {
+export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: number; flagged?: string[]; signerFails?: boolean | "pending"; store?: EngineStore; allocate?: () => string; vaults?: boolean; tunnel?: boolean; forwardFails?: boolean; delay?: [number, number]; float?: () => number; aged?: boolean; site?: string; txs?: Map<string, (DepositTransfer & { to: string })[]>; lookupFails?: boolean; parityBps?: Record<string, number> } = {}) {
   let t = new Date("2026-12-02T12:00:00Z").getTime();
   let n = 0;
   const sent: { url: string; headers: Record<string, string>; body: string }[] = [];
@@ -41,7 +41,7 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
         const token = findVerified(chain, address);
         if (!token) return null;
         const f: TokenFacts = { token, verified: true, blocklisted: false, feeOnTransfer: false, rebasing: false, agreeingPriceSources: 3, liquidityCents: 1e12 };
-        if (token.class === "usd-stable") f.parityDeviationBps = 2;
+        if (token.class === "usd-stable") f.parityDeviationBps = opts.parityBps?.[token.symbol] ?? 2;
         return f;
       },
     },

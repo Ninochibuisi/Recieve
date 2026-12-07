@@ -235,8 +235,8 @@ function SignUp({ onIn }: { onIn: () => void }) {
             }, "That passkey couldn't be saved. Try again.");
           }}
         >
-          <Field label="Business name" hint="Shown to your team. You can change it later.">
-            {(id, d) => <input id={id} aria-describedby={d} className="input" autoComplete="organization" maxLength={80} value={business} onChange={(e) => setBusiness(e.target.value)} placeholder="Northwind Audio" autoFocus />}
+          <Field label="Business name" hint="Shown to your team and in invitations. Letters and numbers, no web address.">
+            {(id, d) => <input id={id} aria-describedby={d} className="input" autoComplete="organization" maxLength={60} value={business} onChange={(e) => setBusiness(e.target.value)} placeholder="Northwind Audio" autoFocus />}
           </Field>
           <Problem error={error} />
           <Button kind="light" busy={busy} type="submit">

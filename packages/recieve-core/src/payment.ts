@@ -223,7 +223,9 @@ export function evaluateDeposit(exp: DepositExpectation, transfers: readonly Dep
     }
     const locked = q && sameAddress(exp.chain, q.token, tr.token) && tr.seenAt <= q.expiresAt;
     const atPar = token.class === "usd-stable" && ctx.stableAtParity(tr.token);
-    const cents = locked ? Number((tr.amount * BigInt(exp.amountCents)) / q.payAmount) : atPar ? unitsToCentsFloor(tr.amount, token.decimals) : null;
+    // A dollar coin off its peg is worth what converting it fetches, never a dollar, even inside a locked price.
+    const offPeg = token.class === "usd-stable" && !atPar;
+    const cents = offPeg ? null : locked ? Number((tr.amount * BigInt(exp.amountCents)) / q.payAmount) : atPar ? unitsToCentsFloor(tr.amount, token.decimals) : null;
     if (cents !== null && cents < dust) {
       rejected.push({ transfer: tr, reason: "dust" });
       continue;
