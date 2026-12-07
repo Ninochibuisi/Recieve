@@ -102,24 +102,38 @@ const ratio = (a: string, b: string) => {
 };
 const tok = Object.fromEntries([...css.matchAll(/--([a-z0-9-]+):\s*(#[0-9a-f]{6})\s*;/gi)].map((m) => [m[1], (m[2] as string).toLowerCase()]));
 
-test("text meets WCAG AA on every background it sits on, sky included", () => {
-  // The lightest and darkest stops of the sky panels, from the stylesheet.
-  const skies = ["#b6d2f0", "#cde1f6", "#dcebf9", "#e9f2fb", "#c6dcf3"];
-  for (const s of skies) assert.ok(css.includes(s), `sky stop ${s} moved: update this test`);
-  const backgrounds = [tok.page, tok.white, "#f6f7f9", ...skies] as string[];
-  for (const bg of backgrounds) {
-    for (const fg of ["text-1", "text-2", "text-3", "sky-ink"]) {
-      const r = ratio(tok[fg] as string, bg);
+test("text meets WCAG AA on every surface it sits on", () => {
+  for (const k of ["page", "white", "raised", "text-1", "text-2", "text-3", "accent", "accent-bg", "ok", "ok-bg", "ink-0", "ink-1", "ink-2", "ink-text", "ink-text-2"]) assert.ok(tok[k], `--${k} missing: update this test`);
+  for (const bg of ["page", "white", "raised"]) {
+    for (const fg of ["text-1", "text-2", "text-3", "ok"]) {
+      const r = ratio(tok[fg] as string, tok[bg] as string);
       assert.ok(r >= 4.5, `${fg} on ${bg}: ${r.toFixed(2)}`);
     }
   }
-  // light text on the dark cards and code window
-  for (const [fg, bg] of [["#c8ccd6", "#14161c"], ["#7d8495", "#0b0c10"], ["#8e95a5", "#14161c"], ["#d7dbe4", "#0b0c10"]] as const) {
-    assert.ok(ratio(fg, bg) >= 4.5, `${fg} on ${bg}: ${ratio(fg, bg).toFixed(2)}`);
+  for (const bg of ["ink-0", "ink-1", "ink-2"]) {
+    for (const fg of ["ink-text", "ink-text-2"]) {
+      const r = ratio(tok[fg] as string, tok[bg] as string);
+      assert.ok(r >= 4.5, `${fg} on ${bg}: ${r.toFixed(2)}`);
+    }
   }
-  // placeholder and status text
+  // code colours on the code window, the pay button, the selected coin, placeholders
+  for (const fg of ["#d7dbe4", "#8fb4ff", "#9fd8b5", "#f0d79a", "#f2b38a", "#8a91a3"]) assert.ok(ratio(fg, tok["ink-0"] as string) >= 4.5, `${fg} on code`);
+  assert.ok(ratio("#ffffff", tok.accent as string) >= 4.5, "text on the accent");
+  assert.ok(ratio(tok["text-1"] as string, tok["accent-bg"] as string) >= 4.5, "selected coin");
   assert.ok(ratio("#6b7180", "#ffffff") >= 4.5, "placeholder");
+  assert.ok(ratio("#8e95a5", tok["ink-2"] as string) >= 4.5, "placeholder on dark");
   assert.ok(ratio(tok.ok as string, tok["ok-bg"] as string) >= 4.5, "settled text");
+});
+
+test("the look follows its direction: no gradient text, glows, blur, heavy weights or loops", () => {
+  assert.doesNotMatch(css, /background-clip:\s*text|backdrop-filter|filter:\s*blur|radial-gradient|linear-gradient/, "gradients, glass or blur");
+  assert.doesNotMatch(css, /font-weight:\s*[6-9]00|\b[6-9]00 \d+px/, "weights above 500");
+  assert.doesNotMatch(css, /animation[^;]*infinite/, "a looping animation");
+  assert.doesNotMatch(css, /text-transform:\s*uppercase/, "uppercase labels");
+  assert.doesNotMatch(css, /transition:\s*all/, "transition all");
+  for (const [, v] of css.matchAll(/(?<![a-z-])(?:padding|margin|gap|height|top)[a-z-]*:\s*([^;]+);/g)) {
+    for (const px of (v as string).matchAll(/(\d+)px/g)) if (Number(px[1]) > 2) assert.equal(Number(px[1]) % 4, 0, `${px[0]} is off the 4 px grid in "${v}"`);
+  }
 });
 
 test("no dead links: every in-page link has its section, no paths to pages that don't exist", () => {

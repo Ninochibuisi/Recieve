@@ -5,7 +5,7 @@
  * Layout from 320 px up with no sideways scroll, no errors or policy
  * violations, nothing fetched from another site until a visitor asks for the
  * test checkout, the referral code carried into sign-up, keyboard tabs,
- * reduced motion, and the script budget.
+ * no looping motion, reduced motion, and the script budget.
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -74,7 +74,7 @@ try {
         const out = [];
         for (const el of document.querySelectorAll("main *, header *, footer *")) {
           const r = el.getBoundingClientRect();
-          if (r.width && (r.right > window.innerWidth + 1 || r.left < -1) && !el.closest(".marquee, .sky, .sprite, .clouds, pre, .tabs")) out.push(`${el.tagName.toLowerCase()}.${el.className}`);
+          if (r.width && (r.right > window.innerWidth + 1 || r.left < -1) && !el.closest(".sprite, pre, .tabs")) out.push(`${el.tagName.toLowerCase()}.${el.className}`);
         }
         return out.slice(0, 5);
       });
@@ -170,14 +170,19 @@ try {
     await p.context().close();
   });
 
-  await step("reduced motion: nothing drifts, slides or counts", async () => {
-    const p = await newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
-    await p.goto(B);
-    const items = await p.locator("[data-networks] li").count();
-    assert.equal(items, 11, "the network list isn't duplicated for a loop");
-    const anim = await p.locator(".marquee-track").evaluate((e) => getComputedStyle(e).animationName);
-    assert.equal(anim, "none");
+  await step("motion: nothing loops, and with reduced motion nothing moves at all", async () => {
+    const p = await newPage({ viewport: { width: 1280, height: 800 } });
+    await p.goto(B, { waitUntil: "networkidle" });
+    assert.equal(await p.locator("[data-networks] li").count(), 11, "the network list isn't duplicated for a loop");
+    const loops = await p.evaluate(() => document.getAnimations().filter((a) => a.effect?.getTiming().iterations === Infinity).length);
+    assert.equal(loops, 0, "an animation runs forever");
     await p.context().close();
+
+    const q = await newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
+    await q.goto(B, { waitUntil: "networkidle" });
+    assert.equal(await q.locator(".stage").evaluate((e) => getComputedStyle(e).animationName), "none");
+    assert.equal(await q.locator(".step").first().evaluate((e) => getComputedStyle(e).opacity), "1", "nothing waits to fade in");
+    await q.context().close();
   });
 
   await step("one heading at the top, landmarks, labelled fields, and every image of text has words", async () => {
