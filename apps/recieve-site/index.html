@@ -6,7 +6,7 @@
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-src %VITE_CHECKOUT_ORIGIN%; form-action %VITE_SIGNUP_ORIGIN%; base-uri 'none'" />
     <meta name="referrer" content="strict-origin-when-cross-origin" />
     <meta name="color-scheme" content="light" />
-    <meta name="theme-color" content="#f7f8fa" />
+    <meta name="theme-color" content="#0b0d14" />
     <title>Recieve: take crypto, get paid in the dollar coin you choose</title>
     <meta name="description" content="A crypto checkout for your site. Customers pay with the coin they hold, you receive one dollar coin in your own wallet. 0.5% a payment, no monthly fee." />
     <meta property="og:title" content="Recieve: take crypto, get paid in the dollar coin you choose" />
@@ -37,7 +37,7 @@
 
     <a class="skip" href="#main">Skip to content</a>
 
-    <header class="nav" data-nav>
+    <header class="nav ink" data-nav>
       <div class="nav-inner wrap">
         <a class="brand" href="/" aria-label="Recieve home">
           <svg aria-hidden="true" width="20" height="20"><use href="#mark" /></svg>
@@ -58,96 +58,57 @@
     </header>
 
     <main id="main">
-      <!-- HERO: the promise on top, the product on a stage below -->
-      <section class="hero wrap" aria-labelledby="hero-title">
-        <div class="hero-copy">
-          <p class="kicker mono">Crypto checkout for online shops</p>
-          <h1 id="hero-title">Take crypto. Get paid in the dollar coin you choose.</h1>
+      <!-- HERO: a night scene. Coins from many networks are struck into one dollar coin, drawn in money glyphs. -->
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero-inner wrap">
+          <div class="hero-copy">
+            <p class="kicker mono">Crypto checkout for online shops</p>
+            <h1 id="hero-title">Take crypto. Get paid in the dollar coin you choose.</h1>
+            <p class="lede">Customers pay with the coin they already hold, on the network they already use. You receive one dollar coin, sent straight to your own wallet.</p>
+            <form class="signup" id="start" action="%VITE_SIGNUP_URL%" method="get" data-signup>
+              <label class="sr" for="hero-email">Work email</label>
+              <input id="hero-email" name="email" type="email" inputmode="email" autocomplete="email" placeholder="you@yourshop.com" required maxlength="254" />
+              <input type="hidden" name="ref" value="" data-ref disabled />
+              <button class="pill pill-light" type="submit">Start in test mode<svg width="16" height="16" aria-hidden="true"><use href="#i-arrow" /></svg></button>
+            </form>
+            <p class="assure"><svg width="16" height="16" aria-hidden="true"><use href="#i-lock" /></svg>Free to build on. We never hold the keys to your payments.</p>
+          </div>
         </div>
-        <div class="hero-side">
-          <p class="lede">Customers pay with the coin they already hold, on the network they already use. You receive one dollar coin, sent straight to your own wallet.</p>
-          <form class="signup" id="start" action="%VITE_SIGNUP_URL%" method="get" data-signup>
-            <label class="sr" for="hero-email">Work email</label>
-            <input id="hero-email" name="email" type="email" inputmode="email" autocomplete="email" placeholder="you@yourshop.com" required maxlength="254" />
-            <input type="hidden" name="ref" value="" data-ref disabled />
-            <button class="pill" type="submit">Start in test mode<svg width="16" height="16" aria-hidden="true"><use href="#i-arrow" /></svg></button>
-          </form>
-          <p class="assure"><svg width="16" height="16" aria-hidden="true"><use href="#i-lock" /></svg>Free to build on. We never hold the keys to your payments.</p>
-        </div>
 
-        <!-- The product on a stage: a checkout, the coins merging on the way, the payout -->
-        <div class="stage" aria-hidden="true">
-          <div class="stage-bar mono">
-            <span>Checkout</span>
-            <span>Converted on the way</span>
-            <span>Your wallet</span>
-          </div>
-
-          <div class="co">
-            <p class="co-head"><svg width="14" height="14" aria-hidden="true"><use href="#i-lock" /></svg>Secure checkout</p>
-            <p class="co-who"><span class="co-av">N</span>Northwind Audio</p>
-            <p class="co-amt num">$120.00</p>
-            <p class="co-ref">Order 1042</p>
-            <p class="co-label">Pay with</p>
-            <div class="co-coins">
-              <span class="on"><svg aria-hidden="true"><use href="#m-eth" /></svg>ETH</span>
-              <span><svg aria-hidden="true"><use href="#m-usdc" /></svg>USDC</span>
-              <span><svg aria-hidden="true"><use href="#m-sol" /></svg>SOL</span>
-              <span><svg aria-hidden="true"><use href="#m-btc" /></svg>BTC</span>
-            </div>
-            <dl class="co-lines">
-              <div><dt>Network</dt><dd>Base</dd></div>
-              <div><dt>You send</dt><dd class="num">0.03640 ETH</dd></div>
-              <div><dt>Price held for</dt><dd class="num">9:42</dd></div>
-            </dl>
-            <span class="co-btn">Pay 0.03640 ETH</span>
-          </div>
-
-          <div class="merge">
-            <canvas class="glyphs" data-glyphs></canvas>
-            <svg class="merge-lines" viewBox="0 0 400 300" preserveAspectRatio="none" aria-hidden="true">
-              <path d="M0 40C200 40 220 150 260 150M0 95C190 95 220 150 260 150M0 150H260M0 205C190 205 220 150 260 150M0 260C200 260 220 150 260 150" />
-              <path class="trunk" d="M260 150H400" />
-            </svg>
-          </div>
-
-          <div class="payout">
-            <div class="po-head">
-              <span>To your wallet</span>
-              <span class="mono">0x7099...79C8</span>
-            </div>
-            <p class="po-amt num">+119.40 <span>USDC</span></p>
-            <p class="po-state"><svg width="16" height="16" aria-hidden="true"><use href="#i-check" /></svg>Settled on Base, 64 of 64 blocks</p>
-            <p class="po-note">Your server is told<span class="mono">checkout.session.completed</span></p>
-            <p class="po-label">Earlier today</p>
-            <ul class="po-rows">
-              <li><span class="mono">SOL</span><span class="num">74.62 USDC</span></li>
-              <li><span class="mono">USDT</span><span class="num">59.70 USDC</span></li>
-              <li><span class="mono">BTC</span><span class="num">248.75 USDC</span></li>
-            </ul>
-          </div>
+        <div class="hero-art" aria-hidden="true" data-art>
+          <canvas data-glyphs></canvas>
+          <svg class="art-still" viewBox="0 0 800 600" preserveAspectRatio="xMidYMid meet">
+            <path d="M150 90C380 90 420 300 470 300M120 195C360 195 420 300 470 300M110 300H470M120 405C360 405 420 300 470 300M150 510C380 510 420 300 470 300" />
+            <circle cx="150" cy="90" r="30" /><circle cx="120" cy="195" r="24" /><circle cx="110" cy="300" r="32" /><circle cx="120" cy="405" r="22" /><circle cx="150" cy="510" r="27" />
+            <circle class="to" cx="580" cy="300" r="120" />
+          </svg>
+          <p class="pin pin-side" data-pin="eth"><i></i><span class="mono">Pays 0.03640 ETH</span></p>
+          <p class="pin pin-down" data-pin="mid"><i></i><span class="mono">Final on Base, 64 of 64 blocks</span></p>
+          <p class="pin" data-pin="usdc"><i></i><span class="mono">+119.40 USDC in your wallet</span></p>
         </div>
       </section>
 
-      <!-- NETWORKS -->
-      <section class="networks wrap ruled" aria-labelledby="net-title">
-        <p id="net-title" class="net-title">Customers pay on <b class="num">11</b> networks, from one checkout</p>
-        <ul class="net-list" data-networks>
-          <li data-chain="ethereum"><svg aria-hidden="true"><use href="#m-eth" /></svg>Ethereum</li>
-          <li data-chain="arbitrum"><i>A</i>Arbitrum</li>
-          <li data-chain="base"><i>B</i>Base</li>
-          <li data-chain="optimism"><i>O</i>Optimism</li>
-          <li data-chain="polygon"><i>P</i>Polygon</li>
-          <li data-chain="bsc"><svg aria-hidden="true"><use href="#m-bnb" /></svg>BNB Chain</li>
-          <li data-chain="avalanche"><i>A</i>Avalanche</li>
-          <li data-chain="tron"><i>T</i>Tron</li>
-          <li data-chain="solana"><svg aria-hidden="true"><use href="#m-sol" /></svg>Solana</li>
-          <li data-chain="bitcoin"><svg aria-hidden="true"><use href="#m-btc" /></svg>Bitcoin</li>
-          <li data-chain="litecoin"><i>L</i>Litecoin</li>
-        </ul>
+      <!-- NETWORKS: the bottom edge of the night scene -->
+      <section class="networks" aria-labelledby="net-title">
+        <div class="networks-inner wrap">
+          <p id="net-title" class="net-title">Customers pay on <b class="num">11</b> networks, from one checkout</p>
+          <ul class="net-list" data-networks>
+            <li data-chain="ethereum"><svg aria-hidden="true"><use href="#m-eth" /></svg>Ethereum</li>
+            <li data-chain="arbitrum"><i>A</i>Arbitrum</li>
+            <li data-chain="base"><i>B</i>Base</li>
+            <li data-chain="optimism"><i>O</i>Optimism</li>
+            <li data-chain="polygon"><i>P</i>Polygon</li>
+            <li data-chain="bsc"><svg aria-hidden="true"><use href="#m-bnb" /></svg>BNB Chain</li>
+            <li data-chain="avalanche"><i>A</i>Avalanche</li>
+            <li data-chain="tron"><i>T</i>Tron</li>
+            <li data-chain="solana"><svg aria-hidden="true"><use href="#m-sol" /></svg>Solana</li>
+            <li data-chain="bitcoin"><svg aria-hidden="true"><use href="#m-btc" /></svg>Bitcoin</li>
+            <li data-chain="litecoin"><i>L</i>Litecoin</li>
+          </ul>
+        </div>
       </section>
 
-      <!-- JOURNEY: one payment, told as you scroll. The phone stays; the steps pass. -->
+      <!-- JOURNEY: one payment, told as you scroll. The checkout stays; the steps pass. -->
       <section class="journey wrap ruled" id="journey" aria-labelledby="journey-title" data-journey>
         <div class="head">
           <h2 id="journey-title" class="h2">One payment, start to finish</h2>
@@ -178,7 +139,8 @@
           </ol>
 
           <div class="j-sticky">
-            <div class="device" aria-hidden="true">
+            <div class="j-card" aria-hidden="true">
+              <div class="j-head"><span class="co-av">N</span><span>Northwind Audio</span><span class="num">$120.00</span></div>
               <div class="d-bar"><i></i><i></i><i></i><i></i></div>
               <div class="d-screens">
                 <div class="d-screen d-pick">
@@ -515,8 +477,8 @@
       </section>
 
       <!-- FINAL CTA -->
-      <section class="cta wrap" aria-labelledby="cta-title">
-        <div class="cta-panel">
+      <section class="cta" aria-labelledby="cta-title">
+        <div class="cta-panel wrap">
           <div>
             <h2 id="cta-title" class="h2">Take your first test payment today</h2>
             <p class="lede">An email is all it takes. Go live when you're ready.</p>
@@ -538,26 +500,31 @@
       </section>
     </main>
 
-    <footer class="foot wrap ruled">
-      <div class="foot-brand">
-        <a class="brand" href="/" aria-label="Recieve home">
-          <svg aria-hidden="true" width="20" height="20"><use href="#mark" /></svg>
-          <span>Recieve</span>
-        </a>
-        <p class="muted">Crypto payments that land in your own wallet</p>
+    <footer class="foot">
+      <div class="foot-inner wrap">
+        <div class="foot-brand">
+          <a class="brand" href="/" aria-label="Recieve home">
+            <svg aria-hidden="true" width="20" height="20"><use href="#mark" /></svg>
+            <span>Recieve</span>
+          </a>
+          <p>Crypto payments that land in your own wallet</p>
+        </div>
+        <nav class="foot-links" aria-label="Footer">
+          <div>
+            <p class="foot-h">Product</p>
+            <a href="#how">How it works</a><a href="#pricing">Pricing</a><a href="#security">Security</a><a href="#try">Test checkout</a>
+          </div>
+          <div>
+            <p class="foot-h">Developers</p>
+            <a href="#developers">API</a><a href="#developers">Sandbox</a><a href="%VITE_SIGNIN_URL%" data-keep-ref>Sign in</a>
+          </div>
+        </nav>
+        <p class="foot-legal">Crypto payments are final once confirmed. Coins can change in value; dollar coins aim to stay at one dollar but can move. Nothing here is financial advice.</p>
       </div>
-      <nav class="foot-links" aria-label="Footer">
-        <div>
-          <p class="foot-h">Product</p>
-          <a href="#how">How it works</a><a href="#pricing">Pricing</a><a href="#security">Security</a><a href="#try">Test checkout</a>
-        </div>
-        <div>
-          <p class="foot-h">Developers</p>
-          <a href="#developers">API</a><a href="#developers">Sandbox</a><a href="%VITE_SIGNIN_URL%" data-keep-ref>Sign in</a>
-        </div>
-      </nav>
-      <p class="foot-word" aria-hidden="true"><svg><use href="#mark" /></svg>Recieve</p>
-      <p class="foot-legal muted">Crypto payments are final once confirmed. Coins can change in value; dollar coins aim to stay at one dollar but can move. Nothing here is financial advice.</p>
+      <div class="foot-word wrap" aria-hidden="true" data-word>
+        <canvas data-word-glyphs></canvas>
+        <p><svg><use href="#mark" /></svg>Recieve</p>
+      </div>
     </footer>
 
     <script type="module" src="/src/main.ts"></script>

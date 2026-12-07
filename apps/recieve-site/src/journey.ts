@@ -1,7 +1,7 @@
 /**
- * The payment journey: as each step reaches the reading line, the phone
- * beside it shows that moment, and a rail fills with the reader's progress.
- * Without script the steps all read in full and the phone shows the result.
+ * The payment journey: as each step reaches the reading line, the checkout
+ * card beside it shows that moment, and a rail fills with the reader's progress.
+ * Without script the steps all read in full and the card shows the result.
  */
 export function journey(section: HTMLElement, reduced: boolean) {
   const steps = Array.from(section.querySelectorAll<HTMLElement>("[data-step]"));
@@ -18,8 +18,8 @@ export function journey(section: HTMLElement, reduced: boolean) {
     if (n === "3" && blocks) countBlocks(blocks, reduced);
   };
 
-  // The reading line sits mid-screen beside the phone; on narrow screens the
-  // phone holds the top, so the line drops into the space under it.
+  // The reading line sits mid-screen beside the card; on narrow screens the
+  // card holds the top, so the line drops into the space under it.
   const narrow = window.matchMedia("(max-width: 1080px)");
   let io: IntersectionObserver | undefined;
   const watch = () => {

@@ -143,11 +143,22 @@ test("the look follows its direction: no hue gradients, glows, blur, heavy weigh
   }
 });
 
-test("the glyph field: streams start apart, meet at one line, and the page draws it from money glyphs", async () => {
-  const { brightness, streamY, CHARS } = await import("../src/glyphs.js");
-  assert.ok(streamY(0, 0) < 0.2 && streamY(4, 0) > 0.8, "streams start spread out");
-  for (let i = 0; i < 5; i++) assert.equal(streamY(i, 0.7), 0.5, "past the join every stream is one line");
-  assert.ok(brightness(0.9, 0.5, 0.03) > 0.9 && brightness(0.9, 0.2, 0.03) < 0.01, "the trunk is a line, not a wash");
+test("the night scene: five coins on the left, one dollar coin on the right, drawn from money glyphs", async () => {
+  const { scene, pick, CHARS } = await import("../src/glyphs.js");
+  for (const [w, h] of [[880, 720], [390, 320]] as const) {
+    const coins = scene(w, h);
+    const to = coins[coins.length - 1]!;
+    assert.equal(coins.length, 6);
+    assert.equal(to.id, "usdc");
+    for (const c of coins.slice(0, -1)) {
+      assert.ok(c.x + c.r < to.x - to.r, `${c.id} sits left of the dollar coin at ${w}`);
+      assert.ok(c.r < to.r, `${c.id} is smaller than the dollar coin`);
+      assert.ok(c.x - c.r >= 0 && c.y - c.r >= 0 && c.y + c.r <= h, `${c.id} fits the field at ${w}`);
+    }
+    assert.ok(to.x + to.r <= w, `the dollar coin fits at ${w}`);
+  }
+  assert.equal(pick(0), ".");
+  assert.equal(pick(1), "$");
   assert.match(CHARS, /^[.:0-9$]+$/);
 });
 

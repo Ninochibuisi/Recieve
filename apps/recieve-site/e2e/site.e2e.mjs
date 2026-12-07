@@ -180,7 +180,7 @@ try {
 
     const q = await newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
     await q.goto(B, { waitUntil: "networkidle" });
-    assert.equal(await q.locator(".stage").evaluate((e) => getComputedStyle(e).animationName), "none");
+    assert.equal(await q.locator(".hero h1").evaluate((e) => getComputedStyle(e).animationName), "none");
     assert.equal(await q.locator(".step").first().evaluate((e) => getComputedStyle(e).opacity), "1", "nothing waits to fade in");
     await q.context().close();
   });
