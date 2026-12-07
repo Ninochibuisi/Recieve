@@ -52,8 +52,8 @@ export function App() {
 export function Mark({ size = 34 }: { size?: number }) {
   return (
     <span className="brand-mark" style={{ width: size, height: size }} aria-hidden>
-      <svg width={size * 0.5} height={size * 0.5} viewBox="0 0 24 24">
-        <path d="M17 7.6a6.2 6.2 0 1 0 0 8.8" stroke="currentColor" strokeWidth="3" fill="none" strokeLinecap="round" />
+      <svg width={size * 0.56} height={size * 0.56} viewBox="0 0 24 24">
+        <path d="M3.5 5.5c5 0 8.5 3.2 8.5 6.5M3.5 18.5c5 0 8.5-3.2 8.5-6.5M12 12h8.5" stroke="currentColor" strokeWidth="2.4" fill="none" strokeLinecap="round" />
       </svg>
     </span>
   );
