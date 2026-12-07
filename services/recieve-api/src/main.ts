@@ -126,6 +126,7 @@ async function main() {
     slippageBps: 50,
     adminToken,
     production: cfg.production,
+    ...(cfg.siteUrl ? { siteOrigin: new URL(cfg.siteUrl).origin } : {}),
     checkoutDist: process.env.RECIEVE_CHECKOUT_DIST ?? new URL("../../../apps/recieve-checkout/dist", import.meta.url).pathname,
     trustProxy: cfg.trustProxy,
     logger: true,

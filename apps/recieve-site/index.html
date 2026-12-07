@@ -1,0 +1,529 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-src %VITE_CHECKOUT_ORIGIN%; form-action %VITE_SIGNUP_ORIGIN%; base-uri 'none'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#dcebf9" />
+    <title>Recieve: take crypto, get paid in the dollar coin you choose</title>
+    <meta name="description" content="A crypto checkout for your site. Customers pay with the coin they hold, you receive one dollar coin in your own wallet. 0.5% a payment, no monthly fee." />
+    <meta property="og:title" content="Recieve: take crypto, get paid in the dollar coin you choose" />
+    <meta property="og:description" content="Customers pay with the coin they hold. You receive one dollar coin, in your own wallet." />
+    <meta property="og:type" content="website" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  </head>
+  <body>
+    <!-- Coin and network marks, drawn here so nothing is fetched from another site. -->
+    <svg class="sprite" aria-hidden="true" focusable="false">
+      <defs>
+        <linearGradient id="sol-g" x1="8" y1="24" x2="24" y2="8" gradientUnits="userSpaceOnUse"><stop stop-color="#9945FF" /><stop offset="1" stop-color="#14F195" /></linearGradient>
+      </defs>
+      <symbol id="m-usdc" viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="#2775CA" /><path d="M12.2 7.6a9 9 0 0 0 0 16.8M19.8 7.6a9 9 0 0 1 0 16.8" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" /><path d="M18.6 13.5c0-1.5-1.1-2.2-2.6-2.2s-2.6.8-2.6 2c0 1.4 1.2 1.8 2.6 2.1 1.5.3 2.8.8 2.8 2.3 0 1.3-1.2 2.2-2.8 2.2s-2.8-.8-2.8-2.3M16 9.6v1.7M16 20.4v2" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" /></symbol>
+      <symbol id="m-usdt" viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="#26A17B" /><path d="M8.5 8.6h15v3.3h-5.6V24h-3.8V11.9H8.5z" fill="#fff" /><ellipse cx="16" cy="15.6" rx="8.4" ry="2.4" fill="none" stroke="#fff" stroke-width="1.5" /></symbol>
+      <symbol id="m-eth" viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="#627EEA" /><path d="M16 5v8.1l6.9 3.1z" fill="#fff" fill-opacity=".6" /><path d="M16 5 9.1 16.2l6.9-3.1z" fill="#fff" /><path d="M16 21.5v5.5l6.9-9.6z" fill="#fff" fill-opacity=".6" /><path d="M16 27v-5.5l-6.9-4.1z" fill="#fff" /><path d="m16 20.2 6.9-4-6.9-3.1z" fill="#fff" fill-opacity=".2" /><path d="m9.1 16.2 6.9 4v-7.1z" fill="#fff" fill-opacity=".6" /></symbol>
+      <symbol id="m-btc" viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="#F7931A" /><g transform="rotate(14 16 16)"><path d="M12.2 9.8h5.2c2 0 3.3 1 3.3 2.7 0 1.2-.7 2-1.7 2.3 1.4.3 2.3 1.2 2.3 2.7 0 2-1.5 3.1-3.8 3.1h-5.3M13.6 9.8v11.8M13.6 15.4h4.6M14.6 7.6v2.2M17.4 7.6v2.2M14.6 21.6v2.2M17.4 21.6v2.2" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></g></symbol>
+      <symbol id="m-sol" viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="#101114" /><path d="M11 9.5h12.2l-2.2 2.4H8.8zM8.8 14.8H21l2.2 2.4H11zM11 20.1h12.2l-2.2 2.4H8.8z" fill="url(#sol-g)" /></symbol>
+      <symbol id="m-bnb" viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="#F3BA2F" /><path d="m16 6.8 3.3 3.3-3.3 3.3-3.3-3.3zM16 18.6l3.3 3.3-3.3 3.3-3.3-3.3zM9.9 12.7l3.3 3.3-3.3 3.3L6.6 16zM22.1 12.7l3.3 3.3-3.3 3.3-3.3-3.3zM16 13.2l2.8 2.8-2.8 2.8-2.8-2.8z" fill="#fff" /></symbol>
+      <symbol id="mark" viewBox="0 0 24 24"><path d="M3.5 5.5c5 0 8.5 3.2 8.5 6.5M3.5 18.5c5 0 8.5-3.2 8.5-6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" /><path d="M12 12h8.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" /><circle cx="20.5" cy="12" r="1.6" fill="currentColor" /></symbol>
+      <symbol id="i-check" viewBox="0 0 20 20"><path d="m5 10.5 3.2 3L15 6.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></symbol>
+      <symbol id="i-arrow" viewBox="0 0 20 20"><path d="M4 10h11M11 5.5 15.5 10 11 14.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></symbol>
+      <symbol id="i-lock" viewBox="0 0 20 20"><rect x="4.5" y="9" width="11" height="8" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.6" /><path d="M7 9V7a3 3 0 0 1 6 0v2" fill="none" stroke="currentColor" stroke-width="1.6" /></symbol>
+    </svg>
+
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="nav" data-nav>
+      <div class="nav-inner">
+        <a class="brand" href="/" aria-label="Recieve home">
+          <span class="brand-mark"><svg aria-hidden="true" width="16" height="16"><use href="#mark" /></svg></span>
+          <span class="brand-name">Recieve</span>
+        </a>
+        <nav class="nav-links" aria-label="Sections">
+          <a href="#how">How it works</a>
+          <a href="#developers">Developers</a>
+          <a href="#pricing">Pricing</a>
+          <a href="#security">Security</a>
+          <a href="#faq">Questions</a>
+        </nav>
+        <div class="nav-end">
+          <a class="nav-signin" href="%VITE_SIGNIN_URL%" data-keep-ref>Sign in</a>
+          <a class="pill pill-sm" href="#start">Start free</a>
+        </div>
+      </div>
+    </header>
+
+    <main id="main">
+      <!-- HERO -->
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="sky">
+          <div class="clouds" aria-hidden="true"><i class="cl c1"></i><i class="cl c2"></i><i class="cl c3"></i><i class="cl c4"></i><i class="cl c5"></i></div>
+          <div class="grain" aria-hidden="true"></div>
+
+          <div class="hero-top wrap">
+            <div class="hero-copy">
+              <p class="eyebrow"><span class="dot"></span> Crypto checkout for your site</p>
+              <h1 id="hero-title" class="display">Take crypto.<br />Get paid in the <span class="soft">dollar coin</span> you choose.</h1>
+            </div>
+            <div class="hero-side">
+              <p class="lede">Customers pay with the coin they already hold, on the network they already use. You receive one dollar coin, sent straight to your own wallet.</p>
+              <form class="signup" id="start" action="%VITE_SIGNUP_URL%" method="get" data-signup>
+                <label class="sr" for="hero-email">Work email</label>
+                <input id="hero-email" name="email" type="email" inputmode="email" autocomplete="email" placeholder="you@yourshop.com" required maxlength="254" />
+                <input type="hidden" name="ref" value="" data-ref disabled />
+                <button class="pill" type="submit">Start in test mode<svg width="16" height="16" aria-hidden="true"><use href="#i-arrow" /></svg></button>
+              </form>
+              <p class="assure"><svg width="15" height="15" aria-hidden="true"><use href="#i-lock" /></svg> We never hold the keys to your payments.</p>
+            </div>
+          </div>
+
+          <div class="hero-stage wrap" aria-hidden="true">
+            <!-- left: coins the customer holds -->
+            <div class="float f-coins">
+              <p class="float-label">Customer pays with</p>
+              <div class="coin-row">
+                <svg aria-hidden="true"><use href="#m-eth" /></svg><svg aria-hidden="true"><use href="#m-sol" /></svg><svg aria-hidden="true"><use href="#m-btc" /></svg><svg aria-hidden="true"><use href="#m-usdt" /></svg><svg aria-hidden="true"><use href="#m-bnb" /></svg>
+              </div>
+              <p class="float-foot"><b class="num">11</b> networks, one checkout</p>
+            </div>
+
+            <div class="float f-confirm">
+              <span class="ring"><svg aria-hidden="true" viewBox="0 0 44 44"><circle cx="22" cy="22" r="18" class="ring-track" /><circle cx="22" cy="22" r="18" class="ring-fill" pathLength="100" /></svg></span>
+              <span><b>Confirmed on the network</b><span class="muted num">64 of 64 blocks</span></span>
+            </div>
+
+            <!-- centre: the checkout itself -->
+            <div class="device">
+              <div class="co">
+                <div class="co-head"><svg aria-hidden="true" width="13" height="13"><use href="#i-lock" /></svg> Secure checkout</div>
+                <div class="co-pay">
+                  <span class="co-who"><i class="co-av">N</i>Northwind Audio</span>
+                  <span class="co-amt num">$120.00</span>
+                  <span class="co-ref">Order 1042</span>
+                </div>
+                <div class="co-card">
+                  <p class="co-label">Pay with</p>
+                  <div class="co-coins">
+                    <span class="co-coin on"><svg aria-hidden="true"><use href="#m-eth" /></svg>ETH</span>
+                    <span class="co-coin"><svg aria-hidden="true"><use href="#m-usdc" /></svg>USDC</span>
+                    <span class="co-coin"><svg aria-hidden="true"><use href="#m-usdt" /></svg>USDT</span>
+                    <span class="co-coin"><svg aria-hidden="true"><use href="#m-sol" /></svg>SOL</span>
+                  </div>
+                  <dl class="co-lines">
+                    <div><dt>Network</dt><dd>Base</dd></div>
+                    <div><dt>You send</dt><dd class="num">0.03640 ETH</dd></div>
+                    <div><dt>Price held for</dt><dd class="num">9:42</dd></div>
+                  </dl>
+                </div>
+                <span class="co-btn">Pay 0.03640 ETH</span>
+                <span class="co-foot"><svg aria-hidden="true" width="12" height="12"><use href="#mark" /></svg> Recieve Secure <i></i> We never hold your keys</span>
+              </div>
+            </div>
+
+            <!-- right: what the shop receives -->
+            <div class="float f-settled">
+              <div class="settled-top"><span class="tick"><svg aria-hidden="true" width="14" height="14"><use href="#i-check" /></svg></span> Settled to your wallet</div>
+              <div class="settled-amt"><svg aria-hidden="true" width="22" height="22"><use href="#m-usdc" /></svg><b class="num">119.40</b><span>USDC</span></div>
+              <p class="muted mono">0x7099...79C8</p>
+            </div>
+
+            <div class="float f-hook">
+              <span class="hook-dot"></span><span class="mono">checkout.session.completed</span><span class="muted num">200</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- NETWORKS -->
+      <section class="networks" aria-label="Networks your customers can pay on">
+        <p class="net-title">Customers pay on the networks they already use</p>
+        <div class="marquee" data-marquee>
+          <ul class="marquee-track" data-networks>
+            <li data-chain="ethereum"><svg aria-hidden="true"><use href="#m-eth" /></svg>Ethereum</li>
+            <li data-chain="arbitrum"><i class="mono-mark">A</i>Arbitrum</li>
+            <li data-chain="base"><i class="mono-mark">B</i>Base</li>
+            <li data-chain="optimism"><i class="mono-mark">O</i>Optimism</li>
+            <li data-chain="polygon"><i class="mono-mark">P</i>Polygon</li>
+            <li data-chain="bsc"><svg aria-hidden="true"><use href="#m-bnb" /></svg>BNB Chain</li>
+            <li data-chain="avalanche"><i class="mono-mark">A</i>Avalanche</li>
+            <li data-chain="tron"><i class="mono-mark">T</i>Tron</li>
+            <li data-chain="solana"><svg aria-hidden="true"><use href="#m-sol" /></svg>Solana</li>
+            <li data-chain="bitcoin"><svg aria-hidden="true"><use href="#m-btc" /></svg>Bitcoin</li>
+            <li data-chain="litecoin"><i class="mono-mark">L</i>Litecoin</li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- STATEMENT + ROUTE -->
+      <section class="statement wrap" aria-labelledby="statement-title">
+        <div class="halo" aria-hidden="true"></div>
+        <h2 id="statement-title" class="big-quote">Many coins in. <span class="soft">One coin out.</span> No exchange account, no card fees, and nothing sitting with us on the way.</h2>
+
+        <figure class="route" aria-label="Coins from many networks merge into one payout to your wallet">
+          <ul class="route-in">
+            <li><svg aria-hidden="true"><use href="#m-eth" /></svg>ETH</li>
+            <li><svg aria-hidden="true"><use href="#m-sol" /></svg>SOL</li>
+            <li><svg aria-hidden="true"><use href="#m-btc" /></svg>BTC</li>
+            <li><svg aria-hidden="true"><use href="#m-usdt" /></svg>USDT</li>
+            <li><svg aria-hidden="true"><use href="#m-bnb" /></svg>BNB</li>
+          </ul>
+          <svg class="route-lines" viewBox="0 0 400 300" preserveAspectRatio="none" aria-hidden="true">
+            <path d="M0 22 C 170 22, 190 150, 300 150" />
+            <path d="M0 86 C 160 86, 200 150, 300 150" />
+            <path d="M0 150 L 300 150" />
+            <path d="M0 214 C 160 214, 200 150, 300 150" />
+            <path d="M0 278 C 170 278, 190 150, 300 150" />
+            <path class="trunk" d="M300 150 L 400 150" />
+            <path class="flow" d="M0 22 C 170 22, 190 150, 300 150 L 400 150" />
+            <path class="flow f2" d="M0 214 C 160 214, 200 150, 300 150 L 400 150" />
+            <path class="flow f3" d="M0 86 C 160 86, 200 150, 300 150 L 400 150" />
+          </svg>
+          <div class="route-out">
+            <span class="route-node"><svg aria-hidden="true" width="20" height="20"><use href="#mark" /></svg></span>
+            <div class="wallet-card">
+              <p class="muted">Your wallet</p>
+              <p class="wallet-amt"><svg aria-hidden="true" width="20" height="20"><use href="#m-usdc" /></svg><b class="num">USDC</b></p>
+              <p class="muted small">on the network you pick</p>
+            </div>
+          </div>
+        </figure>
+
+        <dl class="facts">
+          <div class="reveal"><dt>Fee, fixed in the contract</dt><dd class="num">0.5%</dd></div>
+          <div class="reveal"><dt>Networks at checkout</dt><dd class="num" data-chain-count>11</dd></div>
+          <div class="reveal"><dt>Keys to your money we hold</dt><dd class="num">0</dd></div>
+          <div class="reveal"><dt>Wait on a new payout address</dt><dd class="num">24h</dd></div>
+        </dl>
+      </section>
+
+      <!-- HOW IT WORKS -->
+      <section class="how wrap" id="how" aria-labelledby="how-title">
+        <div class="section-head">
+          <p class="eyebrow">How it works</p>
+          <h2 id="how-title" class="h2">Live on your site in an afternoon</h2>
+          <p class="lede head-aside">Three steps, and the middle one is your customer's. No exchange account to open, no wallet to run, no coins to convert by hand.</p>
+        </div>
+        <ol class="steps">
+          <li class="step reveal">
+            <span class="step-n num">01</span>
+            <h3>Add a few lines to your server</h3>
+            <p>Create a checkout with the amount and your order number, then send your customer to it. Test keys work straight away.</p>
+            <pre class="mini-code" aria-hidden="true"><code><b>await</b> recieve.sessions.<i>create</i>({
+  amountCents: <u>12000</u>,
+  reference: order.id,
+})</code></pre>
+          </li>
+          <li class="step reveal">
+            <span class="step-n num">02</span>
+            <h3>Your customer pays with what they hold</h3>
+            <p>A coin they already have, from a connected wallet or any exchange. The price is held while they pay.</p>
+            <div class="mini-pick" aria-hidden="true">
+              <span><svg aria-hidden="true"><use href="#m-eth" /></svg>ETH</span><span class="on"><svg aria-hidden="true"><use href="#m-sol" /></svg>SOL</span><span><svg aria-hidden="true"><use href="#m-btc" /></svg>BTC</span>
+            </div>
+          </li>
+          <li class="step reveal">
+            <span class="step-n num">03</span>
+            <h3>You receive one dollar coin</h3>
+            <p>Converted and sent to your own wallet, with a signed message to your server once it is final on the network.</p>
+            <div class="mini-recv" aria-hidden="true"><span class="tick"><svg aria-hidden="true" width="12" height="12"><use href="#i-check" /></svg></span><b class="num">+119.40 USDC</b><span class="muted">just now</span></div>
+          </li>
+        </ol>
+      </section>
+
+      <!-- BENTO: SECURITY AND PRODUCT -->
+      <section class="bento-wrap wrap" id="security" aria-labelledby="sec-title">
+        <div class="section-head">
+          <p class="eyebrow">Security</p>
+          <h2 id="sec-title" class="h2">Built so a mistake, ours or anyone's, can't take your money</h2>
+          <p class="lede head-aside">Crypto payments can't be pulled back, so every safeguard sits where money moves, not in a promise. Here is what that means in practice.</p>
+        </div>
+
+        <div class="bento">
+          <article class="tile t-keys reveal">
+            <div class="tile-copy">
+              <h3>We never hold the keys to your payments</h3>
+              <p>Payments go through small contracts with no owner, no upgrade path, no pause switch and no way to withdraw. The fee is fixed inside them. Your share reaches your wallet in the same step.</p>
+            </div>
+            <div class="flowline" aria-hidden="true">
+              <span class="fl-node">Customer</span>
+              <span class="fl-rail"><i></i></span>
+              <span class="fl-node fl-mid"><svg aria-hidden="true" width="14" height="14"><use href="#i-lock" /></svg>One-time address</span>
+              <span class="fl-rail"><i></i></span>
+              <span class="fl-node fl-end">Your wallet</span>
+            </div>
+          </article>
+
+          <article class="tile t-confirm reveal">
+            <div class="big-ring" aria-hidden="true">
+              <svg aria-hidden="true" viewBox="0 0 120 120"><circle cx="60" cy="60" r="50" class="ring-track" /><circle cx="60" cy="60" r="50" class="ring-fill" pathLength="100" /></svg>
+              <span class="big-ring-n num" data-count="64">64</span>
+            </div>
+            <h3>Checked on the network itself</h3>
+            <p>A payment counts only once the network has it deep enough to be final. Bigger payments wait longer.</p>
+          </article>
+
+          <article class="tile t-fresh reveal">
+            <h3>A fresh address for every payment</h3>
+            <p>Customers can't look up your other sales from the address they paid.</p>
+            <ul class="addr-stack" aria-hidden="true">
+              <li class="mono">0x4f2a...c91e</li>
+              <li class="mono">0x9b07...3d52</li>
+              <li class="mono">0x1ce8...a7f0</li>
+            </ul>
+          </article>
+
+          <article class="tile t-wait reveal">
+            <h3>New payout addresses wait 24 hours</h3>
+            <p>If someone gets into your account and changes where money goes, you have a day to see the alert and stop it.</p>
+            <div class="timeline" aria-hidden="true">
+              <span class="tl-bar"><i></i></span>
+              <span class="tl-labels"><span>Changed</span><span class="num">24:00:00</span><span>In use</span></span>
+            </div>
+          </article>
+
+          <article class="tile t-pass reveal">
+            <span class="passkey" aria-hidden="true"><svg aria-hidden="true" viewBox="0 0 24 24" width="26" height="26"><circle cx="9" cy="9" r="4" fill="none" stroke="currentColor" stroke-width="1.7" /><path d="M3.5 19.5c.6-3 2.8-4.8 5.5-4.8 1.2 0 2.3.3 3.2 1M15 13.5v7M15 13.5a2.4 2.4 0 1 1 3.4 2.2l1.6 1.6-1.4 1.4 1.4 1.4-1.6 1.4-1.6-1.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg></span>
+            <h3>Passkeys, not passwords</h3>
+            <p>Your dashboard opens with a passkey on your phone or laptop. There's no password to steal or guess.</p>
+          </article>
+
+          <article class="tile t-never reveal">
+            <h3>What we will never do</h3>
+            <ul class="nevers">
+              <li>Ask for your recovery phrase</li>
+              <li>Move your money without a payment behind it</li>
+              <li>Sell or share who paid you</li>
+              <li>Put a tracker on your checkout</li>
+            </ul>
+          </article>
+        </div>
+      </section>
+
+      <!-- TRY IT -->
+      <section class="try" id="try" aria-labelledby="try-title">
+        <div class="try-inner wrap">
+          <div class="try-copy">
+            <p class="eyebrow">Try it</p>
+            <h2 id="try-title" class="h2">Pay a test checkout yourself</h2>
+            <p class="lede">This is the real checkout, running in test mode. Pick a coin, connect the test wallet or copy the address, and watch it go from waiting to settled. No real money moves.</p>
+            <ul class="ticks">
+              <li><svg aria-hidden="true" width="18" height="18"><use href="#i-check" /></svg>Works on phones, right down to small screens</li>
+              <li><svg aria-hidden="true" width="18" height="18"><use href="#i-check" /></svg>Shows the customer exactly who they pay</li>
+              <li><svg aria-hidden="true" width="18" height="18"><use href="#i-check" /></svg>Catches a wrong network before money is sent</li>
+            </ul>
+          </div>
+          <div class="try-frame" data-try>
+            <button class="try-poster" type="button" data-try-open>
+              <span class="try-ghost" aria-hidden="true">
+                <span class="tg-pill"></span><span class="tg-amt"></span><span class="tg-line"></span>
+                <span class="tg-grid"><i></i><i></i><i></i><i></i><i></i><i></i></span>
+                <span class="tg-btn"></span>
+              </span>
+              <span class="try-cta">
+                <span class="try-play"><svg width="18" height="18" aria-hidden="true"><use href="#i-arrow" /></svg></span>
+                <span class="try-title">Open the test checkout</span>
+                <span class="muted">Loads only when you ask. No real money.</span>
+              </span>
+            </button>
+            <template data-try-template>
+              <iframe title="Test checkout" src="%VITE_CHECKOUT_ORIGIN%/pay?session=sess_demo000001&amp;mode=test" loading="lazy" sandbox="allow-scripts allow-same-origin allow-forms" referrerpolicy="no-referrer"></iframe>
+            </template>
+          </div>
+        </div>
+      </section>
+
+      <!-- DEVELOPERS -->
+      <section class="dev wrap" id="developers" aria-labelledby="dev-title">
+        <div class="dev-copy">
+          <p class="eyebrow">Developers</p>
+          <h2 id="dev-title" class="h2">An API you can read in one sitting</h2>
+          <p class="lede">One server library with no dependencies, signed webhooks, and a sandbox that plays out every outcome a real payment can have.</p>
+          <ul class="dev-list">
+            <li><b>Every outcome, on demand</b><span>Paid, underpaid, overpaid, expired, reversed on the network, or held for review. Your code sees the same messages it will see live.</span></li>
+            <li><b>One address, two worlds</b><span>Test and live run on separate servers with separate records. Your code keeps one base address; only the key changes.</span></li>
+            <li><b>Ask your coding assistant</b><span>A small helper lets your assistant add the checkout to your app, check webhook deliveries and run test payments.</span></li>
+          </ul>
+        </div>
+
+        <div class="code-win" data-tabs>
+          <div class="code-bar">
+            <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+            <div class="tabs" role="tablist" aria-label="Code samples">
+              <button role="tab" id="tab-node" aria-controls="pane-node" aria-selected="true">server.ts</button>
+              <button role="tab" id="tab-hook" aria-controls="pane-hook" aria-selected="false" tabindex="-1">webhook.ts</button>
+              <button role="tab" id="tab-test" aria-controls="pane-test" aria-selected="false" tabindex="-1">test.ts</button>
+              <button role="tab" id="tab-curl" aria-controls="pane-curl" aria-selected="false" tabindex="-1">curl</button>
+            </div>
+            <button class="copy" type="button" data-copy>Copy</button>
+          </div>
+          <pre role="tabpanel" id="pane-node" aria-labelledby="tab-node" tabindex="0"><code><span class="k">import</span> { Recieve } <span class="k">from</span> <span class="s">"@recieve/node"</span>;
+
+<span class="k">const</span> recieve = <span class="k">new</span> <span class="f">Recieve</span>({ apiKey: process.env.RECIEVE_API_KEY });
+
+<span class="c">// One checkout per order. Safe to retry.</span>
+<span class="k">const</span> checkout = <span class="k">await</span> recieve.sessions.<span class="f">create</span>({
+  amountCents: <span class="n">12000</span>,
+  reference: order.id,
+});
+
+<span class="f">redirect</span>(checkout.checkoutUrl);</code></pre>
+          <pre role="tabpanel" id="pane-hook" aria-labelledby="tab-hook" tabindex="0" hidden><code><span class="c">// Check the signature on the raw body before trusting anything in it.</span>
+<span class="k">const</span> event = <span class="k">await</span> recieve.webhooks.<span class="f">verify</span>(
+  rawBody,
+  req.headers[<span class="s">"recieve-signature"</span>],
+  process.env.RECIEVE_WEBHOOK_SECRET,
+);
+
+<span class="k">if</span> (event.type === <span class="s">"checkout.session.completed"</span>) {
+  <span class="k">await</span> <span class="f">fulfil</span>(event.data);
+}</code></pre>
+          <pre role="tabpanel" id="pane-test" aria-labelledby="tab-test" tabindex="0" hidden><code><span class="c">// Test keys only. Plays a payment through the real path.</span>
+<span class="k">const</span> checkout = <span class="k">await</span> recieve.sessions.<span class="f">create</span>({
+  amountCents: <span class="n">2500</span>,
+  reference: <span class="s">"order-test-1"</span>,
+});
+
+<span class="k">const</span> s = <span class="k">await</span> recieve.test.<span class="f">simulate</span>(checkout.id, <span class="s">"underpaid"</span>);
+<span class="c">// s.state === "underpaid", and your webhook got the same message</span></code></pre>
+          <pre role="tabpanel" id="pane-curl" aria-labelledby="tab-curl" tabindex="0" hidden><code>curl https://pay.recieve.to/v1/sessions \
+  -H <span class="s">"Authorization: Bearer $RECIEVE_API_KEY"</span> \
+  -H <span class="s">"Idempotency-Key: order-1042"</span> \
+  -H <span class="s">"Content-Type: application/json"</span> \
+  -d <span class="s">'{"amount_cents": 12000, "reference": "order-1042"}'</span></code></pre>
+        </div>
+      </section>
+
+      <!-- PRICING -->
+      <section class="pricing wrap" id="pricing" aria-labelledby="price-title">
+        <div class="section-head center">
+          <p class="eyebrow">Pricing</p>
+          <h2 id="price-title" class="h2">One price, written into the contract</h2>
+          <p class="lede">No monthly fee and no setup fee. You pay only when you get paid.</p>
+        </div>
+
+        <div class="plans">
+          <article class="plan reveal">
+            <p class="plan-name">Test mode</p>
+            <p class="plan-price"><b class="num">Free</b></p>
+            <p class="plan-note">For building and trying every outcome.</p>
+            <a class="pill pill-ghost" href="#start">Start in test mode</a>
+            <ul class="plan-list">
+              <li>Unlimited test checkouts</li>
+              <li>Every payment outcome, simulated</li>
+              <li>Test webhooks to your server</li>
+              <li>Test-network coins</li>
+            </ul>
+          </article>
+
+          <article class="plan plan-live reveal">
+            <span class="plan-flag">When you go live</span>
+            <p class="plan-name">Live</p>
+            <p class="plan-price"><b class="num">0.5%</b><span>per payment</span></p>
+            <p class="plan-note">Taken in the same step that pays you. Nothing else.</p>
+            <a class="pill pill-light" href="#start">Start in test mode</a>
+            <ul class="plan-list">
+              <li>Any coin your customers hold</li>
+              <li>Paid out in a dollar coin to your wallet</li>
+              <li>A fresh address for every payment</li>
+              <li>Alerts for every change to your account</li>
+            </ul>
+          </article>
+
+          <article class="plan reveal">
+            <p class="plan-name">What you never pay</p>
+            <p class="plan-price"><b class="num">$0</b></p>
+            <p class="plan-note">The costs that usually come with taking payments.</p>
+            <ul class="plan-list plan-zero">
+              <li>Monthly or setup fees</li>
+              <li>Checkouts that weren't paid</li>
+              <li>Card disputes and chargebacks</li>
+              <li>Currency conversion markups</li>
+            </ul>
+          </article>
+        </div>
+        <p class="fine">Example: a $120.00 payment pays you 119.40 USDC. The network's own transaction fee is paid by whoever sends the transaction.</p>
+      </section>
+
+      <!-- FAQ -->
+      <section class="faq wrap" id="faq" aria-labelledby="faq-title">
+        <div class="section-head">
+          <p class="eyebrow">Questions</p>
+          <h2 id="faq-title" class="h2">Plain answers</h2>
+        </div>
+        <div class="faq-list">
+          <details>
+            <summary>Do you hold my money?</summary>
+            <p>No. When a customer pays from a connected wallet, their own transaction pays you directly. When they send to an address, it's a one-time address that can only pass the money on to you. Neither has a way for us, or anyone who breaks into us, to take it.</p>
+          </details>
+          <details>
+            <summary>Which coins can my customers pay with?</summary>
+            <p>The major coins and dollar coins on eleven networks, including Ethereum, Bitcoin, Solana and Tron. From a connected wallet, many more coins work, as long as there's enough trading in them to price them safely.</p>
+          </details>
+          <details>
+            <summary>What do I receive?</summary>
+            <p>A dollar coin of your choice, USDC or USDT, on the network you pick, sent to a wallet you control.</p>
+          </details>
+          <details>
+            <summary>What if a customer sends too little, too late or on the wrong network?</summary>
+            <p>Too little: the checkout asks for the rest, and a top-up to the same address completes it. Too late: a payment that still arrives is still credited. Wrong network: the checkout checks the network before they send and warns them. And if a coin that can't be converted lands on your payment address, you can take it back yourself.</p>
+          </details>
+          <details>
+            <summary>How long does it take?</summary>
+            <p>From a few seconds to a few minutes, depending on the network. Larger payments wait for more confirmations before they count.</p>
+          </details>
+          <details>
+            <summary>Can I try it without real money?</summary>
+            <p>Yes. Test mode is free, has no limits and needs only an email. Every outcome a real payment can have can be played out on demand.</p>
+          </details>
+        </div>
+      </section>
+
+      <!-- FINAL CTA -->
+      <section class="cta" aria-labelledby="cta-title">
+        <div class="sky sky-cta">
+          <div class="clouds" aria-hidden="true"><i class="cl c1"></i><i class="cl c3"></i><i class="cl c5"></i></div>
+          <div class="grain" aria-hidden="true"></div>
+          <div class="cta-inner">
+            <h2 id="cta-title" class="display display-sm">Take your first test payment <span class="soft">today</span>.</h2>
+            <p class="lede">An email is all it takes. Go live when you're ready.</p>
+            <form class="signup signup-center" action="%VITE_SIGNUP_URL%" method="get" data-signup>
+              <label class="sr" for="cta-email">Work email</label>
+              <input id="cta-email" name="email" type="email" inputmode="email" autocomplete="email" placeholder="you@yourshop.com" required maxlength="254" />
+              <input type="hidden" name="ref" value="" data-ref disabled />
+              <button class="pill" type="submit">Start in test mode<svg width="16" height="16" aria-hidden="true"><use href="#i-arrow" /></svg></button>
+            </form>
+            <ul class="cta-points">
+              <li><svg width="16" height="16" aria-hidden="true"><use href="#i-check" /></svg>Free in test mode</li>
+              <li><svg width="16" height="16" aria-hidden="true"><use href="#i-check" /></svg>No card needed</li>
+              <li><svg width="16" height="16" aria-hidden="true"><use href="#i-check" /></svg>Sign in with a passkey</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="foot wrap">
+      <div class="foot-brand">
+        <a class="brand" href="/" aria-label="Recieve home">
+          <span class="brand-mark"><svg aria-hidden="true" width="16" height="16"><use href="#mark" /></svg></span>
+          <span class="brand-name">Recieve</span>
+        </a>
+        <p class="muted">Crypto payments that land in your own wallet.</p>
+      </div>
+      <nav class="foot-links" aria-label="Footer">
+        <div>
+          <p class="foot-h">Product</p>
+          <a href="#how">How it works</a><a href="#pricing">Pricing</a><a href="#security">Security</a><a href="#try">Test checkout</a>
+        </div>
+        <div>
+          <p class="foot-h">Developers</p>
+          <a href="#developers">API</a><a href="#developers">Sandbox</a><a href="%VITE_SIGNIN_URL%" data-keep-ref>Sign in</a>
+        </div>
+      </nav>
+      <p class="foot-legal muted small">Crypto payments are final once confirmed. Coins can change in value; dollar coins aim to stay at one dollar but can move. Nothing here is financial advice.</p>
+    </footer>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

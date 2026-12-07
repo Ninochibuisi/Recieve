@@ -19,6 +19,7 @@ Senfive is the first merchant. Recieve is built as its own product in this repo 
 | Sandbox | `packages/recieve-engine/src/sandbox.ts`, `RECIEVE_SANDBOX=1` | Simulated payments (paid, underpaid, overpaid, expired, reorged, held) through the real engine path on a made-up chain with balances; refuses signer and router settings; a database guard stops a sandbox and a live server sharing data; the live server has no `/v1/test` routes. Test-network dollars in the catalog (refused live); a gateway in front of both servers routes by key and checkout prefix and fails closed (`services/recieve-api/src/gateway.ts`); test checkouts show a Test mode banner |
 | Checkout page | `apps/recieve-checkout` | Done; demo mode and live mode; 11 browser tests in CI |
 | Drop-in embed for any site | `packages/recieve-js` | Done |
+| Public site | `apps/recieve-site` | Done: static, no third-party scripts, strict policy, 3 KB of script; sky and grain atmosphere with the checkout's black pill and ink; hero with sign-up into test mode, the route from many coins to one, security bento, test checkout on request, code samples, pricing, questions; `?ref=` kept through sign-up. 9 unit tests (copy rules, networks against the catalog, fee example against the contract's rounding, contrast, no dead links) and 10 browser tests from 320 px up. Sign-up page, terms, privacy and status pages come later |
 | Threat model and pen test | `docs/recieve-security.md`, `docs/recieve-pentest.md` | Current |
 | Signer service | shared with Senfive (`services/signer`, Go) | Built: relay, collect, convert and forward with its own checks, keys in an encrypted seed store and a cloud key service, passkey approvals for held payouts (Approvals in the dashboard), alerts and metrics. Its checks match this repo's byte for byte through shared test vectors. Not yet run against real networks with real keys |
 | Router contract (wallet payments) | `contracts/recieve-router` | Not built: spec below; ships only after an external audit. Until then the checkout offers sending to an address only |
@@ -66,6 +67,7 @@ Every action gets a visible response: a toast for each milestone (price received
 | Green | Done, verified, matched | Settled route, verified domain, copied, exact match |
 | Amber | Needs attention, still fixable | Wrong network, low balance, network warnings |
 | Red | Stop | Pasted address doesn't match |
+| Sky (public site only) | Atmosphere | Hero and closing panels with a fine grain, and one soft word per headline. Never an action, a status or anything inside the checkout |
 
 Every text pair meets WCAG AA in light and dark; `apps/recieve-checkout/test/contrast.test.ts` reads the tokens from the stylesheet and fails the build if one drops below.
 

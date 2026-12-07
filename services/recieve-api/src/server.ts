@@ -42,6 +42,8 @@ export type ServerDeps = {
   production: boolean;
   /** Built checkout (apps/recieve-checkout/dist). When set, the API serves it at /pay. */
   checkoutDist?: string | null;
+  /** The public site's origin. It alone may frame the demo checkout, which shows made-up data only. */
+  siteOrigin?: string;
   trustProxy?: boolean;
   logger?: boolean;
   /**
@@ -87,6 +89,9 @@ const bearer = (req: FastifyRequest) => {
   if (!m) throw new EngineError("UNAUTHORIZED", "invalid API key");
   return m[1] as string;
 };
+/** The checkout's demo: no token, made-up shop and wallet, nothing real behind it. */
+export const DEMO_SESSION = "sess_demo000001";
+
 const checkoutToken = (req: FastifyRequest) => {
   const t = req.headers["x-checkout-token"];
   if (typeof t !== "string" || !/^cs_[A-Za-z0-9_-]{43}$/.test(t)) throw new EngineError("NOT_FOUND", "checkout not found");
@@ -407,7 +412,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     const dist = deps.checkoutDist;
     app.get("/pay", async (req, reply) => {
       const q = req.query as { session?: unknown };
-      const origins = typeof q.session === "string" ? await deps.engine.embedOrigins(q.session) : [];
+      const demo = q.session === DEMO_SESSION && deps.siteOrigin;
+      const origins = demo ? [deps.siteOrigin as string] : typeof q.session === "string" ? await deps.engine.embedOrigins(q.session) : [];
       const html = await readFile(join(dist, "index.html"), "utf8").catch(() => null);
       if (!html) return reply.code(503).send({ error: { code: "UNAVAILABLE", message: "checkout not built" } });
       reply

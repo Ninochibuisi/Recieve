@@ -1,0 +1,132 @@
+/**
+ * The public site, checked without a browser: copy rules, the network list
+ * against the catalog, colour contrast, and that nothing is loaded from
+ * another site.
+ */
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { CHAINS, CHECKOUT_CHAINS, FEE_BPS, centsToUnits, splitFee } from "@recieve/core";
+import { REF_RE, keepRef, readRef } from "../src/ref.js";
+
+const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+/** What a visitor reads: tags, comments, code samples and the sprite removed. */
+const visible = html
+  .replace(/<!--[\s\S]*?-->/g, " ")
+  .replace(/<svg[\s\S]*?<\/svg>/g, " ")
+  .replace(/<pre[\s\S]*?<\/pre>/g, " ")
+  .replace(/<(script|template|head)[\s\S]*?<\/\1>/g, " ")
+  .replace(/<[^>]+>/g, " ")
+  .replace(/\s+/g, " ");
+
+test("copy: no em or en dashes anywhere a visitor can read", () => {
+  for (const [name, text] of [["page", html], ["styles", css]] as const) {
+    assert.doesNotMatch(text, /[—–]/, `${name} has an em or en dash`);
+  }
+  assert.doesNotMatch(visible, /\s-\s/, "a hyphen used as a dash");
+});
+
+test("copy: no vendor or internal system names, no status codes", () => {
+  const banned = ["Stripe", "Coinbase", "Circle", "Tether", "Uniswap", "Chainlink", "Binance", "MetaMask", "Postgres", "Fastify", "PGlite", "Vite", "Cloudflare", "Mailgun", "Anthropic", "Claude", "MCP", "Senfive", "engine", "signer", "webhook_url", "HTTP", "404", "500"];
+  for (const word of banned) assert.ok(!new RegExp(`\\b${word}\\b`, "i").test(visible), `"${word}" in visible copy`);
+});
+
+test("no audit, licence or certification claims until we hold them", () => {
+  assert.doesNotMatch(visible, /\baudited\b|\bcertified\b|\blicensed\b|\bSOC ?2\b|\bISO ?27001\b|\bregulated\b/i);
+});
+
+test("the network list matches the networks the checkout offers", () => {
+  const listed = [...html.matchAll(/data-chain="([a-z]+)"/g)].map((m) => m[1]);
+  assert.deepEqual([...listed].sort(), [...CHECKOUT_CHAINS].sort());
+  for (const id of CHECKOUT_CHAINS) assert.match(html, new RegExp(`data-chain="${id}">[\\s\\S]*?${CHAINS[id].name}</li>`), `${id} is labelled ${CHAINS[id].name}`);
+  assert.match(html, new RegExp(`data-chain-count>${CHECKOUT_CHAINS.length}<`));
+  assert.match(html, new RegExp(`<b class="num">${CHECKOUT_CHAINS.length}</b> networks`));
+});
+
+test("the fee and the worked example agree with the contract's rounding", () => {
+  assert.ok(visible.includes(`${FEE_BPS / 100}%`), "fee not shown");
+  // $120.00 in a 6-decimal dollar coin, fee rounded down as the contract does.
+  const { merchant, fee } = splitFee(centsToUnits(12_000, 6), FEE_BPS);
+  assert.equal(fee * 200n, centsToUnits(12_000, 6), "example chosen so nothing rounds");
+  const shown = (Number(merchant) / 1e6).toFixed(2);
+  assert.equal(shown, "119.40");
+  assert.ok(visible.includes(`$120.00 payment pays you ${shown} USDC`));
+  assert.ok(visible.includes(`+${shown} USDC`));
+});
+
+test("nothing loads from another site; the page carries a strict policy", () => {
+  assert.doesNotMatch(html, /<script[^>]+src="https?:/);
+  assert.doesNotMatch(html, /<link[^>]+href="https?:/);
+  assert.doesNotMatch(html, /<img[^>]+src="https?:/);
+  assert.doesNotMatch(css, /url\(\s*["']?(https?:|data:)/);
+  assert.doesNotMatch(html, /\son[a-z]+="/, "inline event handler");
+  assert.doesNotMatch(html.replace(/<svg[\s\S]*?<\/svg>/g, ""), /\sstyle="/, "inline style attribute");
+  const meta = /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html)?.[1] ?? "";
+  assert.match(meta, /default-src 'none'/);
+  assert.match(meta, /script-src 'self'(;|$)/);
+  assert.doesNotMatch(meta, /unsafe-inline|unsafe-eval|\*/);
+  const headers = readFileSync(new URL("../public/_headers", import.meta.url), "utf8");
+  assert.match(headers, /frame-ancestors 'none'/);
+  assert.match(headers, /Strict-Transport-Security/);
+  // the only frame is the test checkout, and it loads on request
+  assert.equal([...html.matchAll(/<iframe/g)].length, 1);
+  assert.match(html, /<template data-try-template>\s*<iframe[^>]+sandbox="/);
+});
+
+test("referral code: only the exact shape, kept for the visit, put into sign-up and sign-in", () => {
+  // Same alphabet the engine draws codes from: no 0, 1, I or O.
+  assert.ok(REF_RE.test("ABCD2345"));
+  for (const bad of ["ABCD234", "ABCD23450", "ABCD2340", "abcd 234", "<script>", "ABCDIO23"]) assert.ok(!REF_RE.test(bad), bad);
+  const mem = new Map<string, string>();
+  const store = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v) };
+  assert.equal(readRef("?ref=abcd2345", store), "ABCD2345");
+  assert.equal(readRef("", store), "ABCD2345", "kept for the visit");
+  assert.equal(readRef("?ref=javascript:alert(1)", store), "ABCD2345", "a bad code never replaces a good one");
+  const input = { value: "", disabled: true };
+  const link = { href: "https://app.recieve.to/signin" };
+  const doc = { querySelectorAll: (q: string) => (q.startsWith("input") ? [input] : [link]) } as unknown as Document;
+  keepRef("?ref=WXYZ6789", store, doc);
+  assert.deepEqual(input, { value: "WXYZ6789", disabled: false });
+  assert.equal(link.href, "https://app.recieve.to/signin?ref=WXYZ6789");
+});
+
+/* ---------- contrast ---------- */
+const lum = (hex: string) => {
+  const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * (c[0] as number) + 0.7152 * (c[1] as number) + 0.0722 * (c[2] as number);
+};
+const ratio = (a: string, b: string) => {
+  const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p) as [number, number];
+  return (x + 0.05) / (y + 0.05);
+};
+const tok = Object.fromEntries([...css.matchAll(/--([a-z0-9-]+):\s*(#[0-9a-f]{6})\s*;/gi)].map((m) => [m[1], (m[2] as string).toLowerCase()]));
+
+test("text meets WCAG AA on every background it sits on, sky included", () => {
+  // The lightest and darkest stops of the sky panels, from the stylesheet.
+  const skies = ["#b6d2f0", "#cde1f6", "#dcebf9", "#e9f2fb", "#c6dcf3"];
+  for (const s of skies) assert.ok(css.includes(s), `sky stop ${s} moved: update this test`);
+  const backgrounds = [tok.page, tok.white, "#f6f7f9", ...skies] as string[];
+  for (const bg of backgrounds) {
+    for (const fg of ["text-1", "text-2", "text-3", "sky-ink"]) {
+      const r = ratio(tok[fg] as string, bg);
+      assert.ok(r >= 4.5, `${fg} on ${bg}: ${r.toFixed(2)}`);
+    }
+  }
+  // light text on the dark cards and code window
+  for (const [fg, bg] of [["#c8ccd6", "#14161c"], ["#7d8495", "#0b0c10"], ["#8e95a5", "#14161c"], ["#d7dbe4", "#0b0c10"]] as const) {
+    assert.ok(ratio(fg, bg) >= 4.5, `${fg} on ${bg}: ${ratio(fg, bg).toFixed(2)}`);
+  }
+  // placeholder and status text
+  assert.ok(ratio("#6b7180", "#ffffff") >= 4.5, "placeholder");
+  assert.ok(ratio(tok.ok as string, tok["ok-bg"] as string) >= 4.5, "settled text");
+});
+
+test("no dead links: every in-page link has its section, no paths to pages that don't exist", () => {
+  const ids = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]));
+  for (const [, href = ""] of html.matchAll(/<a[^>]+href="([^"]+)"/g)) {
+    if (href.startsWith("#")) assert.ok(ids.has(href.slice(1)), `${href} has no target`);
+    else if (href.startsWith("/")) assert.equal(href, "/", `${href}: no such page yet`);
+    else assert.match(href, /^%VITE_SIGN(IN|UP)_URL%$/, `${href}: unexpected destination`);
+  }
+});
