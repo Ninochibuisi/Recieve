@@ -147,6 +147,82 @@
         </ul>
       </section>
 
+      <!-- JOURNEY: one payment, told as you scroll. The phone stays; the steps pass. -->
+      <section class="journey wrap ruled" id="journey" aria-labelledby="journey-title" data-journey>
+        <div class="head">
+          <h2 id="journey-title" class="h2">One payment, start to finish</h2>
+          <p class="lede">What your customer sees, and what you receive, in the order it happens.</p>
+        </div>
+        <div class="journey-body">
+          <ol class="j-steps">
+            <li class="j-step" data-step="1">
+              <span class="mono">01</span>
+              <h3>They pick the coin they hold</h3>
+              <p>Your checkout lists the coins and networks they can pay with. They choose ETH on Base.</p>
+            </li>
+            <li class="j-step" data-step="2">
+              <span class="mono">02</span>
+              <h3>The price is held while they pay</h3>
+              <p>The checkout shows exactly what to send, to an address made for this payment only, and checks the network before anything is sent.</p>
+            </li>
+            <li class="j-step" data-step="3">
+              <span class="mono">03</span>
+              <h3>The network makes it final</h3>
+              <p>We count confirmations on the network itself. Bigger payments wait for more before they count.</p>
+            </li>
+            <li class="j-step" data-step="4">
+              <span class="mono">04</span>
+              <h3>One dollar coin lands in your wallet</h3>
+              <p>Converted and sent to your own wallet in the same step, and your server gets a signed message.</p>
+            </li>
+          </ol>
+
+          <div class="j-sticky">
+            <div class="device" aria-hidden="true">
+              <div class="d-bar"><i></i><i></i><i></i><i></i></div>
+              <div class="d-screens">
+                <div class="d-screen d-pick">
+                  <p class="d-label">Pay $120.00 to Northwind Audio</p>
+                  <ul class="d-coins">
+                    <li class="on"><svg><use href="#m-eth" /></svg><span>ETH</span><span class="mono">Base</span></li>
+                    <li><svg><use href="#m-usdc" /></svg><span>USDC</span><span class="mono">8 networks</span></li>
+                    <li><svg><use href="#m-sol" /></svg><span>SOL</span><span class="mono">Solana</span></li>
+                    <li><svg><use href="#m-btc" /></svg><span>BTC</span><span class="mono">Bitcoin</span></li>
+                  </ul>
+                </div>
+                <div class="d-screen d-send">
+                  <p class="d-label">Send exactly</p>
+                  <p class="d-big num">0.03640 <span>ETH</span></p>
+                  <p class="d-addr mono">0x4f2a...c91e</p>
+                  <dl class="d-lines">
+                    <div><dt>Network</dt><dd>Base, checked</dd></div>
+                    <div><dt>Price held for</dt><dd class="num">9:42</dd></div>
+                  </dl>
+                  <p class="d-wait">Waiting for your payment</p>
+                </div>
+                <div class="d-screen d-confirm">
+                  <div class="d-ring">
+                    <svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="52" class="r-track" /><circle cx="60" cy="60" r="52" class="r-fill" pathLength="1" /></svg>
+                    <p><b class="num" data-blocks>64</b><span class="mono">of 64 blocks</span></p>
+                  </div>
+                  <p class="d-label">Confirming on Base</p>
+                </div>
+                <div class="d-screen d-settle">
+                  <span class="d-tick"><svg width="20" height="20"><use href="#i-check" /></svg></span>
+                  <p class="d-big num">+119.40 <span>USDC</span></p>
+                  <p class="d-label">In your wallet, 0x7099...79C8</p>
+                  <dl class="d-lines">
+                    <div><dt>Paid</dt><dd class="num">$120.00</dd></div>
+                    <div><dt>Fee, 0.5%</dt><dd class="num">0.60 USDC</dd></div>
+                  </dl>
+                  <p class="d-hook">Your server is told<span class="mono">checkout.session.completed</span></p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- STATEMENT + ROUTE -->
       <section class="statement wrap ruled" aria-labelledby="statement-title">
         <div class="statement-copy">
@@ -163,8 +239,8 @@
             <li><svg aria-hidden="true"><use href="#m-bnb" /></svg>BNB</li>
           </ul>
           <svg class="route-lines" viewBox="0 0 400 300" preserveAspectRatio="none" aria-hidden="true">
-            <path d="M0 30C170 30 190 150 300 150M0 90C160 90 200 150 300 150M0 150H300M0 210C160 210 200 150 300 150M0 270C170 270 190 150 300 150" />
-            <path class="trunk" d="M300 150H400" />
+            <path pathLength="1" d="M0 30C170 30 190 150 300 150" /><path pathLength="1" d="M0 90C160 90 200 150 300 150" /><path pathLength="1" d="M0 150H300" /><path pathLength="1" d="M0 210C160 210 200 150 300 150" /><path pathLength="1" d="M0 270C170 270 190 150 300 150" />
+            <path class="trunk" pathLength="1" d="M300 150H400" />
           </svg>
           <div class="route-out">
             <p class="muted">Your wallet</p>
@@ -480,6 +556,7 @@
           <a href="#developers">API</a><a href="#developers">Sandbox</a><a href="%VITE_SIGNIN_URL%" data-keep-ref>Sign in</a>
         </div>
       </nav>
+      <p class="foot-word" aria-hidden="true"><svg><use href="#mark" /></svg>Recieve</p>
       <p class="foot-legal muted">Crypto payments are final once confirmed. Coins can change in value; dollar coins aim to stay at one dollar but can move. Nothing here is financial advice.</p>
     </footer>
 

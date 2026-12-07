@@ -367,9 +367,80 @@ pre.mini { overflow-x: auto; color: var(--text-2); min-height: 112px; }
 .foot-links a:hover { color: var(--text-1); }
 .foot-legal { grid-column: 1 / -1; font-size: 13px; max-width: 72ch; }
 
-/* ---------- motion: one entrance for the stage, one settle per section ---------- */
+/* ---------- journey: the phone stays, the steps pass ---------- */
+.journey { padding-top: 96px; padding-bottom: 96px; }
+.journey > * { margin-inline: 32px; }
+.journey-body { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 64px; align-items: start; }
+.j-steps { position: relative; padding-left: 32px; --p: 0; }
+.j-steps::before, .j-steps::after { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 1px; background: var(--line-strong); }
+.j-steps::after { background: var(--text-1); transform-origin: top; transform: scaleY(var(--p)); }
+.j-step { display: flex; flex-direction: column; justify-content: center; gap: 8px; min-height: 72vh; }
+.j-step .mono { color: var(--text-3); }
+.j-step h3 { font-size: 28px; line-height: 1.2; letter-spacing: -0.015em; }
+.j-step p { max-width: 28rem; color: var(--text-2); }
+.js .j-step { opacity: 0.32; transition: opacity 320ms var(--ease); }
+.js .j-step.on { opacity: 1; }
+
+.j-sticky { position: sticky; top: calc(50vh - 320px + 32px); display: grid; place-items: center; height: 640px; border-radius: 24px; background: var(--raised); box-shadow: inset 0 0 0 1px var(--line); }
+.device { position: relative; width: 340px; height: 560px; padding: 12px; border-radius: 48px; background: linear-gradient(180deg, #2c2f37 0%, #0c0d10 60%); box-shadow: 0 32px 64px -24px rgba(11, 13, 20, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.16); }
+.d-bar { position: absolute; z-index: 2; top: 32px; left: 50%; display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; width: 236px; transform: translateX(-50%); }
+.d-bar i { height: 4px; border-radius: 4px; background: var(--raised); overflow: hidden; }
+.d-bar i::before { content: ""; display: block; height: 100%; background: var(--text-1); transform: scaleX(0); transform-origin: left; transition: transform 400ms var(--ease); }
+.d-screens { position: relative; height: 100%; border-radius: 36px; background: var(--white); overflow: hidden; }
+.d-screen { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; gap: 12px; padding: 48px 24px 24px; opacity: 0; transform: translateY(12px); transition: opacity 360ms var(--ease), transform 360ms var(--ease); }
+.journey:not([data-active]) .d-settle, .journey[data-active="1"] .d-pick, .journey[data-active="2"] .d-send, .journey[data-active="3"] .d-confirm, .journey[data-active="4"] .d-settle { opacity: 1; transform: none; }
+.journey:not([data-active]) .d-bar i::before, .journey[data-active="1"] .d-bar i:nth-child(-n + 1)::before, .journey[data-active="2"] .d-bar i:nth-child(-n + 2)::before, .journey[data-active="3"] .d-bar i:nth-child(-n + 3)::before, .journey[data-active="4"] .d-bar i::before { transform: none; }
+.d-label { font-size: 14px; color: var(--text-2); }
+.d-coins { display: grid; gap: 8px; }
+.d-coins li { display: grid; grid-template-columns: 28px 1fr auto; align-items: center; gap: 12px; height: 52px; padding: 0 12px; border-radius: 12px; font-size: 15px; font-weight: 500; box-shadow: inset 0 0 0 1px var(--line-strong); }
+.d-coins li.on { background: var(--raised); box-shadow: inset 0 0 0 1.5px var(--text-1); }
+.d-coins svg { width: 28px; height: 28px; }
+.d-coins .mono { color: var(--text-3); font-weight: 400; }
+.d-big { font-size: 40px; line-height: 1; font-weight: 500; letter-spacing: -0.025em; }
+.d-big span { font-size: 18px; letter-spacing: 0; color: var(--text-2); }
+.d-addr { padding: 8px 12px; border-radius: 8px; background: var(--page); color: var(--text-1); font-size: 13px; }
+.d-lines { font-size: 14px; }
+.d-lines div { display: flex; justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--line); }
+.d-lines dt { color: var(--text-3); }
+.d-lines dd { font-weight: 500; }
+.d-wait { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--text-2); }
+.d-wait::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--text-1); }
+.d-confirm { align-items: center; text-align: center; }
+.d-ring { position: relative; width: 200px; height: 200px; }
+.d-ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+.d-ring circle { fill: none; stroke-width: 6; }
+.r-track { stroke: var(--raised); }
+.r-fill { stroke: var(--ok); stroke-linecap: round; stroke-dasharray: 1; stroke-dashoffset: 0; transition: stroke-dashoffset 1200ms var(--ease); }
+.journey[data-active="1"] .r-fill, .journey[data-active="2"] .r-fill { stroke-dashoffset: 1; }
+.d-ring p { position: absolute; inset: 0; display: grid; place-content: center; gap: 4px; }
+.d-ring b { font-size: 48px; line-height: 1; font-weight: 500; letter-spacing: -0.025em; }
+.d-ring .mono { color: var(--text-3); }
+.d-tick { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: var(--ok-bg); color: var(--ok); }
+.d-hook { display: grid; gap: 4px; padding: 8px 12px; border-radius: 8px; background: var(--page); font-size: 13px; color: var(--text-2); }
+.d-hook .mono { color: var(--text-1); }
+
+/* ---------- footer wordmark ---------- */
+.foot-word { grid-column: 1 / -1; order: 3; display: flex; align-items: center; gap: 0.12em; margin-top: 32px; font-size: clamp(48px, 16vw, 216px); line-height: 0.9; font-weight: 500; letter-spacing: -0.05em; color: #e3e6ec; user-select: none; }
+.foot-word svg { width: 0.72em; height: 0.72em; }
+.foot-legal { order: 2; }
+
+/* ---------- scroll-drawn details, where the browser can tie them to scroll ---------- */
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .route-lines path { stroke-dasharray: 1; animation: draw linear both; animation-timeline: view(); animation-range: entry 20% cover 50%; }
+    .foot-word { animation: rise linear both; animation-timeline: view(); animation-range: entry 0% entry 100%; }
+  }
+}
+@keyframes draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@keyframes rise { from { opacity: 0; transform: translateY(40%); } }
+
+/* ---------- motion: the hero tells its story once on load, then one settle per section ---------- */
 @keyframes enter { from { opacity: 0; transform: translateY(12px); } }
-.stage { animation: enter 600ms var(--ease) 80ms both; }
+.hero-copy { animation: enter 600ms var(--ease) both; }
+.hero-side { animation: enter 600ms var(--ease) 80ms both; }
+.stage { animation: enter 600ms var(--ease) 160ms both; }
+.stage .co { animation: enter 500ms var(--ease) 360ms both; }
+.stage .payout { animation: enter 500ms var(--ease) 1200ms both; }
 .js .reveal { opacity: 0; transform: translateY(8px); transition: opacity 400ms var(--ease), transform 400ms var(--ease); }
 .js .reveal.in { opacity: 1; transform: none; }
 .reveal:nth-child(2) { transition-delay: 50ms; }
@@ -379,7 +450,7 @@ pre.mini { overflow-x: auto; color: var(--text-2); min-height: 112px; }
 
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
-  .stage { animation: none; }
+  .hero-copy, .hero-side, .stage, .stage .co, .stage .payout { animation: none; }
   .js .reveal { opacity: 1; transform: none; transition: none; }
   * { transition-duration: 0ms !important; }
 }
@@ -403,8 +474,25 @@ pre.mini { overflow-x: auto; color: var(--text-2); min-height: 112px; }
   .cta-panel { gap: 32px; padding: 40px; }
 }
 
+@media (max-width: 1080px) {
+  .journey-body { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .j-sticky { order: -1; top: 72px; z-index: 2; height: 400px; background: var(--page); box-shadow: none; }
+  .device { width: 260px; height: 376px; padding: 8px; border-radius: 40px; }
+  .d-screens { border-radius: 32px; }
+  .d-bar { top: 24px; width: 196px; }
+  .d-screen { padding: 40px 16px 16px; gap: 8px; }
+  .d-coins li { height: 44px; }
+  .d-big { font-size: 32px; }
+  .d-ring { width: 160px; height: 160px; }
+  .d-ring b { font-size: 40px; }
+  .j-step { min-height: 56vh; justify-content: flex-start; padding-top: 32px; }
+  .j-step h3 { font-size: 22px; }
+}
+
 @media (max-width: 760px) {
   :root { --gutter: 20px; }
+  .journey > * { margin-inline: 0; }
+  .journey { padding-top: 64px; padding-bottom: 64px; }
   .hero-copy, .hero-side, .networks > *, .foot > * { padding-inline: 0; }
   .statement > *, .how > *, .security > *, .try > *, .dev > *, .pricing > *, .faq > * { margin-inline: 0; }
   main::before, .ruled::after { display: none; }

@@ -7,6 +7,7 @@ import "@fontsource-variable/geist/wght.css";
 import "@fontsource-variable/geist-mono/wght.css";
 import "./styles.css";
 import { drawGlyphs } from "./glyphs";
+import { journey } from "./journey";
 import { keepRef } from "./ref";
 
 /* Referral code from ?ref=, carried into sign-up and sign-in. */
@@ -42,6 +43,10 @@ if (glyphCanvas) {
     .catch(() => undefined)
     .then(() => drawGlyphs(glyphCanvas, { animate }));
 }
+
+/* One payment, told as the reader scrolls. */
+const journeySection = document.querySelector<HTMLElement>("[data-journey]");
+if (journeySection) journey(journeySection, window.matchMedia("(prefers-reduced-motion: reduce)").matches);
 
 /* Code tabs, with arrow keys as the tab pattern expects. */
 const win = document.querySelector<HTMLElement>("[data-tabs]");
