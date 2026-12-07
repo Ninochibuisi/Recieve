@@ -58,7 +58,7 @@ Referrals pay 20% of the fee on referred merchants for 12 months, so a referred 
 
 ## Order of work
 
-1. Merchant sign-up and sign-in (needs the email API details). Server side and its pen tests are done; codes go out over SMTP for now. Next: the sign-up and sign-in screens.
+1. Merchant sign-up and sign-in (needs the email API details). Built: server, pen tests and screens (`apps/recieve-app`). Codes go out over SMTP until the email API details are in.
 2. Fresh payout addresses by default; sanctions list required in production.
 3. Receipt line and the developer MCP.
 4. Signer service on separate infrastructure.

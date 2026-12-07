@@ -12,6 +12,8 @@
  * It runs beside the sandbox: projects made here are test projects with test
  * keys. Projects outside the person's organisation answer "not found".
  */
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { API_SCOPES, CHAINS, SETTLEMENT_ASSETS, type ApiScope, type ChainId } from "@recieve/core";
 import { EngineError, type Merchant, type PayoutService, type RecieveEngine } from "@recieve/engine";
@@ -23,9 +25,17 @@ export type AppDeps = {
   engine: RecieveEngine;
   payouts: PayoutService;
   accounts: Accounts;
+  /** Built dashboard (apps/recieve-app/dist). */
+  dist?: string;
+  /** The public Recieve API, shown in setup snippets. */
+  publicUrl?: string;
   trustProxy?: boolean;
   logger?: boolean;
 };
+
+const PAGE_CSP = ["default-src 'self'", "script-src 'self'", "style-src 'self'", "font-src 'self'", "img-src 'self' data:", "connect-src 'self'", "base-uri 'none'", "form-action 'self'", "object-src 'none'", "frame-ancestors 'none'"].join("; ");
+/** The dashboard's own pages; everything else under / is not found. */
+const PAGES = ["/", "/signup", "/signin", "/recover", "/recover/cancel", "/invite"];
 
 const HEADERS: Record<string, string> = {
   "strict-transport-security": "max-age=63072000; includeSubDomains",
@@ -263,6 +273,8 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     return { org: { id: r.org.id, name: r.org.name, mode: r.org.mode }, role: r.role };
   });
 
+  app.get("/app/api/options", async () => ({ publicUrl: deps.publicUrl ?? null, settlement: SETTLEMENT_ASSETS.map((a) => ({ chain: a.chain, chainName: CHAINS[a.chain].name, symbol: a.symbol })) }));
+
   /* ----- an organisation ----- */
 
   app.get("/app/api/orgs/:org/members", { schema: orgParams }, async (req) => {
@@ -315,6 +327,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
             chain: { type: "string", enum: Object.keys(CHAINS) },
             symbol: { type: "string", enum: ["USDC", "USDT"] },
             address: { type: "string", maxLength: 100 },
+            referralCode: { type: "string", pattern: "^[A-Za-z0-9_-]{3,40}$" },
             proof: PROOF,
           },
           ["name", "domain", "webhookUrl", "allowedOrigins", "chain", "symbol", "address", "proof"],
@@ -324,10 +337,12 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     async (req, reply) => {
       const g = await allow(req, "projects.create");
       if (g.org.projects.length >= LIMITS.maxProjectsPerOrg) throw new Refusal({ refused: `An organisation can have up to ${LIMITS.maxProjectsPerOrg} projects.`, status: 400, code: "INVALID_REQUEST" });
-      const b = req.body as { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: ChainId; symbol: string; address: string };
+      const b = req.body as { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: ChainId; symbol: string; address: string; referralCode?: string };
       const r = await deps.engine.registerMerchant({ name: b.name, domain: b.domain, webhookUrl: b.webhookUrl, allowedOrigins: b.allowedOrigins, settlement: { chain: b.chain, symbol: b.symbol, address: b.address } });
       const fresh = (await A.store.org(g.org.id)) ?? g.org;
-      await A.store.putOrg({ ...fresh, projects: [...fresh.projects, r.merchant.id] });
+      // Referral codes belong to live projects, so the code the person arrived with waits on the organisation until it goes live.
+      const referral = b.referralCode && !fresh.referral ? { referral: b.referralCode.toUpperCase() } : {};
+      await A.store.putOrg({ ...fresh, ...referral, projects: [...fresh.projects, r.merchant.id] });
       await audit(req, g.account.id, g.org.id, "project added", `${r.merchant.name} (${r.merchant.id})`);
       // Secrets are shown once, here.
       return reply.code(201).send({ project: projectView(r.merchant), apiKey: r.apiKey, webhookSecret: r.webhookSecret });
@@ -390,6 +405,25 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     await audit(req, g.account.id, g.org.id, "payout approved", `${g.merchant.id}: ${p.id}`);
     return json({ id: p.id, status: p.status });
   });
+
+  /* ----- the dashboard's pages ----- */
+  if (deps.dist) {
+    const dist = deps.dist;
+    const page = async (_req: FastifyRequest, reply: FastifyReply) => {
+      const html = await readFile(join(dist, "index.html"), "utf8").catch(() => null);
+      if (!html) return reply.code(503).type("text/plain").send("dashboard not built: pnpm --filter @recieve/app build");
+      return reply.header("content-security-policy", PAGE_CSP).type("text/html; charset=utf-8").send(html);
+    };
+    for (const p of PAGES) app.get(p, page);
+    app.get("/assets/:file", async (req, reply) => {
+      const file = (req.params as { file: string }).file;
+      if (!/^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.(js|css|woff2|svg)$/.test(file)) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "not found" } });
+      const body = await readFile(join(dist, "assets", file)).catch(() => null);
+      if (!body) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "not found" } });
+      const type = { js: "text/javascript", css: "text/css", woff2: "font/woff2", svg: "image/svg+xml" }[file.split(".").pop() as string] as string;
+      return reply.header("cache-control", "public, max-age=31536000, immutable").type(type).send(body);
+    });
+  }
 
   return app;
 }

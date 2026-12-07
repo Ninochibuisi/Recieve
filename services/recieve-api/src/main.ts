@@ -182,7 +182,15 @@ async function main() {
     await accountStore.migrate();
     setInterval(() => void accountStore.sweep(Date.now()).catch(() => {}), 10 * 60_000).unref();
     const accounts = new Accounts(accountStore, { origin: cfg.app.origin, rpID: cfg.app.rpID, rpName: "Recieve" }, smtpNotifier(cfg.app.mailUrl, cfg.app.mailFrom), Date.now, signInGuard);
-    merchantApp = buildAppServer({ engine, payouts, accounts, trustProxy: cfg.trustProxy, logger: true });
+    merchantApp = buildAppServer({
+      engine,
+      payouts,
+      accounts,
+      dist: process.env.RECIEVE_APP_DIST || new URL("../../../apps/recieve-app/dist", import.meta.url).pathname,
+      ...(process.env.RECIEVE_PUBLIC_URL ? { publicUrl: process.env.RECIEVE_PUBLIC_URL } : {}),
+      trustProxy: cfg.trustProxy,
+      logger: true,
+    });
     await merchantApp.listen({ port: cfg.app.port, host: cfg.app.host });
     console.log(`[recieve] merchant dashboard listening on ${cfg.app.host}:${cfg.app.port}, opened at ${cfg.app.origin}`);
   }

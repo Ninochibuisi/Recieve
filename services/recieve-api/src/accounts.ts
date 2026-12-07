@@ -75,7 +75,15 @@ export type Account = {
   networks: string[];
   createdAt: string;
 };
-export type Org = { id: string; name: string; mode: "test"; projects: string[]; createdAt: string };
+export type Org = {
+  id: string;
+  name: string;
+  mode: "test";
+  projects: string[];
+  /** The referral code the person arrived with, kept for when the business goes live (test projects earn nobody anything). */
+  referral?: string;
+  createdAt: string;
+};
 export type Member = { orgId: string; accountId: string; role: Role; addedAt: string; addedBy: string | null };
 export type Invite = { id: string; orgId: string; email: string; role: Role; tokenHash: string; expiresAt: string; by: string };
 export type AccountAudit = { at: string; action: string; by?: string; org?: string; detail?: string; ip: string };

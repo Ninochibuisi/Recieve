@@ -6,8 +6,8 @@
   "scripts": {
     "test": "pnpm -r test",
     "typecheck": "pnpm -r --if-present typecheck",
-    "build": "pnpm --filter @recieve/checkout --filter @recieve/admin --filter @recieve/site build",
-    "e2e": "pnpm --filter @recieve/checkout e2e && pnpm --filter @recieve/admin e2e && pnpm --filter @recieve/site e2e",
+    "build": "pnpm --filter @recieve/checkout --filter @recieve/admin --filter @recieve/app --filter @recieve/site build",
+    "e2e": "pnpm --filter @recieve/checkout e2e && pnpm --filter @recieve/admin e2e && pnpm --filter @recieve/app e2e && pnpm --filter @recieve/site e2e",
     "recieve": "pnpm --silent --filter @recieve/api recieve"
   },
   "devDependencies": {
