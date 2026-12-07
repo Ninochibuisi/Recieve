@@ -6,7 +6,7 @@
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-src %VITE_CHECKOUT_ORIGIN%; form-action %VITE_SIGNUP_ORIGIN%; base-uri 'none'" />
     <meta name="referrer" content="strict-origin-when-cross-origin" />
     <meta name="color-scheme" content="light" />
-    <meta name="theme-color" content="#f5f7fa" />
+    <meta name="theme-color" content="#f7f8fa" />
     <title>Recieve: take crypto, get paid in the dollar coin you choose</title>
     <meta name="description" content="A crypto checkout for your site. Customers pay with the coin they hold, you receive one dollar coin in your own wallet. 0.5% a payment, no monthly fee." />
     <meta property="og:title" content="Recieve: take crypto, get paid in the dollar coin you choose" />
@@ -52,29 +52,37 @@
         </nav>
         <div class="nav-end">
           <a class="nav-signin" href="%VITE_SIGNIN_URL%" data-keep-ref>Sign in</a>
-          <a class="btn btn-sm" href="#start">Start in test mode</a>
+          <a class="pill pill-sm" href="#start">Start in test mode</a>
         </div>
       </div>
     </header>
 
     <main id="main">
-      <!-- HERO: what it does on the left, the product on the right -->
+      <!-- HERO: the promise on top, the product on a stage below -->
       <section class="hero wrap" aria-labelledby="hero-title">
         <div class="hero-copy">
-          <p class="kicker">Crypto checkout for online shops</p>
+          <p class="kicker mono">Crypto checkout for online shops</p>
           <h1 id="hero-title">Take crypto. Get paid in the dollar coin you choose.</h1>
+        </div>
+        <div class="hero-side">
           <p class="lede">Customers pay with the coin they already hold, on the network they already use. You receive one dollar coin, sent straight to your own wallet.</p>
           <form class="signup" id="start" action="%VITE_SIGNUP_URL%" method="get" data-signup>
             <label class="sr" for="hero-email">Work email</label>
             <input id="hero-email" name="email" type="email" inputmode="email" autocomplete="email" placeholder="you@yourshop.com" required maxlength="254" />
             <input type="hidden" name="ref" value="" data-ref disabled />
-            <button class="btn" type="submit">Start in test mode</button>
+            <button class="pill" type="submit">Start in test mode<svg width="16" height="16" aria-hidden="true"><use href="#i-arrow" /></svg></button>
           </form>
           <p class="assure"><svg width="16" height="16" aria-hidden="true"><use href="#i-lock" /></svg>Free to build on. We never hold the keys to your payments.</p>
         </div>
 
-        <!-- The product: a checkout and the payout it turns into -->
+        <!-- The product on a stage: a checkout, the coins merging on the way, the payout -->
         <div class="stage" aria-hidden="true">
+          <div class="stage-bar mono">
+            <span>Checkout</span>
+            <span>Converted on the way</span>
+            <span>Your wallet</span>
+          </div>
+
           <div class="co">
             <p class="co-head"><svg width="14" height="14" aria-hidden="true"><use href="#i-lock" /></svg>Secure checkout</p>
             <p class="co-who"><span class="co-av">N</span>Northwind Audio</p>
@@ -95,17 +103,18 @@
             <span class="co-btn">Pay 0.03640 ETH</span>
           </div>
 
+          <div class="merge">
+            <canvas class="glyphs" data-glyphs></canvas>
+            <svg class="merge-lines" viewBox="0 0 400 300" preserveAspectRatio="none" aria-hidden="true">
+              <path d="M0 40C200 40 220 150 260 150M0 95C190 95 220 150 260 150M0 150H260M0 205C190 205 220 150 260 150M0 260C200 260 220 150 260 150" />
+              <path class="trunk" d="M260 150H400" />
+            </svg>
+          </div>
+
           <div class="payout">
             <div class="po-head">
               <span>To your wallet</span>
               <span class="mono">0x7099...79C8</span>
-            </div>
-            <div class="po-merge">
-              <span class="po-coins"><svg aria-hidden="true"><use href="#m-eth" /></svg><svg aria-hidden="true"><use href="#m-sol" /></svg><svg aria-hidden="true"><use href="#m-btc" /></svg><svg aria-hidden="true"><use href="#m-usdt" /></svg></span>
-              <svg class="po-lines" viewBox="0 0 120 96" preserveAspectRatio="none" aria-hidden="true">
-                <path d="M0 12C56 12 60 48 120 48M0 36C56 36 60 48 120 48M0 60C56 60 60 48 120 48M0 84C56 84 60 48 120 48" />
-              </svg>
-              <span class="po-usdc"><svg aria-hidden="true"><use href="#m-usdc" /></svg></span>
             </div>
             <p class="po-amt num">+119.40 <span>USDC</span></p>
             <p class="po-state"><svg width="16" height="16" aria-hidden="true"><use href="#i-check" /></svg>Settled on Base, 64 of 64 blocks</p>
@@ -121,7 +130,7 @@
       </section>
 
       <!-- NETWORKS -->
-      <section class="networks wrap" aria-labelledby="net-title">
+      <section class="networks wrap ruled" aria-labelledby="net-title">
         <p id="net-title" class="net-title">Customers pay on <b class="num">11</b> networks, from one checkout</p>
         <ul class="net-list" data-networks>
           <li data-chain="ethereum"><svg aria-hidden="true"><use href="#m-eth" /></svg>Ethereum</li>
@@ -139,7 +148,7 @@
       </section>
 
       <!-- STATEMENT + ROUTE -->
-      <section class="statement wrap" aria-labelledby="statement-title">
+      <section class="statement wrap ruled" aria-labelledby="statement-title">
         <div class="statement-copy">
           <h2 id="statement-title" class="h2">Many coins in, one coin out</h2>
           <p class="lede">No exchange account, no card fees and nothing sitting with us on the way. Each payment is converted and passed to your wallet in the same step.</p>
@@ -173,7 +182,7 @@
       </section>
 
       <!-- HOW IT WORKS -->
-      <section class="how wrap" id="how" aria-labelledby="how-title">
+      <section class="how wrap ruled" id="how" aria-labelledby="how-title">
         <div class="head">
           <h2 id="how-title" class="h2">Live on your site in an afternoon</h2>
           <p class="lede">Three steps, and the middle one is your customer's. No exchange account to open, no wallet to run, no coins to convert by hand.</p>
@@ -206,7 +215,7 @@
       </section>
 
       <!-- SECURITY -->
-      <section class="security wrap" id="security" aria-labelledby="sec-title">
+      <section class="security wrap ruled" id="security" aria-labelledby="sec-title">
         <div class="head head-side">
           <h2 id="sec-title" class="h2">Built so a mistake, ours or anyone's, can't take your money</h2>
           <p class="lede">Crypto payments can't be pulled back, so every safeguard sits where money moves, not in a promise.</p>
@@ -264,7 +273,7 @@
       </section>
 
       <!-- TRY IT -->
-      <section class="try wrap" id="try" aria-labelledby="try-title">
+      <section class="try wrap ruled" id="try" aria-labelledby="try-title">
         <div class="try-copy">
           <h2 id="try-title" class="h2">Pay a test checkout yourself</h2>
           <p class="lede">This is the real checkout, running in test mode. Pick a coin, connect the test wallet or copy the address, and watch it go from waiting to settled. No real money moves.</p>
@@ -289,7 +298,7 @@
       </section>
 
       <!-- DEVELOPERS -->
-      <section class="dev wrap" id="developers" aria-labelledby="dev-title">
+      <section class="dev wrap ruled" id="developers" aria-labelledby="dev-title">
         <div class="dev-copy">
           <h2 id="dev-title" class="h2">An API you can read in one sitting</h2>
           <p class="lede">One server library with no dependencies, signed webhooks, and a sandbox that plays out every outcome a real payment can have.</p>
@@ -348,7 +357,7 @@
       </section>
 
       <!-- PRICING -->
-      <section class="pricing wrap" id="pricing" aria-labelledby="price-title">
+      <section class="pricing wrap ruled" id="pricing" aria-labelledby="price-title">
         <div class="head">
           <h2 id="price-title" class="h2">One price, written into the contract</h2>
           <p class="lede">No monthly fee and no setup fee. You pay only when you get paid.</p>
@@ -377,7 +386,7 @@
               <li>A fresh address for every payment</li>
               <li>Alerts for every change to your account</li>
             </ul>
-            <a class="btn" href="#start">Start in test mode</a>
+            <a class="pill pill-light" href="#start">Start in test mode</a>
           </article>
 
           <article class="plan reveal">
@@ -396,7 +405,7 @@
       </section>
 
       <!-- FAQ -->
-      <section class="faq wrap" id="faq" aria-labelledby="faq-title">
+      <section class="faq wrap ruled" id="faq" aria-labelledby="faq-title">
         <div class="head head-side">
           <h2 id="faq-title" class="h2">Plain answers</h2>
           <p class="lede">What shop owners ask before their first payment.</p>
@@ -441,7 +450,7 @@
               <label class="sr" for="cta-email">Work email</label>
               <input id="cta-email" name="email" type="email" inputmode="email" autocomplete="email" placeholder="you@yourshop.com" required maxlength="254" />
               <input type="hidden" name="ref" value="" data-ref disabled />
-              <button class="btn" type="submit">Start in test mode</button>
+              <button class="pill pill-light" type="submit">Start in test mode<svg width="16" height="16" aria-hidden="true"><use href="#i-arrow" /></svg></button>
             </form>
             <ul class="cta-points">
               <li>Free in test mode</li>
@@ -453,7 +462,7 @@
       </section>
     </main>
 
-    <footer class="foot wrap">
+    <footer class="foot wrap ruled">
       <div class="foot-brand">
         <a class="brand" href="/" aria-label="Recieve home">
           <svg aria-hidden="true" width="20" height="20"><use href="#mark" /></svg>

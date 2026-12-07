@@ -125,15 +125,30 @@ test("text meets WCAG AA on every surface it sits on", () => {
   assert.ok(ratio(tok.ok as string, tok["ok-bg"] as string) >= 4.5, "settled text");
 });
 
-test("the look follows its direction: no gradient text, glows, blur, heavy weights or loops", () => {
-  assert.doesNotMatch(css, /background-clip:\s*text|backdrop-filter|filter:\s*blur|radial-gradient|linear-gradient/, "gradients, glass or blur");
-  assert.doesNotMatch(css, /font-weight:\s*[6-9]00|\b[6-9]00 \d+px/, "weights above 500");
+test("the look follows its direction: no hue gradients, glows, blur, heavy weights or loops", () => {
+  assert.doesNotMatch(css, /background-clip:\s*text|backdrop-filter|filter:\s*blur|radial-gradient/, "gradient text, glass, blur or colour washes");
+  // Gradients only as a tone shift inside one neutral: the pill's finish and the dark stage.
+  for (const [g] of css.matchAll(/linear-gradient\([^;]*?\)\s*(?=[;,]|\s\d)/g)) {
+    for (const [hex] of g.matchAll(/#[0-9a-f]{6}/gi)) {
+      const [r, gr, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as [number, number, number];
+      assert.ok(Math.max(r, gr, b) - Math.min(r, gr, b) <= 24, `${hex} in a gradient is a hue, not a tone: ${g}`);
+    }
+  }
+  assert.doesNotMatch(css, /font-weight:\s*[7-9]00|\b[7-9]00 \d+px/, "weights above 600");
   assert.doesNotMatch(css, /animation[^;]*infinite/, "a looping animation");
   assert.doesNotMatch(css, /text-transform:\s*uppercase/, "uppercase labels");
   assert.doesNotMatch(css, /transition:\s*all/, "transition all");
   for (const [, v] of css.matchAll(/(?<![a-z-])(?:padding|margin|gap|height|top)[a-z-]*:\s*([^;]+);/g)) {
     for (const px of (v as string).matchAll(/(\d+)px/g)) if (Number(px[1]) > 2) assert.equal(Number(px[1]) % 4, 0, `${px[0]} is off the 4 px grid in "${v}"`);
   }
+});
+
+test("the glyph field: streams start apart, meet at one line, and the page draws it from money glyphs", async () => {
+  const { brightness, streamY, CHARS } = await import("../src/glyphs.js");
+  assert.ok(streamY(0, 0) < 0.2 && streamY(4, 0) > 0.8, "streams start spread out");
+  for (let i = 0; i < 5; i++) assert.equal(streamY(i, 0.7), 0.5, "past the join every stream is one line");
+  assert.ok(brightness(0.9, 0.5, 0.03) > 0.9 && brightness(0.9, 0.2, 0.03) < 0.01, "the trunk is a line, not a wash");
+  assert.match(CHARS, /^[.:0-9$]+$/);
 });
 
 test("no dead links: every in-page link has its section, no paths to pages that don't exist", () => {
