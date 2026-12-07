@@ -1,0 +1,107 @@
+/**
+ * One public address in front of two separate servers: live and sandbox.
+ * Each request goes to exactly one of them, picked from the credential it
+ * carries. Anything it can't place is refused here, so an unknown or
+ * malformed credential never reaches either server.
+ *
+ *   rcsk_live_ / rcrk_live_ key      -> live
+ *   rcsk_test_ / rcrk_test_ key      -> sandbox
+ *   x-checkout-token cs_test_...     -> sandbox
+ *   x-checkout-token cs_...          -> live
+ *   /v1/... with no credential       -> refused
+ *   page, assets, preflight          -> live (the same files on both)
+ *
+ * The two servers share nothing else: own database, own keys, own process.
+ */
+import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+
+export type Stack = "live" | "sandbox";
+export type Route = { to: Stack } | { refuse: 401 | 404; code: string; message: string };
+
+const LIVE_KEY = /^Bearer rc(?:sk|rk)_live_\S+$/;
+const TEST_KEY = /^Bearer rc(?:sk|rk)_test_\S+$/;
+const TOKEN = /^cs_[A-Za-z0-9_-]{43}$/;
+
+/** Pure: which stack a request belongs to, from its method, path and headers alone. */
+export function routeFor(method: string, path: string, headers: { authorization?: string | string[]; "x-checkout-token"?: string | string[] }): Route {
+  const auth = headers.authorization;
+  const tok = headers["x-checkout-token"];
+  if (Array.isArray(auth) || Array.isArray(tok)) return { refuse: 401, code: "UNAUTHORIZED", message: "send one credential" };
+  if (auth !== undefined && tok !== undefined) return { refuse: 401, code: "UNAUTHORIZED", message: "send one credential" };
+  if (auth !== undefined) {
+    if (LIVE_KEY.test(auth)) return { to: "live" };
+    if (TEST_KEY.test(auth)) return { to: "sandbox" };
+    return { refuse: 401, code: "UNAUTHORIZED", message: "invalid API key" };
+  }
+  if (tok !== undefined) {
+    if (!TOKEN.test(tok)) return { refuse: 404, code: "NOT_FOUND", message: "checkout not found" };
+    return { to: tok.startsWith("cs_test_") ? "sandbox" : "live" };
+  }
+  const p = path.split("?")[0] ?? "";
+  if (method === "OPTIONS") return { to: "live" };
+  if (p === "/v1" || p.startsWith("/v1/")) return { refuse: 401, code: "UNAUTHORIZED", message: "missing API key" };
+  return { to: "live" };
+}
+
+export type GatewayOptions = {
+  live: string;
+  sandbox: string;
+  /** Upper bound on a request body; both servers enforce their own too. */
+  maxBodyBytes?: number;
+  timeoutMs?: number;
+};
+
+const HOP = new Set(["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "host"]);
+
+export function createGateway(opts: GatewayOptions): Server {
+  const targets: Record<Stack, URL> = { live: new URL(opts.live), sandbox: new URL(opts.sandbox) };
+  for (const t of Object.values(targets)) if (t.protocol !== "http:") throw new TypeError("upstreams are plain http on a private network; TLS ends in front of the gateway");
+  if (targets.live.origin === targets.sandbox.origin) throw new TypeError("live and sandbox must be different servers");
+  const maxBody = opts.maxBodyBytes ?? 1_000_000;
+  const timeoutMs = opts.timeoutMs ?? 30_000;
+
+  const refuse = (res: ServerResponse, status: number, code: string, message: string) => {
+    res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+    res.end(JSON.stringify({ error: { code, message } }));
+  };
+
+  return createServer((req: IncomingMessage, res: ServerResponse) => {
+    const r = routeFor(req.method ?? "GET", req.url ?? "/", req.headers as never);
+    if ("refuse" in r) {
+      req.resume();
+      return refuse(res, r.refuse, r.code, r.message);
+    }
+    if (Number(req.headers["content-length"] ?? 0) > maxBody) {
+      req.resume();
+      return refuse(res, 413, "TOO_LARGE", "request too large");
+    }
+    const target = targets[r.to];
+    const headers: Record<string, string | string[]> = {};
+    for (const [k, v] of Object.entries(req.headers)) if (v !== undefined && !HOP.has(k)) headers[k] = v;
+    // Keep the visitor's address for rate limits: append the peer, as any proxy does.
+    const peer = req.socket.remoteAddress ?? "";
+    const prior = req.headers["x-forwarded-for"];
+    headers["x-forwarded-for"] = prior ? `${Array.isArray(prior) ? prior.join(", ") : prior}, ${peer}` : peer;
+    const up = httpRequest({ protocol: target.protocol, hostname: target.hostname, port: target.port, method: req.method, path: req.url, headers, timeout: timeoutMs }, (ur) => {
+      const out: Record<string, string | string[]> = {};
+      for (const [k, v] of Object.entries(ur.headers)) if (v !== undefined && !HOP.has(k)) out[k] = v;
+      res.writeHead(ur.statusCode ?? 502, out);
+      ur.pipe(res);
+    });
+    up.on("timeout", () => up.destroy(new Error("upstream timeout")));
+    up.on("error", () => {
+      if (!res.headersSent) refuse(res, 502, "UNAVAILABLE", "try again shortly");
+      else res.destroy();
+    });
+    let seen = 0;
+    req.on("data", (c: Buffer) => {
+      seen += c.length;
+      if (seen > maxBody) {
+        up.destroy();
+        if (!res.headersSent) refuse(res, 413, "TOO_LARGE", "request too large");
+        req.destroy();
+      }
+    });
+    req.pipe(up);
+  });
+}

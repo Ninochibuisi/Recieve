@@ -207,7 +207,9 @@ const s = await recieve.test.simulate(checkout.id, "paid"); // s.state === "sett
 | `reorged` | back to `awaiting_payment` (the payment vanished from the chain) | `checkout.session.payment_detected` |
 | `held` | `held` (the payer was flagged) | `checkout.session.held` |
 
-The SDK refuses a live key before sending anything, and a live server has no simulation route at all, so it answers "not found".
+The SDK refuses a live key before sending anything, and a live server has no simulation route at all, so it answers "not found". Test checkouts show a Test mode banner, and their links start with `cs_test_`.
+
+Both servers can sit behind one address: the gateway sends test keys and test checkouts to the sandbox and everything else to live, and refuses a request it can't place. Your code keeps one base URL and only the key changes.
 
 ## Payouts arrive in batches
 

@@ -183,6 +183,8 @@ p { margin: 0; }
 .icon-btn { width: 40px; height: 40px; flex: none; border-radius: 50%; display: grid; place-items: center; border: 0; background: var(--surface-2); color: var(--text-1); transition: transform 0.15s ease, background 0.15s ease; }
 .icon-btn:hover { background: var(--surface-3); }
 .icon-btn:active { transform: scale(0.94); }
+.test-banner { display: flex; align-items: baseline; gap: 8px; margin: 0 var(--pad) 8px; padding: 9px 12px; border-radius: var(--r-sm); background: var(--warning-bg); border: 1px dashed var(--warning-border); color: var(--warning); font-size: 13px; line-height: 1.4; }
+.test-banner b { flex: none; font-weight: 650; text-transform: uppercase; letter-spacing: 0.06em; font-size: 11.5px; }
 .offline { display: flex; align-items: center; gap: 8px; margin: 0 var(--pad) 8px; padding: 10px 12px; border-radius: var(--r-sm); background: var(--warning-bg); border: 1px solid var(--warning-border); color: var(--warning); font-size: 13px; }
 .offline-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; flex: none; }
 

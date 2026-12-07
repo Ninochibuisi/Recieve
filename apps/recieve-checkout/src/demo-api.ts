@@ -67,7 +67,7 @@ const depositAddressFor = (t: Token) => {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export function demoApi(sessionId: string): CheckoutApi {
+export function demoApi(sessionId: string, opts: { testMode?: boolean } = {}): CheckoutApi {
   const session: SessionView = {
     id: sessionId,
     merchantName: "Northwind Audio",
@@ -83,6 +83,7 @@ export function demoApi(sessionId: string): CheckoutApi {
     returnUrl: "/demo-store.html",
     poweredBy: "https://recieve.example/?ref=DEMO2345",
     receiptInvite: true,
+    ...(opts.testMode ? { testMode: true } : {}),
   };
   const quotes = new Map<string, QuoteView>();
   let paid = false;

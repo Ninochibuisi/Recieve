@@ -18,7 +18,7 @@ function pglite(db: PGlite): SqlClient {
 
 export const ROUTER = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
 
-export async function harness(opts: { wallet?: boolean; siteUrl?: string; sandbox?: boolean } = {}) {
+export async function harness(opts: { wallet?: boolean; siteUrl?: string; sandbox?: boolean; livemode?: boolean } = {}) {
   const db = new PGlite();
   const store = new SqlStore(pglite(db));
   await store.migrate();
@@ -51,7 +51,7 @@ export async function harness(opts: { wallet?: boolean; siteUrl?: string; sandbo
     resolver: { resolve: async () => ["93.184.215.14"] },
     webhooks: { post: async () => 200 },
   };
-  const engine = new RecieveEngine(ports, { pepper: "p".repeat(40), checkoutBase: ORIGIN, routers: opts.wallet ? { arbitrum: ROUTER } : {}, hotWallets: { arbitrum: HOT }, ...(opts.siteUrl ? { siteUrl: opts.siteUrl } : {}), ...(opts.sandbox ? { sandbox: true, forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0 } : {}) }, store);
+  const engine = new RecieveEngine(ports, { pepper: "p".repeat(40), checkoutBase: ORIGIN, routers: opts.wallet ? { arbitrum: ROUTER } : {}, hotWallets: { arbitrum: HOT }, ...(opts.siteUrl ? { siteUrl: opts.siteUrl } : {}), ...(opts.livemode ? { livemode: true } : {}), ...(opts.sandbox ? { sandbox: true, forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0 } : {}) }, store);
   const payouts = new PayoutService(engine, ports, store, payoutStore, { pepper: "p".repeat(40), hotWallets: { arbitrum: "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65" } });
   const app = buildServer({
     engine,

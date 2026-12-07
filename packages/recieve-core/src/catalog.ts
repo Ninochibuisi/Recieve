@@ -250,3 +250,48 @@ export function isSameToken(a: Pick<Token, "chain" | "address">, b: Pick<Token, 
 export function coverage(): { networks: number; tokens: number; assets: number } {
   return { networks: CHAIN_IDS.length, tokens: VERIFIED_TOKENS.length, assets: new Set(VERIFIED_TOKENS.map((t) => t.symbol)).size };
 }
+
+/**
+ * Test networks, for the sandbox only. Their coins are worth nothing, and
+ * nothing here is in VERIFIED_TOKENS or SETTLEMENT_ASSETS, so a live server
+ * can't accept or pay out any of them. Each test network stands in for the
+ * main network it mirrors.
+ */
+export type Testnet = { id: string; mirrors: ChainId; name: string; evmChainId: number; confirmations: number };
+
+export const TESTNETS: readonly Testnet[] = Object.freeze([
+  { id: "sepolia", mirrors: "ethereum", name: "Ethereum Sepolia", evmChainId: 11155111, confirmations: 3 },
+  { id: "arbitrum-sepolia", mirrors: "arbitrum", name: "Arbitrum Sepolia", evmChainId: 421614, confirmations: 3 },
+  { id: "base-sepolia", mirrors: "base", name: "Base Sepolia", evmChainId: 84532, confirmations: 3 },
+  { id: "optimism-sepolia", mirrors: "optimism", name: "OP Sepolia", evmChainId: 11155420, confirmations: 3 },
+  { id: "avalanche-fuji", mirrors: "avalanche", name: "Avalanche Fuji", evmChainId: 43113, confirmations: 3 },
+] as Testnet[]);
+
+export type TestnetToken = Omit<Token, "chain"> & { testnet: string; testnetOnly: true };
+
+/**
+ * The issuer's own test dollars. Addresses agree across two independent
+ * copies of the issuer's published list; confirm against the issuer's page
+ * before a public sandbox opens (docs/recieve-build-plan.md, M2).
+ */
+export const TESTNET_TOKENS: readonly TestnetToken[] = Object.freeze(
+  (
+    [
+      ["sepolia", "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238"],
+      ["arbitrum-sepolia", "0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d"],
+      ["base-sepolia", "0x036CbD53842c5426634e7929541eC2318f3dCF7e"],
+      ["optimism-sepolia", "0x5fd84259d66Cd46123540766Be93DFE6D43130D7"],
+      ["avalanche-fuji", "0x5425890298aed601595a70AB815c96711a31Bc65"],
+    ] as const
+  ).map(([testnet, address]) => ({ testnet, address, symbol: "USDC", name: "USD Coin (test)", decimals: 6, class: "usd-stable" as const, testnetOnly: true as const })),
+);
+
+/** The test network a sandbox uses in place of a main network, if any. */
+export function testnetFor(mainnet: ChainId): Testnet | undefined {
+  return TESTNETS.find((t) => t.mirrors === mainnet);
+}
+
+/** True for any contract address on any test network. A live server refuses these outright. */
+export function isTestnetToken(address: string): boolean {
+  return TESTNET_TOKENS.some((t) => t.address.toLowerCase() === address.toLowerCase());
+}

@@ -33,3 +33,23 @@ test("tokens are unique per network by address and by symbol", () => {
     bySym.add(s);
   }
 });
+
+test("test-network coins: checksummed, one per test network, and never accepted live", async () => {
+  const { TESTNETS, TESTNET_TOKENS, SETTLEMENT_ASSETS, isEvmAddress, isTestnetToken, findVerified, testnetFor } = await import("../src/index.js");
+  const ids = new Set(TESTNETS.map((t) => t.id));
+  assert.equal(ids.size, TESTNETS.length);
+  const mainIds = new Set(Object.values(CHAINS).map((c) => c.evmChainId));
+  for (const n of TESTNETS) {
+    assert.ok(!mainIds.has(n.evmChainId), `${n.name} shares a chain id with a main network`);
+    assert.equal(CHAINS[n.mirrors].family, "evm");
+    assert.equal(testnetFor(n.mirrors), n);
+  }
+  for (const t of TESTNET_TOKENS) {
+    assert.ok(ids.has(t.testnet), t.testnet);
+    assert.ok(isEvmAddress(t.address, true), `${t.testnet} USDC address fails its checksum`);
+    assert.ok(isTestnetToken(t.address) && isTestnetToken(t.address.toLowerCase()));
+    for (const c of Object.keys(CHAINS)) assert.equal(findVerified(c as never, t.address), undefined, `${t.address} is verified on ${c}`);
+    assert.ok(!SETTLEMENT_ASSETS.some((s) => s.address.toLowerCase() === t.address.toLowerCase()));
+  }
+  assert.equal(new Set(TESTNET_TOKENS.map((t) => t.testnet)).size, TESTNET_TOKENS.length);
+});

@@ -126,6 +126,12 @@ test("verified tokens pass, unverified tokens need depth and agreeing prices", (
   assert.deepEqual(assessToken(facts({ token: unknownToken, verified: false }), "wallet", 10_000), { ok: true });
 });
 
+test("a test-network coin is refused live, even with deep markets and prices", () => {
+  const fake = { ...unknownToken, address: "0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d", symbol: "USDC", class: "usd-stable" as const };
+  const r = assessToken(facts({ token: fake, verified: false, parityDeviationBps: 0 }), "wallet", 10_000);
+  assert.deepEqual(r, { ok: false, reasons: ["test_network_coin"] });
+});
+
 test("unverified tokens are never accepted into deposit addresses", () => {
   const r = assessToken(facts({ token: unknownToken, verified: false }), "deposit", 10_000);
   assert.deepEqual(r, { ok: false, reasons: ["not_verified_for_deposit"] });

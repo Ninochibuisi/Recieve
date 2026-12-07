@@ -623,7 +623,15 @@ export class RecieveEngine {
    * Resolves a secret or restricted key to its merchant. A restricted key works only for the scope asked for.
    * Same error for every failure, so keys can't be probed.
    */
+  /** True only on the live server. Everything else is a test environment. */
+  get livemode(): boolean {
+    return this.cfg.livemode;
+  }
+
   async authenticate(apiKey: string, scope?: ApiScope): Promise<Merchant> {
+    // A key for the other stack is refused before any lookup, so a test key can never reach live records.
+    const env = /^rc(?:sk|rk)_(live|test)_/.exec(apiKey)?.[1];
+    if (env !== (this.cfg.livemode ? "live" : "test")) throw new EngineError("UNAUTHORIZED", "invalid API key");
     if (apiKey.startsWith("rcrk_")) {
       const r = parseRestrictedKey(apiKey);
       const m = r ? await this.store.getMerchant(r.merchantId) : null;
@@ -667,7 +675,7 @@ export class RecieveEngine {
     }
     const now = this.ports.clock.now();
     const id = this.ports.random.id("sess");
-    const tok = newClientToken();
+    const tok = newClientToken(this.cfg.livemode ? "live" : "test");
     const asset = settlementAsset(m.settlement.chain, this.symbolOf(m.settlement));
     const s: Session = {
       id,

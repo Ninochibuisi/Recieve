@@ -9,7 +9,8 @@
     "start": "tsx src/main.ts",
     "test": "tsx --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "recieve": "tsx src/cli.ts"
+    "recieve": "tsx src/cli.ts",
+    "gateway": "tsx src/gateway-main.ts"
   },
   "dependencies": {
     "@recieve/chain": "workspace:*",

@@ -131,9 +131,17 @@ export function verifyRestrictedKey(plaintext: string, stored: { keyId: string; 
  * The token in a hosted checkout URL. Unguessable, single session, and only
  * its hash is stored, so a database read can't be turned into live links.
  */
-export function newClientToken(): { token: string; hash: string } {
-  const token = `cs_${b64url(randomBytes(32))}`;
+export function newClientToken(env: KeyEnv = "live"): { token: string; hash: string } {
+  // Same length either way. A test token says so, so a gateway can send it to the
+  // sandbox; a live token never starts with that marker. 228 random bits for test, 256 for live.
+  let token: string;
+  do token = env === "test" ? `cs_test_${b64url(randomBytes(32)).slice(0, 38)}` : `cs_${b64url(randomBytes(32))}`;
+  while (env === "live" && isTestClientToken(token));
   return { token, hash: hashClientToken(token) };
+}
+
+export function isTestClientToken(token: string): boolean {
+  return token.startsWith("cs_test_");
 }
 
 export function hashClientToken(token: string): string {

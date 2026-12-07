@@ -22,7 +22,7 @@ if (token) {
   api = httpApi(token);
 } else {
   installDemoWallet();
-  api = demoApi(/^[A-Za-z0-9_-]{8,64}$/.test(sessionId) ? sessionId : "sess_demo000001");
+  api = demoApi(/^[A-Za-z0-9_-]{8,64}$/.test(sessionId) ? sessionId : "sess_demo000001", { testMode: params.get("mode") === "test" });
 }
 
 createRoot(document.getElementById("root")!).render(

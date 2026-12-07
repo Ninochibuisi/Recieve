@@ -76,6 +76,17 @@ const moreCoins = async (p) => {
 };
 
 try {
+  await step("test checkouts say so; real ones don't", async () => {
+    const p = await newPage();
+    await open(p, "&mode=test");
+    const banner = p.locator(".test-banner");
+    await banner.waitFor();
+    if (!/No real money moves here/.test(await banner.innerText())) throw new Error("test banner copy");
+    await open(p);
+    if (await p.locator(".test-banner").count()) throw new Error("banner on a real checkout");
+    await p.close();
+  });
+
   await step("wallet: connect, both checks pass, pay, receipt", async () => {
     const p = await newPage();
     await open(p);

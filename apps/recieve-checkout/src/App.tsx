@@ -233,6 +233,11 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
           )}
         </header>
 
+        {session?.testMode && (
+          <p className="test-banner" role="note">
+            <b>Test mode</b> No real money moves here. Don't send coins to this checkout.
+          </p>
+        )}
         <OfflineBanner />
 
         <div className="screen" key={screen.name} ref={screenRef} tabIndex={-1}>

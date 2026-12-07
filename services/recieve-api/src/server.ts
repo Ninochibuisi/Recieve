@@ -325,6 +325,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       networks,
       options,
       returnUrl: `https://${v.merchant.domain}/`,
+      // Anything not live is a test checkout. The page says so; no real money can be sent to it.
+      ...(deps.engine.livemode ? {} : { testMode: true }),
       ...(v.poweredBy ? { poweredBy: v.poweredBy } : {}),
       ...(v.poweredBy && v.receiptInvite ? { receiptInvite: true } : {}),
     };

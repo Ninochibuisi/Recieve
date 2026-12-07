@@ -46,6 +46,8 @@ export type SessionView = {
   poweredBy?: string;
   /** Show a quiet line on the receipt inviting the customer to take crypto payments too. */
   receiptInvite?: boolean;
+  /** A test checkout: payments are made up and no real money can be sent to it. */
+  testMode?: boolean;
 };
 
 export type QuoteView = {

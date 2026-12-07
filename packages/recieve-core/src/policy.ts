@@ -7,7 +7,7 @@
  * the customer is shown a price.
  */
 import type { Cents } from "./amounts.js";
-import type { Token } from "./catalog.js";
+import { isTestnetToken, type Token } from "./catalog.js";
 
 export type PaymentMode =
   | "wallet" // customer's own wallet swaps and pays the merchant in one transaction; Recieve holds nothing
@@ -51,6 +51,7 @@ export const DEFAULT_TOKEN_LIMITS: TokenLimits = Object.freeze({
 
 export type TokenRejection =
   | "blocklisted"
+  | "test_network_coin"
   | "not_verified_for_deposit"
   | "fee_on_transfer"
   | "rebasing"
@@ -63,6 +64,8 @@ export type TokenAssessment = { ok: true } | { ok: false; reasons: TokenRejectio
 export function assessToken(facts: TokenFacts, mode: PaymentMode, amountCents: Cents, limits: TokenLimits = DEFAULT_TOKEN_LIMITS): TokenAssessment {
   const reasons: TokenRejection[] = [];
   if (facts.blocklisted) reasons.push("blocklisted");
+  // A coin at a test-network address has no value. Never priced, whatever a feed says.
+  if (isTestnetToken(facts.token.address)) reasons.push("test_network_coin");
   if (mode === "deposit" && !facts.verified) reasons.push("not_verified_for_deposit");
   if (facts.feeOnTransfer) reasons.push("fee_on_transfer");
   if (facts.rebasing) reasons.push("rebasing");
@@ -83,6 +86,8 @@ export function rejectionMessage(r: TokenRejection): string {
   switch (r) {
     case "blocklisted":
       return "This token can't be accepted.";
+    case "test_network_coin":
+      return "This is a test coin with no value, so it can't be used to pay.";
     case "not_verified_for_deposit":
       return "This token can only be paid from a connected wallet.";
     case "fee_on_transfer":
