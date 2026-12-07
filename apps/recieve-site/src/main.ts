@@ -6,7 +6,7 @@
 import "@fontsource-variable/geist/wght.css";
 import "@fontsource-variable/geist-mono/wght.css";
 import "./styles.css";
-import { glyphField, paintScene, paintWord, scene } from "./glyphs";
+import { glyphField, paintScene, scene } from "./glyphs";
 import { journey } from "./journey";
 import { keepRef } from "./ref";
 
@@ -39,12 +39,9 @@ document.querySelectorAll(".reveal").forEach((el) => io.observe(el));
 // Hidden-until-seen only once the observer is watching: if anything above failed, everything stays visible.
 document.documentElement.classList.add("js");
 
-/* The two moments, drawn in money glyphs once the mono face is in. */
+/* The night scene, drawn in money glyphs once the mono face is in. */
 const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-const fonts = Promise.all([
-  document.fonts.load('500 10px "Geist Mono Variable"'),
-  document.fonts.load('500 10px "Geist Variable"'),
-]).catch(() => undefined);
+const fonts = document.fonts.load('500 10px "Geist Mono Variable"').catch(() => undefined);
 
 const art = document.querySelector<HTMLElement>("[data-art]");
 const artCanvas = art?.querySelector<HTMLCanvasElement>("canvas");
@@ -70,14 +67,6 @@ if (art && artCanvas) {
   void fonts.then(() => {
     art.classList.add("drawn");
     glyphField(artCanvas, paintScene, { cell: window.innerWidth < 760 ? 7 : 9, animate: !reduced, alive: !reduced });
-  });
-}
-
-const wordCanvas = document.querySelector<HTMLCanvasElement>("[data-word-glyphs]");
-if (wordCanvas) {
-  void fonts.then(() => {
-    wordCanvas.parentElement?.classList.add("drawn");
-    glyphField(wordCanvas, paintWord, { cell: window.innerWidth < 760 ? 4 : 6, animate: !reduced, dots: 0 });
   });
 }
 

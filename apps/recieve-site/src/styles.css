@@ -10,10 +10,11 @@
               struck into one, figures in columns, a page of paper by day.
    Moments    The night scene in the hero, drawn in money glyphs: five
               coins send their streams into one dollar coin. The same night
-              returns at the foot of the page, where the name is drawn in
-              the same glyphs.
-   Signature  The merge: many lines join into one. It is the mark, the
-              scene, the route. Nowhere else.
+              returns at the foot of the page, where the logo runs the full
+              width.
+   Signature  Money glyphs: the logo is the name drawn in them, and the
+              scene is made of them. The merge, many lines into one, is
+              the route and the scene.
 
    Paper chrome by day with hairlines between sections; the night holds
    the colour, and inside it every hue is a coin. The glossy pill is the
@@ -132,7 +133,8 @@ h3 { font-size: 16px; line-height: 24px; font-weight: 500; }
 .nav { position: sticky; top: 0; z-index: 20; background: var(--page); border-bottom: 1px solid transparent; transition: background-color 240ms var(--ease), border-color 240ms var(--ease); }
 .nav.scrolled { border-bottom-color: var(--line); }
 .nav-inner { display: flex; align-items: center; gap: 32px; height: 64px; }
-.brand { display: inline-flex; align-items: center; gap: 8px; font-size: 17px; font-weight: 500; transition: color 240ms var(--ease); }
+.brand { display: inline-flex; align-items: center; transition: color 240ms var(--ease); }
+.brand .logo { height: 24px; width: calc(24px * 1410 / 260); }
 .nav-links { display: flex; gap: 24px; margin-right: auto; }
 .nav-links a, .nav-signin { font-size: 14px; color: var(--text-2); transition: color 160ms var(--ease); }
 .nav-links a:hover, .nav-signin:hover { color: var(--text-1); }
@@ -334,7 +336,7 @@ pre.mini { overflow-x: auto; color: var(--text-2); min-height: 112px; }
 .foot { background: var(--ink-0); color: var(--ink-text); overflow: hidden; }
 .foot-inner { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 32px 64px; padding-block: 48px 0; border-top: 1px solid var(--ink-line); background-clip: content-box; }
 .foot-inner > * { padding-inline: 32px; }
-.foot-brand p { margin-top: 12px; font-size: 14px; color: var(--ink-text-2); }
+.foot-line { font-size: 15px; color: var(--ink-text-2); max-width: 24rem; }
 .foot-links { display: flex; gap: 64px; }
 .foot-links div { display: grid; gap: 8px; align-content: start; }
 .foot-h { font-size: 13px; color: var(--ink-text-2); margin-bottom: 4px; }
@@ -396,13 +398,9 @@ pre.mini { overflow-x: auto; color: var(--text-2); min-height: 112px; }
 .d-hook { display: grid; gap: 4px; padding: 8px 12px; border-radius: 8px; background: var(--page); font-size: 13px; color: var(--text-2); }
 .d-hook .mono { color: var(--text-1); }
 
-/* ---------- footer wordmark: the name, drawn in the scene's glyphs ---------- */
-.foot-word { position: relative; margin-top: 48px; user-select: none; }
-.foot-word { padding-bottom: 32px; }
-.foot-word p { display: flex; align-items: flex-end; gap: 0.08em; height: calc((min(100vw, 1232px) - 2 * var(--gutter) - 64px) * 0.2); padding-inline: 32px; font-size: calc((min(100vw, 1232px) - 2 * var(--gutter) - 64px) * 0.2); line-height: 0.74; font-weight: 600; letter-spacing: -0.04em; color: var(--ink-2); }
-.foot-word p svg { width: 0.7em; height: 0.7em; color: var(--accent-on-ink); }
-.foot-word canvas { position: absolute; top: 0; height: calc(100% - 32px); left: calc(var(--gutter) + 32px); right: calc(var(--gutter) + 32px); width: calc(100% - 2 * var(--gutter) - 64px); }
-.foot-word.drawn p { visibility: hidden; }
+/* ---------- footer wordmark: the logo across the full width ---------- */
+.foot-word { display: block; padding-block: 48px 40px; color: var(--ink-text); }
+.foot-word .logo { width: calc(100% - 64px); height: auto; aspect-ratio: 1410 / 260; margin-inline: 32px; }
 
 /* ---------- scroll-drawn details, where the browser can tie them to scroll ---------- */
 @supports (animation-timeline: view()) {
@@ -464,8 +462,7 @@ pre.mini { overflow-x: auto; color: var(--text-2); min-height: 112px; }
   .journey > * { margin-inline: 0; }
   .journey { padding-top: 64px; padding-bottom: 64px; }
   .hero-copy, .networks-inner > *, .foot-inner > *, .cta-panel > * { padding-inline: 0; }
-  .foot-word p { padding-inline: 0; height: calc((100vw - 2 * var(--gutter)) * 0.2); font-size: calc((100vw - 2 * var(--gutter)) * 0.2); }
-  .foot-word canvas { left: var(--gutter); right: var(--gutter); width: calc(100% - 2 * var(--gutter)); }
+  .foot-word .logo { width: 100%; margin-inline: 0; }
   .statement > *, .how > *, .security > *, .try > *, .dev > *, .pricing > *, .faq > * { margin-inline: 0; }
   .hero-inner { padding-top: 48px; }
   .hero h1 { font-size: 40px; line-height: 1.06; letter-spacing: -0.025em; }

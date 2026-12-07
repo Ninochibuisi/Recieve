@@ -162,6 +162,16 @@ test("the night scene: five coins on the left, one dollar coin on the right, dra
   assert.match(CHARS, /^[.:0-9$]+$/);
 });
 
+test("the logo on the page is the brand file, and the tab icon is the brand icon", () => {
+  const brand = readFileSync(new URL("../../../brand/recieve-logo.svg", import.meta.url), "utf8");
+  const inner = brand.match(/<g .*<\/g>/s)?.[0];
+  const vb = brand.match(/viewBox="([^"]+)"/)?.[1];
+  assert.ok(inner && vb);
+  assert.ok(html.includes(`<symbol id="logo" viewBox="${vb}">${inner}</symbol>`), "run brand/make-logo.mjs and copy the logo into the sprite");
+  assert.doesNotMatch(html, /#mark/, "the old symbol beside the name is gone");
+  assert.equal(readFileSync(new URL("../public/favicon.svg", import.meta.url), "utf8"), readFileSync(new URL("../../../brand/recieve-icon.svg", import.meta.url), "utf8"));
+});
+
 test("no dead links: every in-page link has its section, no paths to pages that don't exist", () => {
   const ids = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]));
   for (const [, href = ""] of html.matchAll(/<a[^>]+href="([^"]+)"/g)) {

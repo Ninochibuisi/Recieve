@@ -1,9 +1,9 @@
 /**
  * Pictures drawn in money glyphs. A scene is painted once onto a hidden
  * canvas, sampled into a grid, and each cell is written as a character whose
- * weight follows the brightness there. The page's two moments use it: the
- * night scene in the hero, where coins from many networks are struck into
- * one dollar coin, and the wordmark at the foot of the page.
+ * weight follows the brightness there. The hero's night scene uses it: coins
+ * from many networks are struck into one dollar coin. The logo, the name
+ * drawn the same way, is made by brand/make-logo.mjs.
  */
 
 export const CHARS = ".:17408$";
@@ -279,32 +279,4 @@ export function glyphField(
     if (build()) draw(1);
     if (animate && alive) frame = requestAnimationFrame(live);
   }).observe(canvas);
-}
-
-/** The wordmark for the foot of the page: the mark in the accent, the name lit from above, filling the width. */
-export function paintWord(ctx: CanvasRenderingContext2D, w: number, h: number) {
-  const size = 100;
-  ctx.font = `600 ${size}px "Geist Variable", system-ui, sans-serif`;
-  ctx.textBaseline = "alphabetic";
-  const markW = size * 0.74;
-  const gap = size * 0.08;
-  const textW = ctx.measureText("Recieve").width;
-  const scale = Math.min(w / (markW + gap + textW), (h * 0.96) / (size * 0.74));
-  ctx.save();
-  ctx.scale(scale, scale);
-  const base = h / scale - size * 0.02;
-  ctx.save();
-  ctx.translate(0, base - size * 0.73);
-  ctx.scale(markW / 24, markW / 24);
-  ctx.strokeStyle = "#8fb0ff";
-  ctx.lineWidth = 3.4;
-  ctx.lineCap = "round";
-  ctx.stroke(new Path2D("M3.5 5.5c5 0 8.5 3.2 8.5 6.5M3.5 18.5c5 0 8.5-3.2 8.5-6.5M12 12h8.5"));
-  ctx.restore();
-  const g = ctx.createLinearGradient(0, base - size * 0.74, 0, base);
-  g.addColorStop(0, "rgba(238,240,245,1)");
-  g.addColorStop(1, "rgba(238,240,245,0.55)");
-  ctx.fillStyle = g;
-  ctx.fillText("Recieve", markW + gap, base);
-  ctx.restore();
 }

@@ -8,7 +8,7 @@ import { ReportSheet } from "./screens/Report";
 import { Review, displayPay } from "./screens/Review";
 import { FeedbackProvider, OfflineBanner, useToast } from "./ui/feedback";
 import { BackIcon, CloseIcon, LockIcon } from "./ui/primitives";
-import { RecieveMark } from "./ui/route";
+import { RecieveLogo } from "./ui/logo";
 import { BRAND } from "./brand";
 import { walletErrorMessage, type Connection } from "./wallet/wallet";
 
@@ -281,11 +281,11 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
         <footer className="foot">
           {session?.poweredBy && /^https:\/\//.test(session.poweredBy) ? (
             <a className="foot-brand" href={session.poweredBy} target="_blank" rel="noopener noreferrer" title="Take crypto payments like this shop">
-              <RecieveMark size={14} /> <b>{BRAND.name} Secure</b>
+              Secured by <RecieveLogo height={18} label={BRAND.name} />
             </a>
           ) : (
             <>
-              <RecieveMark size={14} /> <b>{BRAND.name} Secure</b>
+              Secured by <RecieveLogo height={18} label={BRAND.name} />
             </>
           )}
           <span className="foot-sep" aria-hidden="true" />

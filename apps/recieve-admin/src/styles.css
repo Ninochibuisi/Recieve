@@ -125,8 +125,10 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .topbar { position: sticky; top: 0; z-index: 30; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--bg) 94%, transparent); padding-top: env(safe-area-inset-top); }
 .topbar-in { height: 64px; display: flex; align-items: center; justify-content: space-between; gap: 12px; max-width: 1200px; margin: 0 auto; padding: 0 max(16px, env(safe-area-inset-left)); }
 .topbar-tools { display: flex; align-items: center; gap: 8px; }
-.brand { display: inline-flex; align-items: center; gap: 9px; font-weight: 500; font-size: 1.0625rem; text-decoration: none; color: var(--ink); }
-.brand-mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: var(--ink); color: var(--bg); flex: none; }
+.brand { display: inline-flex; align-items: center; gap: 12px; text-decoration: none; color: var(--ink); }
+.logo { display: block; flex: none; }
+.logo svg, .logo-icon svg { display: block; height: 100%; width: auto; }
+.logo-icon { display: block; flex: none; }
 .brand-tag { font: 500 11px/1 var(--sans); color: var(--ink-2); background: var(--surface); box-shadow: var(--shadow-sm); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; }
 .who { display: none; align-items: center; gap: 10px; font-size: 13px; color: var(--ink-2); }
 .avatar { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--sun-soft); color: var(--sun-deep); font-weight: 500; font-size: 14px; text-transform: uppercase; flex: none; }

@@ -1,3 +1,4 @@
+import { Logo, LogoIcon } from "./logo";
 import { useEffect, useState } from "react";
 import { api, ApiError, passkeysWork, whenSignedOut, type Me } from "./api";
 import { Activity, Overview } from "./screens/home";
@@ -49,21 +50,10 @@ export function App() {
   );
 }
 
-export function Mark({ size = 34 }: { size?: number }) {
-  return (
-    <span className="brand-mark" style={{ width: size, height: size }} aria-hidden>
-      <svg width={size * 0.56} height={size * 0.56} viewBox="0 0 24 24">
-        <path d="M3.5 5.5c5 0 8.5 3.2 8.5 6.5M3.5 18.5c5 0 8.5-3.2 8.5-6.5M12 12h8.5" stroke="currentColor" strokeWidth="2.4" fill="none" strokeLinecap="round" />
-      </svg>
-    </span>
-  );
-}
-
 function Brand() {
   return (
     <div className="brand">
-      <Mark />
-      <span>Recieve</span>
+      <Logo height={24} />
       <span className="brand-tag">Owner</span>
     </div>
   );
@@ -356,7 +346,7 @@ function Shell({ email, onOut }: { email: string; onOut: () => void }) {
     <div className="app">
       <aside className="rail" aria-label="Main">
         <a className="brand" href="#/" aria-label="Recieve overview">
-          <Mark size={40} />
+          <LogoIcon size={40} />
         </a>
         <nav>
           {nav.map((n) => (
@@ -381,8 +371,7 @@ function Shell({ email, onOut }: { email: string; onOut: () => void }) {
       <header className="topbar">
         <div className="topbar-in">
           <a className="brand" href="#/">
-            <Mark />
-            <span>Recieve</span>
+            <Logo height={22} />
           </a>
           <span />
           <div className="topbar-tools">
