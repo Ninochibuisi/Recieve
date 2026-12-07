@@ -8,8 +8,7 @@ import { writeClipboard } from "./write-clipboard";
 export type ButtonState = "idle" | "busy" | "done";
 
 /**
- * The money button: glossy black pill, the same finish as the Senfive
- * platform. Shows a spinner and a status line while busy, and a check when
+ * The money button: solid ink, the one primary action on a screen. Shows a spinner and a status line while busy, and a check when
  * done, so a press is never met with silence.
  */
 export function PayButton({

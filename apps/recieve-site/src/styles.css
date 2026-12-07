@@ -148,13 +148,13 @@ h3 { font-size: 16px; line-height: 24px; font-weight: 500; }
 .co-label { margin-top: 20px; font-size: 13px; color: var(--text-2); }
 .co-coins { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
 .co-coins span { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 8px; border-radius: 8px; font-size: 13px; font-weight: 500; box-shadow: inset 0 0 0 1px var(--line-strong); }
-.co-coins span.on { background: var(--accent-bg); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.co-coins span.on { background: var(--raised); box-shadow: inset 0 0 0 1.5px var(--text-1); }
 .co-coins svg { width: 20px; height: 20px; }
 .co-lines { margin-top: 16px; font-size: 13px; }
 .co-lines div { display: flex; justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--line); }
 .co-lines dt { color: var(--text-3); }
 .co-lines dd { font-weight: 500; }
-.co-btn { display: grid; place-items: center; height: 44px; margin-top: auto; border-radius: 8px; background: var(--accent); color: var(--white); font-size: 14px; font-weight: 500; }
+.co-btn { display: grid; place-items: center; height: 44px; margin-top: auto; border-radius: 12px; background: var(--text-1); color: var(--white); font-size: 14px; font-weight: 500; }
 .co-lines + .co-btn { margin-top: 16px; }
 
 .payout { display: flex; flex-direction: column; }
@@ -222,7 +222,7 @@ pre.mini { overflow-x: auto; color: var(--text-2); min-height: 112px; }
 .mini u { color: var(--accent); }
 .mini-pick { display: flex; gap: 8px; align-items: center; min-height: 112px; font-family: var(--sans); }
 .mini-pick span { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; border-radius: 8px; font-size: 13px; font-weight: 500; box-shadow: inset 0 0 0 1px var(--line-strong); }
-.mini-pick span.on { background: var(--accent-bg); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.mini-pick span.on { background: var(--raised); box-shadow: inset 0 0 0 1.5px var(--text-1); }
 .mini-pick svg { width: 20px; height: 20px; }
 .mini-recv { display: flex; align-items: center; gap: 8px; min-height: 112px; font-family: var(--sans); color: var(--ok); }
 .mini-recv b { font-size: 20px; font-weight: 500; color: var(--text-1); }
