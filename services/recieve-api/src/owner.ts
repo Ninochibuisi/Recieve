@@ -155,17 +155,17 @@ export class OwnerStore {
   }
 }
 
-const sha = (t: string) => createHash("sha256").update(t).digest("hex");
+export const sha = (t: string) => createHash("sha256").update(t).digest("hex");
 const ENROLL_MS = 30 * 60_000;
 
-function recoveryCodes(): { shown: string[]; stored: string[] } {
+export function recoveryCodes(): { shown: string[]; stored: string[] } {
   const shown = Array.from({ length: 10 }, () => {
     const raw = base32(randomBytes(10)).toLowerCase(); // 80 bits, 16 chars
     return `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}-${raw.slice(12, 16)}`;
   });
   return { shown, stored: shown.map((c) => sha(c)) };
 }
-const cleanRecoveryCode = (c: string) => c.trim().toLowerCase().replace(/[^a-z2-7]/g, "").replace(/^(.{4})(.{4})(.{4})(.{4})$/, "$1-$2-$3-$4");
+export const cleanRecoveryCode = (c: string) => c.trim().toLowerCase().replace(/[^a-z2-7]/g, "").replace(/^(.{4})(.{4})(.{4})(.{4})$/, "$1-$2-$3-$4");
 const otpauthFor = (email: string, secret: string) => `otpauth://totp/Recieve:${encodeURIComponent(email)}?secret=${secret}&issuer=Recieve&digits=6&period=30`;
 
 export type NewOwner = { owner: OwnerRecord; enrollToken: string; enrollExpiresAt: string; totpSecret: string; otpauth: string; recoveryCodes: string[] };

@@ -69,6 +69,9 @@ export type Payout = {
   status: PayoutStatus;
   createdAt: Date;
   approvedAt?: Date;
+  /** Dashboard payouts: the member who asked for it, and the one who approved it. Never the same person. */
+  requestedBy?: string;
+  approvedBy?: string;
   hashes: string[];
   attempts: number;
   transfers: ChainTransfer[];
@@ -333,7 +336,12 @@ export class PayoutService {
   /* ---------- destinations ---------- */
 
   async addDestination(apiKey: string, input: { chain: ChainId; symbol: string; address: string; label?: string }): Promise<Destination & { usableFrom: string }> {
-    const m = await this.engine.authenticate(apiKey, "payouts:write");
+    return this.addDestinationFor((await this.engine.authenticate(apiKey, "payouts:write")).id, input);
+  }
+
+  /** Merchant dashboard: the caller has already checked the member's role and passkey touch. */
+  async addDestinationFor(merchantId: string, input: { chain: ChainId; symbol: string; address: string; label?: string }): Promise<Destination & { usableFrom: string }> {
+    const m = await this.engine.merchant(merchantId);
     const asset = SETTLEMENT_ASSETS.find((a) => a.chain === input.chain && a.symbol === input.symbol);
     if (!asset) throw new EngineError("INVALID_REQUEST", "payouts are made in USDC or USDT on supported networks");
     if (!isValidPayoutAddress(input.chain, input.address)) throw new EngineError("INVALID_REQUEST", "the address fails its checksum for this network");
@@ -408,7 +416,12 @@ export class PayoutService {
   /* ---------- payouts ---------- */
 
   async createPayout(apiKey: string, body: { destination_id: string; amount: string; reference: string }, idempotencyKey: string): Promise<Payout> {
-    const m = await this.engine.authenticate(apiKey, "payouts:write");
+    return this.createPayoutFor((await this.engine.authenticate(apiKey, "payouts:write")).id, body, idempotencyKey);
+  }
+
+  /** Merchant dashboard: records who asked, so a large one needs someone else to approve it. */
+  async createPayoutFor(merchantId: string, body: { destination_id: string; amount: string; reference: string }, idempotencyKey: string, requestedBy?: string): Promise<Payout> {
+    const m = { id: merchantId };
     if (!/^[A-Za-z0-9_.:-]{8,128}$/.test(idempotencyKey)) throw new EngineError("INVALID_REQUEST", "idempotency key must be 8 to 128 safe characters");
     const id = this.ports.random.id("po");
     const prior = await this.store.idempotent(`${m.id}:${idempotencyKey}`, `${id}|${body.destination_id}|${body.amount}|${body.reference}`);
@@ -450,6 +463,7 @@ export class PayoutService {
       reference: body.reference,
       status: cents >= this.cfg.approvalAboveCents ? "pending_approval" : "queued",
       createdAt: now,
+      ...(requestedBy ? { requestedBy } : {}),
       hashes: [],
       attempts: 0,
       transfers: [],
@@ -471,6 +485,20 @@ export class PayoutService {
     if (!st || st.value.merchantId !== m.id) throw new EngineError("NOT_FOUND", "payout not found");
     if (st.value.status !== "pending_approval") throw new EngineError("INVALID_REQUEST", "this payout isn't waiting for approval");
     const p = { ...st.value, status: "queued" as const, approvedAt: this.ports.clock.now() };
+    await this.store.savePayout(p, st.version);
+    return p;
+  }
+
+  /**
+   * Merchant dashboard: a second person approves. The caller has checked the
+   * member's role and a fresh passkey touch; this refuses the person who asked.
+   */
+  async approveByMember(merchantId: string, id: string, memberId: string): Promise<Payout> {
+    const st = await this.store.getPayout(id);
+    if (!st || st.value.merchantId !== merchantId) throw new EngineError("NOT_FOUND", "payout not found");
+    if (st.value.status !== "pending_approval") throw new EngineError("INVALID_REQUEST", "this payout isn't waiting for approval");
+    if (!memberId || st.value.requestedBy === memberId) throw new EngineError("FORBIDDEN", "someone other than the person who asked for this payout has to approve it");
+    const p = { ...st.value, status: "queued" as const, approvedAt: this.ports.clock.now(), approvedBy: memberId };
     await this.store.savePayout(p, st.version);
     return p;
   }

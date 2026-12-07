@@ -99,6 +99,6 @@ export async function openRuntime(cfg: Config) {
     ? { address: (chain, index) => (vaultKeys.supports(chain) ? vaultKeys.derive(chain, index) : null), next: () => counter.next("vault") }
     : undefined;
 
-  return { db, store, payoutStore, counter, owner, failures, payTo, checkXpub, vaults, where, encrypted: sealer !== PLAIN };
+  return { db, sealer, store, payoutStore, counter, owner, failures, payTo, checkXpub, vaults, where, encrypted: sealer !== PLAIN };
 }
 

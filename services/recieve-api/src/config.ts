@@ -67,6 +67,12 @@ export type Config = {
    * The listener stays on this machine; a reverse proxy serves the origin.
    */
   admin: { port: number; host: string; origin: string; rpID: string; allowIps: string[]; smtpUrl: string | null; alertFrom: string | null };
+  /**
+   * Merchant dashboard (sign-up and sign-in). Off unless RECIEVE_APP_ORIGIN is
+   * set, and only on the sandbox server: new accounts open in test mode.
+   * Sign-up codes go out by email through `mailUrl` (SMTP) from `mailFrom`.
+   */
+  app: { port: number; host: string; origin: string | null; rpID: string | null; mailUrl: string | null; mailFrom: string | null };
 };
 
 /** RECIEVE_DATA_KEY="k2:<base64 32 bytes>,k1:<base64 32 bytes>": newest first; older keys only read. */
@@ -186,6 +192,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         allowIps: (env.RECIEVE_ADMIN_ALLOW_IPS ?? "").split(",").map((x) => x.trim()).filter(Boolean),
         smtpUrl: env.RECIEVE_SMTP_URL || null,
         alertFrom: env.RECIEVE_ALERT_FROM || null,
+      };
+    })(),
+    app: (() => {
+      const origin = env.RECIEVE_APP_ORIGIN ? env.RECIEVE_APP_ORIGIN.replace(/\/+$/, "") : null;
+      return {
+        port: Number(env.RECIEVE_APP_PORT ?? 8789),
+        host: env.RECIEVE_APP_HOST || "127.0.0.1",
+        origin,
+        rpID: origin ? new URL(origin).hostname : null,
+        mailUrl: env.RECIEVE_APP_SMTP_URL || env.RECIEVE_SMTP_URL || null,
+        mailFrom: env.RECIEVE_APP_MAIL_FROM || null,
       };
     })(),
   };

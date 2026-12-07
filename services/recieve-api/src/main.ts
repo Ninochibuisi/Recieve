@@ -10,6 +10,8 @@ import { PayoutService, RecieveEngine, SandboxChain, SandboxSimulator, confirmOu
 import { BlocklistScreening, HttpSigner, RefusingSigner, dnsResolver, httpsWebhooks } from "./adapters.js";
 import { openRuntime } from "./runtime.js";
 import { buildAdminServer } from "./admin-server.js";
+import { buildAppServer } from "./app-server.js";
+import { Accounts, AccountStore } from "./accounts.js";
 import { NO_ALERTS, OwnerAuth } from "./owner.js";
 import { smtpNotifier } from "./alerts.js";
 import { loadConfig } from "./config.js";
@@ -17,7 +19,7 @@ import { buildServer } from "./server.js";
 
 async function main() {
   const cfg = loadConfig();
-  const { store, payoutStore, counter, owner, failures, payTo, checkXpub, vaults, where, encrypted } = await openRuntime(cfg);
+  const { db, sealer, store, payoutStore, counter, owner, failures, payTo, checkXpub, vaults, where, encrypted } = await openRuntime(cfg);
   console.log(`[recieve] records in ${where}; encrypted at rest: ${encrypted ? "yes" : "no (set RECIEVE_DATA_KEY)"}`);
   // The sandbox: a simulated chain and signer. Nothing in it can reach a real wallet or a real network's money.
   const sandboxChain = cfg.sandbox ? new SandboxChain(cfg.hotWallets) : null;
@@ -171,6 +173,20 @@ async function main() {
     console.log(`[recieve] owner dashboard listening on ${cfg.admin.host}:${cfg.admin.port}, opened at ${cfg.admin.origin}/admin/`);
   } else console.log("[recieve] owner dashboard is off until you add an owner: pnpm recieve owner add --email you@example.com");
 
+  /* ---------- merchant dashboard: sign-up and sign-in (sandbox server only; accounts open in test mode) ---------- */
+  let merchantApp: ReturnType<typeof buildAppServer> | null = null;
+  if (cfg.app.origin && cfg.app.rpID) {
+    if (!cfg.sandbox) throw new Error("refusing to start: the merchant dashboard (RECIEVE_APP_ORIGIN) runs on the sandbox server, because new accounts open in test mode");
+    if (!cfg.app.mailUrl || !cfg.app.mailFrom) throw new Error("refusing to start: the merchant dashboard needs email for sign-up codes (RECIEVE_APP_SMTP_URL and RECIEVE_APP_MAIL_FROM)");
+    const accountStore = new AccountStore(db, sealer, cfg.pepper);
+    await accountStore.migrate();
+    setInterval(() => void accountStore.sweep(Date.now()).catch(() => {}), 10 * 60_000).unref();
+    const accounts = new Accounts(accountStore, { origin: cfg.app.origin, rpID: cfg.app.rpID, rpName: "Recieve" }, smtpNotifier(cfg.app.mailUrl, cfg.app.mailFrom), Date.now, signInGuard);
+    merchantApp = buildAppServer({ engine, payouts, accounts, trustProxy: cfg.trustProxy, logger: true });
+    await merchantApp.listen({ port: cfg.app.port, host: cfg.app.host });
+    console.log(`[recieve] merchant dashboard listening on ${cfg.app.host}:${cfg.app.port}, opened at ${cfg.app.origin}`);
+  }
+
   /* ---------- background loop ---------- */
   let running = false;
   const loop = async () => {
@@ -271,6 +287,7 @@ async function main() {
   const stop = async () => {
     await app.close();
     await admin?.close();
+    await merchantApp?.close();
     process.exit(0);
   };
   process.on("SIGTERM", stop);

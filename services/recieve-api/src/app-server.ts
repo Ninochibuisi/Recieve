@@ -1,0 +1,395 @@
+/**
+ * The merchant dashboard's server (app.recieve.to): sign-up, sign-in,
+ * recovery, organisations and members, and the projects an organisation owns.
+ *
+ *   sign-up     email code, then a passkey; opens in test mode only
+ *   sign-in     passkey only; cookie session (__Host-, HttpOnly, Secure, Strict)
+ *   changes     every change needs the session plus a same-origin request with
+ *               the dashboard's header; keys, money, addresses and members also
+ *               need the right role and a fresh passkey touch, and are locked
+ *               while a recovery is under way
+ *
+ * It runs beside the sandbox: projects made here are test projects with test
+ * keys. Projects outside the person's organisation answer "not found".
+ */
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import { API_SCOPES, CHAINS, SETTLEMENT_ASSETS, type ApiScope, type ChainId } from "@recieve/core";
+import { EngineError, type Merchant, type PayoutService, type RecieveEngine } from "@recieve/engine";
+import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
+import { LIMITS, ROLES, isNo, type Accounts, type Action, type No } from "./accounts.js";
+
+export type AppDeps = {
+  /** The sandbox engine: accounts open in test mode, so every project here is a test project. */
+  engine: RecieveEngine;
+  payouts: PayoutService;
+  accounts: Accounts;
+  trustProxy?: boolean;
+  logger?: boolean;
+};
+
+const HEADERS: Record<string, string> = {
+  "strict-transport-security": "max-age=63072000; includeSubDomains",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "referrer-policy": "no-referrer",
+  "cross-origin-opener-policy": "same-origin",
+  "cross-origin-resource-policy": "same-origin",
+  "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=()",
+  "cache-control": "no-store",
+  "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+};
+
+const STATUS: Record<string, number> = { UNAUTHORIZED: 401, FORBIDDEN: 403, NOT_FOUND: 404, INVALID_REQUEST: 400, RATE_LIMITED: 429, IDEMPOTENCY_CONFLICT: 409, BUSY: 409, QUOTE_REFUSED: 409, SESSION_CLOSED: 409 };
+
+const symbolOf = (chain: ChainId, token: string) => SETTLEMENT_ASSETS.find((a) => a.chain === chain && a.address.toLowerCase() === token.toLowerCase())?.symbol ?? "token";
+
+function projectView(m: Merchant) {
+  return {
+    id: m.id,
+    name: m.name,
+    domain: m.domain,
+    webhookUrl: m.webhookUrl,
+    allowedOrigins: m.allowedOrigins,
+    keyId: m.apiKey.keyId,
+    restrictedKeys: (m.restrictedKeys ?? []).map((k) => ({ keyId: k.keyId, label: k.label, scopes: k.scopes, revoked: !!k.revokedAt })),
+    settlement: { chain: m.settlement.chain, chainName: CHAINS[m.settlement.chain].name, symbol: symbolOf(m.settlement.chain, m.settlement.token), address: m.settlement.address },
+    paused: !!m.pausedAt,
+    createdAt: m.createdAt ?? null,
+  };
+}
+
+const json = (v: unknown) => JSON.parse(JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x)));
+
+/** a****@example.com */
+const maskEmail = (e: string) => {
+  const [u = "", d = ""] = e.split("@");
+  return `${u.slice(0, 1)}${"*".repeat(Math.max(1, Math.min(6, u.length - 1)))}@${d}`;
+};
+
+class Refusal extends Error {
+  constructor(readonly no: No) {
+    super(no.refused);
+  }
+}
+/** Unwraps a result, or answers with its refusal. */
+function ok<T>(r: T | No): T {
+  if (isNo(r)) throw new Refusal(r);
+  return r;
+}
+
+export function buildAppServer(deps: AppDeps): FastifyInstance {
+  const app = Fastify({
+    bodyLimit: 16_384,
+    trustProxy: deps.trustProxy ?? false,
+    logger: deps.logger ? { redact: ["req.headers.cookie", "res.headers['set-cookie']"] } : false,
+    ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
+  });
+  const A = deps.accounts;
+  const origin = A.rp.origin;
+  const secure = origin.startsWith("https://");
+  const cookieName = secure ? "__Host-recieve_app" : "recieve_app";
+
+  const tokenOf = (req: FastifyRequest): string | undefined => {
+    for (const part of (req.headers.cookie ?? "").split(";")) {
+      const [k, ...v] = part.trim().split("=");
+      if (k === cookieName) return v.join("=");
+    }
+    return undefined;
+  };
+  const setCookie = (reply: FastifyReply, value: string, maxAge: number) =>
+    reply.header("set-cookie", `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? "; Secure" : ""}`);
+  const signedIn = (reply: FastifyReply, token: string) => setCookie(reply, token, LIMITS.maxMs / 1000);
+
+  app.addHook("onRequest", async (req, reply) => {
+    if (!req.url.startsWith("/app/api/")) return;
+    // Changes must come from the dashboard itself: its exact origin, with its header.
+    if (req.method !== "GET" && (req.headers["x-recieve-app"] !== "1" || req.headers.origin !== origin)) return reply.code(403).send({ error: { code: "FORBIDDEN", message: "refused" } });
+  });
+  app.addHook("onSend", async (_req, reply, payload) => {
+    for (const [k, v] of Object.entries(HEADERS)) if (!reply.getHeader(k)) reply.header(k, v);
+    return payload;
+  });
+  app.setErrorHandler((err, _req, reply) => {
+    if (err instanceof Refusal) {
+      if (err.no.retryAfterMs) reply.header("retry-after", Math.ceil(err.no.retryAfterMs / 1000));
+      return reply.code(err.no.status).send({ error: { code: err.no.code, message: err.no.refused } });
+    }
+    if (err instanceof EngineError) return reply.code(STATUS[err.code] ?? 400).send({ error: { code: err.code, message: err.message } });
+    const e = err as { validation?: unknown; statusCode?: number };
+    if (e.validation || (e.statusCode && e.statusCode < 500)) return reply.code(400).send({ error: { code: "INVALID_REQUEST", message: "Check the form and try again." } });
+    app.log.error(err);
+    return reply.code(500).send({ error: { code: "INTERNAL", message: "Something went wrong." } });
+  });
+  app.setNotFoundHandler((_req, reply) => reply.code(404).send({ error: { code: "NOT_FOUND", message: "not found" } }));
+
+  const obj = (props: Record<string, unknown>, required: string[] = []) => ({ type: "object", additionalProperties: false, properties: props, required });
+  const EMAIL = { type: "string", minLength: 3, maxLength: 254 };
+  const TOKEN = { type: "string", minLength: 16, maxLength: 64 };
+  const PROOF = { type: "string", minLength: 16, maxLength: 64 };
+  const CRED = { type: "object", maxProperties: 12 }; // checked in full by the passkey verifier
+  const NAME = { type: "string", maxLength: 40 };
+  const ID = { type: "string", pattern: "^[A-Za-z0-9_-]{6,64}$" };
+  const orgParams = { params: obj({ org: ID }, ["org"]) };
+  const projParams = { params: obj({ org: ID, id: ID }, ["org", "id"]) };
+
+  /** The gate: session, membership, role; sensitive actions also need the proof and no recovery under way. */
+  const allow = async (req: FastifyRequest, action: Action) => {
+    const org = (req.params as { org: string }).org;
+    return ok(await A.authorize(tokenOf(req), org, action, (req.body as { proof?: unknown } | undefined)?.proof));
+  };
+  /** A project this organisation owns, or "not found" (the same answer as a project that doesn't exist). */
+  const project = async (req: FastifyRequest, action: Action) => {
+    const g = await allow(req, action);
+    const id = (req.params as { id: string }).id;
+    if (!g.org.projects.includes(id)) throw new Refusal({ refused: "not found", status: 404, code: "NOT_FOUND" });
+    return { ...g, merchant: await deps.engine.merchant(id) };
+  };
+  const audit = (req: FastifyRequest, by: string, org: string, action: string, detail?: string) => A.store.audit({ at: new Date().toISOString(), action, by, org, ip: req.ip, ...(detail ? { detail } : {}) });
+
+  /* ----- sign-up ----- */
+
+  app.post("/app/api/signup/start", { schema: { body: obj({ email: EMAIL }, ["email"]) } }, async (req) => ok(await A.signupStart(req.ip, (req.body as { email: string }).email)));
+
+  app.post("/app/api/signup/verify", { schema: { body: obj({ email: EMAIL, code: { type: "string", maxLength: 12 } }, ["email", "code"]) } }, async (req) => {
+    const b = req.body as { email: string; code: string };
+    return ok(await A.signupVerify(req.ip, b.email, b.code.replace(/\s/g, "")));
+  });
+
+  app.post("/app/api/signup/passkey/options", { schema: { body: obj({ ticket: TOKEN, orgName: { type: "string", maxLength: 80 } }, ["ticket"]) } }, async (req) => {
+    const b = req.body as { ticket: string; orgName?: string };
+    return ok(await A.signupPasskeyOptions(b.ticket, b.orgName));
+  });
+
+  app.post("/app/api/signup/passkey/finish", { schema: { body: obj({ ticket: TOKEN, flow: { type: "string", maxLength: 40 }, response: CRED, name: NAME }, ["ticket", "flow", "response"]) } }, async (req, reply) => {
+    const b = req.body as { ticket: string; flow: string; response: RegistrationResponseJSON; name?: string };
+    const r = ok(await A.signupFinish(req.ip, b.ticket, b.flow, b.response, b.name));
+    signedIn(reply, r.token);
+    // Shown once. The dashboard then asks for a second passkey on another device.
+    return reply.code(201).send({ email: r.account.email, org: { id: r.org.id, name: r.org.name, mode: r.org.mode }, recoveryCodes: r.recoveryCodes, passkeys: 1, addSecondPasskey: true });
+  });
+
+  /* ----- sign-in ----- */
+
+  app.post("/app/api/login/options", { schema: { body: obj({ email: EMAIL }, ["email"]) } }, async (req) => ok(await A.loginOptions(req.ip, (req.body as { email: string }).email)));
+
+  app.post("/app/api/login/finish", { schema: { body: obj({ flow: { type: "string", maxLength: 40 }, response: CRED }, ["flow", "response"]) } }, async (req, reply) => {
+    const b = req.body as { flow: string; response: AuthenticationResponseJSON };
+    const r = ok(await A.loginFinish(req.ip, b.flow, b.response));
+    signedIn(reply, r.token);
+    return { email: r.account.email, passkeys: r.account.passkeys.length, addSecondPasskey: r.account.passkeys.length < 2 };
+  });
+
+  app.post("/app/api/logout", async (req, reply) => {
+    await A.signOut(tokenOf(req));
+    setCookie(reply, "", 0);
+    return { ok: true };
+  });
+
+  app.post("/app/api/logout-everywhere", async (req, reply) => {
+    ok(await A.signOutEverywhere(tokenOf(req)));
+    setCookie(reply, "", 0);
+    return { ok: true };
+  });
+
+  app.get("/app/api/me", async (req) => {
+    const r = ok(await A.me(tokenOf(req)));
+    const a = r.account;
+    return {
+      email: a.email,
+      session: r.session.kind,
+      passkeys: a.passkeys.map((p) => ({ id: p.id, name: p.name, createdAt: p.createdAt, lastUsedAt: p.lastUsedAt, backedUp: p.backedUp })),
+      addSecondPasskey: a.passkeys.length < 2,
+      recoveryCodesLeft: a.recoveryCodes.length,
+      recoveryContact: a.recoveryContact ? maskEmail(a.recoveryContact) : null,
+      recovery: a.recovery ? { readyAt: a.recovery.readyAt, startedAt: a.recovery.startedAt } : null,
+      orgs: r.session.kind === "full" ? r.orgs.map((o) => ({ id: o.org.id, name: o.org.name, mode: o.org.mode, role: o.role })) : [],
+    };
+  });
+
+  /* ----- a fresh passkey touch ----- */
+
+  app.post("/app/api/step-up/options", async (req) => ok(await A.stepUpOptions(tokenOf(req))));
+  app.post("/app/api/step-up/finish", { schema: { body: obj({ flow: { type: "string", maxLength: 40 }, response: CRED }, ["flow", "response"]) } }, async (req) => {
+    const b = req.body as { flow: string; response: AuthenticationResponseJSON };
+    return ok(await A.stepUpFinish(tokenOf(req), b.flow, b.response));
+  });
+
+  /* ----- security ----- */
+
+  app.post("/app/api/security/passkeys/options", { schema: { body: obj({ proof: PROOF }) } }, async (req) => ok(await A.addPasskeyOptions(tokenOf(req), (req.body as { proof?: string } | undefined)?.proof)));
+
+  app.post("/app/api/security/passkeys/finish", { schema: { body: obj({ flow: { type: "string", maxLength: 40 }, response: CRED, name: NAME }, ["flow", "response"]) } }, async (req, reply) => {
+    const b = req.body as { flow: string; response: RegistrationResponseJSON; name?: string };
+    const r = ok(await A.addPasskeyFinish(req.ip, tokenOf(req), b.flow, b.response, b.name));
+    if (r.endedRecovery) setCookie(reply, "", 0); // sign in properly with the new passkey
+    return { passkey: { id: r.passkey.id, name: r.passkey.name }, signInAgain: r.endedRecovery };
+  });
+
+  app.post("/app/api/security/passkeys/remove", { schema: { body: obj({ id: { type: "string", maxLength: 1400 }, proof: PROOF }, ["id", "proof"]) } }, async (req) => {
+    const b = req.body as { id: string; proof: string };
+    return ok(await A.removePasskey(tokenOf(req), b.proof, b.id));
+  });
+
+  app.post("/app/api/security/recovery-codes", { schema: { body: obj({ proof: PROOF }, ["proof"]) } }, async (req) => ok(await A.newRecoveryCodes(tokenOf(req), (req.body as { proof: string }).proof)));
+
+  app.post("/app/api/security/recovery-contact", { schema: { body: obj({ email: { anyOf: [EMAIL, { type: "null" }] }, proof: PROOF }, ["email", "proof"]) } }, async (req) => {
+    const b = req.body as { email: string | null; proof: string };
+    return ok(await A.setRecoveryContact(tokenOf(req), b.proof, b.email));
+  });
+
+  app.post("/app/api/security/recovery/cancel", async (req) => ok(await A.cancelRecovery(req.ip, tokenOf(req))));
+
+  /* ----- recovery: lost every passkey ----- */
+
+  app.post("/app/api/recover/code", { schema: { body: obj({ email: EMAIL }, ["email"]) } }, async (req) => ok(await A.recoverCode(req.ip, (req.body as { email: string }).email)));
+
+  app.post("/app/api/recover/start", { schema: { body: obj({ email: EMAIL, code: { type: "string", maxLength: 12 }, recoveryCode: { type: "string", maxLength: 40 } }, ["email", "code", "recoveryCode"]) } }, async (req) => {
+    const b = req.body as { email: string; code: string; recoveryCode: string };
+    return ok(await A.recoverStart(req.ip, b.email, b.code.replace(/\s/g, ""), b.recoveryCode));
+  });
+
+  app.post("/app/api/recover/finish", { schema: { body: obj({ resume: TOKEN }, ["resume"]) } }, async (req, reply) => {
+    const r = ok(await A.recoverFinish(req.ip, (req.body as { resume: string }).resume));
+    setCookie(reply, r.token, LIMITS.recoverySessionMs / 1000);
+    return { session: "recovery", next: "Add a passkey on this device." };
+  });
+
+  app.post("/app/api/recover/cancel", { schema: { body: obj({ cancel: TOKEN }, ["cancel"]) } }, async (req) => ok(await A.recoverCancel(req.ip, (req.body as { cancel: string }).cancel)));
+
+  /* ----- invitations ----- */
+
+  app.post("/app/api/invites/accept", { schema: { body: obj({ token: TOKEN }, ["token"]) } }, async (req) => {
+    const r = ok(await A.acceptInvite(req.ip, tokenOf(req), (req.body as { token: string }).token));
+    return { org: { id: r.org.id, name: r.org.name, mode: r.org.mode }, role: r.role };
+  });
+
+  /* ----- an organisation ----- */
+
+  app.get("/app/api/orgs/:org/members", { schema: orgParams }, async (req) => {
+    const g = await allow(req, "view");
+    const ms = await A.store.members(g.org.id);
+    const people = await Promise.all(ms.map(async (m) => ({ id: m.accountId, email: (await A.store.byId(m.accountId))?.email ?? "", role: m.role, addedAt: m.addedAt })));
+    const invites = g.member.role === "owner" || g.member.role === "admin" ? (await A.store.invites(g.org.id)).map((i) => ({ email: i.email, role: i.role, expiresAt: i.expiresAt })) : [];
+    return { members: people, invites };
+  });
+
+  app.post("/app/api/orgs/:org/invites", { schema: { ...orgParams, body: obj({ email: EMAIL, role: { type: "string", enum: [...ROLES] }, proof: PROOF }, ["email", "role", "proof"]) } }, async (req) => {
+    const b = req.body as { email: string; role: string; proof: string };
+    return ok(await A.invite(req.ip, tokenOf(req), (req.params as { org: string }).org, b.proof, b.email, b.role));
+  });
+
+  app.post("/app/api/orgs/:org/members/:id/role", { schema: { ...projParams, body: obj({ role: { type: "string", enum: [...ROLES] }, proof: PROOF }, ["role", "proof"]) } }, async (req) => {
+    const p = req.params as { org: string; id: string };
+    const b = req.body as { role: string; proof: string };
+    return ok(await A.setRole(req.ip, tokenOf(req), p.org, b.proof, p.id, b.role));
+  });
+
+  app.post("/app/api/orgs/:org/members/:id/remove", { schema: { ...projParams, body: obj({ proof: PROOF }, ["proof"]) } }, async (req) => {
+    const p = req.params as { org: string; id: string };
+    return ok(await A.removeMember(req.ip, tokenOf(req), p.org, (req.body as { proof: string }).proof, p.id));
+  });
+
+  app.get("/app/api/orgs/:org/activity", { schema: orgParams }, async (req) => {
+    const g = await allow(req, "view");
+    return (await A.store.activity(g.org.id)).map((e) => ({ at: e.at, action: e.action, detail: e.detail ?? null }));
+  });
+
+  /* ----- projects ----- */
+
+  app.get("/app/api/orgs/:org/projects", { schema: orgParams }, async (req) => {
+    const g = await allow(req, "view");
+    return Promise.all(g.org.projects.map(async (id) => projectView(await deps.engine.merchant(id))));
+  });
+
+  app.post(
+    "/app/api/orgs/:org/projects",
+    {
+      schema: {
+        ...orgParams,
+        body: obj(
+          {
+            name: { type: "string", minLength: 1, maxLength: 80 },
+            domain: { type: "string", minLength: 3, maxLength: 253, pattern: "^[a-z0-9.-]+$" },
+            webhookUrl: { type: "string", maxLength: 2048 },
+            allowedOrigins: { type: "array", minItems: 1, maxItems: 10, items: { type: "string", maxLength: 255 } },
+            chain: { type: "string", enum: Object.keys(CHAINS) },
+            symbol: { type: "string", enum: ["USDC", "USDT"] },
+            address: { type: "string", maxLength: 100 },
+            proof: PROOF,
+          },
+          ["name", "domain", "webhookUrl", "allowedOrigins", "chain", "symbol", "address", "proof"],
+        ),
+      },
+    },
+    async (req, reply) => {
+      const g = await allow(req, "projects.create");
+      if (g.org.projects.length >= LIMITS.maxProjectsPerOrg) throw new Refusal({ refused: `An organisation can have up to ${LIMITS.maxProjectsPerOrg} projects.`, status: 400, code: "INVALID_REQUEST" });
+      const b = req.body as { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: ChainId; symbol: string; address: string };
+      const r = await deps.engine.registerMerchant({ name: b.name, domain: b.domain, webhookUrl: b.webhookUrl, allowedOrigins: b.allowedOrigins, settlement: { chain: b.chain, symbol: b.symbol, address: b.address } });
+      const fresh = (await A.store.org(g.org.id)) ?? g.org;
+      await A.store.putOrg({ ...fresh, projects: [...fresh.projects, r.merchant.id] });
+      await audit(req, g.account.id, g.org.id, "project added", `${r.merchant.name} (${r.merchant.id})`);
+      // Secrets are shown once, here.
+      return reply.code(201).send({ project: projectView(r.merchant), apiKey: r.apiKey, webhookSecret: r.webhookSecret });
+    },
+  );
+
+  app.get("/app/api/orgs/:org/projects/:id", { schema: projParams }, async (req) => {
+    const g = await project(req, "view");
+    const money = await deps.payouts.overviewFor(g.merchant.id);
+    return json({
+      project: projectView(g.merchant),
+      sessions: (await deps.engine.recentSessions(g.merchant.id, 50)).map((s) => ({ id: s.id, reference: s.reference, amountCents: s.amountCents, state: s.state, createdAt: s.createdAt })),
+      balances: money.balances,
+      destinations: money.destinations.map((d) => ({ id: d.id, chain: d.chain, symbol: d.symbol, address: d.address, label: d.label, usableFrom: d.usableFrom })),
+      payouts: money.payouts.map((p) => ({ id: p.id, status: p.status, chain: p.chain, symbol: p.symbol, to: p.to, amountCents: p.amountCents, reference: p.reference, createdAt: p.createdAt, requestedBy: p.requestedBy ?? null, approvedBy: p.approvedBy ?? null })),
+    });
+  });
+
+  app.post("/app/api/orgs/:org/projects/:id/rotate-key", { schema: { ...projParams, body: obj({ proof: PROOF }, ["proof"]) } }, async (req) => {
+    const g = await project(req, "keys.manage");
+    const apiKey = await deps.engine.rotateApiKey(g.merchant.id);
+    await audit(req, g.account.id, g.org.id, "API key replaced", g.merchant.id);
+    return { apiKey };
+  });
+
+  app.post("/app/api/orgs/:org/projects/:id/restricted-keys", { schema: { ...projParams, body: obj({ label: { type: "string", minLength: 1, maxLength: 60 }, scopes: { type: "array", minItems: 1, maxItems: 4, items: { type: "string", enum: [...API_SCOPES] } }, proof: PROOF }, ["label", "scopes", "proof"]) } }, async (req) => {
+    const g = await project(req, "keys.manage");
+    const b = req.body as { label: string; scopes: ApiScope[] };
+    const k = await deps.engine.issueRestrictedKey(g.merchant.id, b);
+    await audit(req, g.account.id, g.org.id, "restricted key created", `${g.merchant.id}: ${k.key_id}`);
+    return k;
+  });
+
+  app.post("/app/api/orgs/:org/projects/:id/settlement", { schema: { ...projParams, body: obj({ address: { type: "string", maxLength: 100 }, proof: PROOF }, ["address", "proof"]) } }, async (req) => {
+    const g = await project(req, "addresses.manage");
+    const m = await deps.engine.changeSettlement(g.merchant.id, (req.body as { address: string }).address);
+    await audit(req, g.account.id, g.org.id, "settlement address changed", `${g.merchant.id}: ${m.settlement.address}`);
+    return projectView(m);
+  });
+
+  app.post("/app/api/orgs/:org/projects/:id/destinations", { schema: { ...projParams, body: obj({ chain: { type: "string", enum: Object.keys(CHAINS) }, symbol: { type: "string", enum: ["USDC", "USDT"] }, address: { type: "string", maxLength: 100 }, label: { type: "string", maxLength: 60 }, proof: PROOF }, ["chain", "symbol", "address", "proof"]) } }, async (req) => {
+    const g = await project(req, "addresses.manage");
+    const b = req.body as { chain: ChainId; symbol: string; address: string; label?: string };
+    const d = await deps.payouts.addDestinationFor(g.merchant.id, { chain: b.chain, symbol: b.symbol, address: b.address, ...(b.label ? { label: b.label } : {}) });
+    await audit(req, g.account.id, g.org.id, "payout address added", `${g.merchant.id}: ${d.address}`);
+    return d;
+  });
+
+  app.post("/app/api/orgs/:org/projects/:id/payouts", { schema: { ...projParams, body: obj({ destinationId: { type: "string", maxLength: 64 }, amount: { type: "string", maxLength: 24 }, reference: { type: "string", minLength: 1, maxLength: 100 }, idempotencyKey: { type: "string", minLength: 8, maxLength: 128 }, proof: PROOF }, ["destinationId", "amount", "reference", "idempotencyKey", "proof"]) } }, async (req, reply) => {
+    const g = await project(req, "payouts.create");
+    const b = req.body as { destinationId: string; amount: string; reference: string; idempotencyKey: string };
+    const p = await deps.payouts.createPayoutFor(g.merchant.id, { destination_id: b.destinationId, amount: b.amount, reference: b.reference }, b.idempotencyKey, g.account.id);
+    await audit(req, g.account.id, g.org.id, "payout requested", `${g.merchant.id}: ${p.id} ${p.amountCents} cents${p.status === "pending_approval" ? ", waiting for a second person" : ""}`);
+    return reply.code(201).send(json({ id: p.id, status: p.status, amountCents: p.amountCents, needsSecondPerson: p.status === "pending_approval" }));
+  });
+
+  app.post("/app/api/orgs/:org/projects/:id/payouts/:payout/approve", { schema: { params: obj({ org: ID, id: ID, payout: ID }, ["org", "id", "payout"]), body: obj({ proof: PROOF }, ["proof"]) } }, async (req) => {
+    const g = await project(req, "payouts.approve");
+    const p = await deps.payouts.approveByMember(g.merchant.id, (req.params as { payout: string }).payout, g.account.id);
+    await audit(req, g.account.id, g.org.id, "payout approved", `${g.merchant.id}: ${p.id}`);
+    return json({ id: p.id, status: p.status });
+  });
+
+  return app;
+}
