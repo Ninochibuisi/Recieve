@@ -162,6 +162,15 @@ export type EnginePorts = {
 export type EngineConfig = {
   /** Server-side secret for hashing API keys. At least 32 characters. */
   pepper: string;
+  /**
+   * Decoy keys: real-looking secret keys that belong to no project, planted
+   * where a thief would look (old backups, a config file, a password vault).
+   * Nobody honest ever uses one, so a request carrying one means a leak:
+   * `onDecoy` is told (and pauses money going out), and the caller gets the
+   * same "invalid API key" as any wrong key, so they learn nothing.
+   */
+  decoyKeyIds?: readonly string[];
+  onDecoy?: (keyId: string) => void;
   /** Hosted checkout origin, e.g. https://pay.recieve.to */
   checkoutBase: string;
   /** Deployed router contract per chain (wallet mode). */
@@ -630,6 +639,13 @@ export class RecieveEngine {
   }
 
   async authenticate(apiKey: string, scope?: ApiScope): Promise<Merchant> {
+    if (this.cfg.decoyKeyIds?.length) {
+      const id = /^rc(?:sk|rk|pk)_(?:live|test)_([A-Za-z0-9]{12})_/.exec(apiKey)?.[1];
+      if (id && this.cfg.decoyKeyIds.includes(id)) {
+        this.cfg.onDecoy?.(id);
+        throw new EngineError("UNAUTHORIZED", "invalid API key");
+      }
+    }
     // A key for the other stack is refused before any lookup, so a test key can never reach live records.
     const env = /^rc(?:sk|rk)_(live|test)_/.exec(apiKey)?.[1];
     if (env !== (this.cfg.livemode ? "live" : "test")) throw new EngineError("UNAUTHORIZED", "invalid API key");

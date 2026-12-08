@@ -197,6 +197,9 @@ The full threat model, with real incidents and sources, is in [`recieve-security
 - A merchant's settlement address must pass a checksum (EIP-55 or base58check). It is confirmed by email and two-factor, then locked for 24 hours before it can receive funds (`SETTLEMENT_LOCK_MS`). The lock covers every path: no forwarder is made for it, and wallet payments (which pay it directly in the customer's transaction) are refused until it ends. Address payments are held meanwhile.
 - **Signer requirement, collecting from deposit addresses.** A payment to an ordinary deposit address sits on that address until the signer moves it. Each conversion request names `source: {address, index}`; the signer derives the key at `index` under the deposit branch, checks it gives `address`, and signs only from there. A payment already in the settlement coin needs the same step (a plain move from `source` to the company wallet, `signer.collect`) before it can be forwarded, and the forward waits until that move is confirmed. Deposit addresses hold tokens but no gas: the signer funds the exact gas for each collect from the hot wallet first.
 
+**The books**
+- Every movement of a merchant balance is a journal in an append-only ledger. The database refuses edits, each row is chained to the last by a keyed hash, and balances are a cache rebuilt and compared every 10 minutes, along with on-chain holdings at a settled block. Any difference, a used decoy key or one owner pauses all money going out; two owners lift the pause. Details in [`recieve-security.md`](recieve-security.md) section 8; operator commands: `recieve migrate`, `recieve ledger verify | head | open`, `recieve decoy-key new`.
+
 **Deciding a payment is real**
 - Only chain events count: a log at confirmation depth on a canonical block. A status flag, a venue callback or an "I've paid" button is never enough.
 - Events are deduplicated by transaction hash and log index, so a watcher replay can't double count.

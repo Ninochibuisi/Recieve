@@ -6,7 +6,7 @@ import { PGlite } from "@electric-sql/pglite";
 import pg from "pg";
 import type { ChainId, VaultPort } from "@recieve/core";
 import { XpubAddresses } from "@recieve/chain";
-import { AesGcmSealer, PLAIN, SqlFailureStore, SqlPayoutStore, SqlStore, type Merchant, type Sealer, type SqlClient } from "@recieve/engine";
+import { AesGcmSealer, PLAIN, SqlFailureStore, SqlControlStore, SqlPayoutStore, SqlStore, type Merchant, type Sealer, type SqlClient } from "@recieve/engine";
 import { sqlCounter } from "./adapters.js";
 import { OwnerStore } from "./owner.js";
 import type { Config } from "./config.js";
@@ -62,22 +62,44 @@ export async function claimEnvironment(store: { getCursor(name: string): Promise
   }
 }
 
+/**
+ * The ledger must be guarded by the database before any money moves: refuse
+ * to start without the append-only triggers. In production, also say so
+ * loudly if this login could change ledger rows (the roles aren't separated).
+ */
+export async function ledgerReady(db: SqlClient, production: boolean): Promise<void> {
+  const t = await db.query<{ n: string | number }>(
+    `select count(*) as n from pg_trigger where tgname in ('recieve_ledger_frozen', 'recieve_ledger_no_truncate', 'recieve_journals_frozen', 'recieve_journals_no_truncate') and tgenabled <> 'D'`,
+  );
+  if (Number(t.rows[0]?.n ?? 0) !== 4) throw new Error("refusing to start: the ledger's append-only guards are missing or switched off. Run: recieve migrate (as the database owner login)");
+  if (!production) return;
+  const p = await db.query<{ can: boolean }>(`select has_table_privilege(current_user, 'recieve_ledger', 'UPDATE') or has_table_privilege(current_user, 'recieve_ledger', 'DELETE') or has_table_privilege(current_user, 'recieve_ledger', 'TRUNCATE') as can`);
+  if (p.rows[0]?.can) console.warn("[recieve] WARNING: this database login could change ledger rows. Run the server with its own login (docs/sql/recieve-roles.sql) so only inserting is possible.");
+}
+
 export async function openRuntime(cfg: Config) {
   const db = cfg.databaseUrl ? pgClient(cfg.databaseUrl) : pgliteClient(new PGlite(cfg.dataDir ?? undefined));
   const where = cfg.databaseUrl ? "Postgres" : cfg.dataDir ? `local database in ${cfg.dataDir}` : "memory (lost on restart)";
   const sealer: Sealer = cfg.dataKeys.length ? new AesGcmSealer(cfg.dataKeys) : PLAIN;
+  // With separate database logins (docs/sql/recieve-roles.sql) the server's own login can't change the
+  // schema: `recieve migrate` runs as the owner login, and the server starts with RECIEVE_DB_MIGRATE=0.
+  const migrating = cfg.migrate !== false;
+  const up = (m: { migrate(): Promise<void> }) => (migrating ? m.migrate() : Promise.resolve());
   const store = new SqlStore(db, sealer);
-  await store.migrate();
-  await claimEnvironment(store, environmentOf(cfg));
+  await up(store);
   const payoutStore = new SqlPayoutStore(db, sealer);
-  await payoutStore.migrate();
+  await up(payoutStore);
+  await ledgerReady(db, cfg.production);
+  await claimEnvironment(store, environmentOf(cfg));
+  const controls = new SqlControlStore(db, sealer);
+  await up(controls);
   const counter = sqlCounter(db);
-  await counter.migrate();
+  await up(counter);
   const owner = new OwnerStore(db, sealer);
-  await owner.migrate();
+  await up(owner);
   // Sign-in failure counts every server shares.
   const failures = new SqlFailureStore(db, cfg.pepper);
-  await failures.migrate();
+  await up(failures);
 
   // One deriver per merchant xpub, each with its own counter.
   const derivers = new Map<string, XpubAddresses>();
@@ -99,6 +121,6 @@ export async function openRuntime(cfg: Config) {
     ? { address: (chain, index) => (vaultKeys.supports(chain) ? vaultKeys.derive(chain, index) : null), next: () => counter.next("vault") }
     : undefined;
 
-  return { db, sealer, store, payoutStore, counter, owner, failures, payTo, checkXpub, vaults, where, encrypted: sealer !== PLAIN };
+  return { migrating, db, sealer, store, payoutStore, controls, counter, owner, failures, payTo, checkXpub, vaults, where, encrypted: sealer !== PLAIN };
 }
 

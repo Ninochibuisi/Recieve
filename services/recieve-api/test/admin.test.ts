@@ -4,7 +4,7 @@ import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
 import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { toChecksumAddress } from "@recieve/core";
-import { AesGcmSealer, type SqlClient } from "@recieve/engine";
+import { AesGcmSealer, MemoryControlStore, Outflows, type SqlClient } from "@recieve/engine";
 import { buildAdminServer, passkeySpki } from "../src/admin-server.js";
 import { HttpSigner, type SignerAssertion } from "../src/adapters.js";
 import { addOwner, newEnrollLink, OwnerAuth, OwnerStore, totp, unbase32, type NewOwner } from "../src/owner.js";
@@ -526,4 +526,28 @@ test("guessing recovery codes from many addresses is slowed for that email, but 
   assert.equal(fresh.statusCode, 429, "a new address doesn't reset the count for this email");
   assert.ok(Number(fresh.headers["retry-after"]) >= 30);
   assert.equal((await t.login(pk, ME, "10.41.0.2")).statusCode, 200, "the owner can still sign in");
+});
+
+/* ---------- M6: the outflow pause ---------- */
+
+test("M6: one owner pauses money going out with a passkey; only a second owner can lift it", async () => {
+  const alerts: string[] = [];
+  const outflows = new Outflows(new MemoryControlStore(), { now: () => new Date(), alert: (s) => alerts.push(s) });
+  const t = await setup({ outflows });
+  const ada = await t.enroll("ada@example.com");
+  const grace = await t.enroll("grace@example.com");
+  assert.equal((await t.post("/admin/api/outflows/pause", { reason: "checking a report", proof: "x".repeat(20) }, ada.cookie)).statusCode, 403, "a passkey touch is needed");
+  assert.equal((await t.post("/admin/api/outflows/pause", { reason: "checking a report", proof: await t.proof(ada.cookie, ada.pk) }, ada.cookie)).statusCode, 200);
+  assert.equal((await t.get("/admin/api/outflows", ada.cookie)).json().paused, true);
+  for (let i = 0; i < 2; i++) {
+    const r = await t.post("/admin/api/outflows/resume", { proof: await t.proof(ada.cookie, ada.pk) }, ada.cookie);
+    assert.equal(r.json().paused, true, "the owner who asked can't lift it alone, however often they ask");
+  }
+  assert.deepEqual((await t.get("/admin/api/outflows", grace.cookie)).json().waitingOn, ["ada@example.com"]);
+  const lifted = await t.post("/admin/api/outflows/resume", { proof: await t.proof(grace.cookie, grace.pk) }, grace.cookie);
+  assert.equal(lifted.json().paused, false);
+  assert.deepEqual(alerts, ["Recieve paused all money going out", "Recieve resumed money going out"]);
+  const log = (await t.get("/admin/api/activity", ada.cookie)).json() as { action: string }[];
+  assert.ok(log.some((e) => e.action === "money going out paused") && log.some((e) => e.action === "money going out resumed"));
+  assert.equal((await t.get("/admin/api/outflows")).statusCode, 401, "nothing without a session");
 });

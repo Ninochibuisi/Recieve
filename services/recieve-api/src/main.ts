@@ -5,8 +5,8 @@
  */
 import { randomBytes } from "node:crypto";
 import { CHAINS, FailureGuard, FallbackFailureStore, NATIVE, SIGN_IN_RULES, VERIFIED_TOKENS, type ChainId, type Token } from "@recieve/core";
-import { CatalogScreening, DEFAULT_ENDPOINTS, LivePrices, OnChainRoutes, ChainWatcher, RouterWatcher, XpubAddresses, buildFlushTx, buildSwap, buildWalletTx, defaultRpcs, forwarderAddress, quoteExactIn, transfersInTx } from "@recieve/chain";
-import { PayoutService, RecieveEngine, SandboxChain, SandboxSimulator, confirmOutgoing as confirmSession, sandboxScreening, sandboxTokens, type TransactionReader } from "@recieve/engine";
+import { CatalogScreening, JsonRpc, tokenHoldings, DEFAULT_ENDPOINTS, LivePrices, OnChainRoutes, ChainWatcher, RouterWatcher, XpubAddresses, buildFlushTx, buildSwap, buildWalletTx, defaultRpcs, forwarderAddress, quoteExactIn, transfersInTx } from "@recieve/chain";
+import { Outflows, PayoutService, Reconciler, RecieveEngine, SandboxChain, SandboxSimulator, confirmOutgoing as confirmSession, sandboxScreening, sandboxTokens, guardSigner, type TransactionReader } from "@recieve/engine";
 import { BlocklistScreening, HttpSigner, RefusingSigner, dnsResolver, httpsWebhooks } from "./adapters.js";
 import { openRuntime } from "./runtime.js";
 import { buildAdminServer } from "./admin-server.js";
@@ -14,12 +14,12 @@ import { buildAppServer } from "./app-server.js";
 import { Accounts, AccountStore } from "./accounts.js";
 import { NO_ALERTS, OwnerAuth } from "./owner.js";
 import { smtpNotifier } from "./alerts.js";
-import { loadConfig } from "./config.js";
+import { loadConfig, parseAnchor } from "./config.js";
 import { buildServer } from "./server.js";
 
 async function main() {
   const cfg = loadConfig();
-  const { db, sealer, store, payoutStore, counter, owner, failures, payTo, checkXpub, vaults, where, encrypted } = await openRuntime(cfg);
+  const { migrating, db, sealer, store, payoutStore, controls, counter, owner, failures, payTo, checkXpub, vaults, where, encrypted } = await openRuntime(cfg);
   console.log(`[recieve] records in ${where}; encrypted at rest: ${encrypted ? "yes" : "no (set RECIEVE_DATA_KEY)"}`);
   // The sandbox: a simulated chain and signer. Nothing in it can reach a real wallet or a real network's money.
   const sandboxChain = cfg.sandbox ? new SandboxChain(cfg.hotWallets) : null;
@@ -60,7 +60,22 @@ async function main() {
     if (!rpc || !factory) throw new Error(`no node or tunnel on ${r.chain}`);
     return buildFlushTx(rpc, factory, r);
   };
-  const signer = sandboxChain ? sandboxChain.signer : cfg.signerUrl && cfg.signerKey ? new HttpSigner(cfg.signerUrl, cfg.signerKey, fetch, prepareSwap, prepareFlush) : new RefusingSigner();
+  const rawSigner = sandboxChain ? sandboxChain.signer : cfg.signerUrl && cfg.signerKey ? new HttpSigner(cfg.signerUrl, cfg.signerKey, fetch, prepareSwap, prepareFlush) : new RefusingSigner();
+  // Owners hear about anything that touches money going out, by email when it's set up and always in the log.
+  const ownerMail = cfg.admin.smtpUrl && cfg.admin.alertFrom ? smtpNotifier(cfg.admin.smtpUrl, cfg.admin.alertFrom) : NO_ALERTS;
+  const alertOwners = (subject: string, text: string) => {
+    console.error(`[recieve] ALERT: ${subject}\n${text}`);
+    void owner
+      .list()
+      .then((all) => {
+        const to = [...new Set(all.flatMap((o) => [o.email, o.recoveryEmail].filter((x): x is string => !!x)))];
+        return to.length ? ownerMail.send(to, subject, text) : undefined;
+      })
+      .catch(() => {});
+  };
+  // Every request to move money passes the outflow switch first.
+  const outflows = new Outflows(controls, { now, alert: alertOwners });
+  const signer = guardSigner(rawSigner, outflows);
   const tunnel = {
     address: (chain: ChainId, intent: { ref: string; merchant: string; token: string }) => (cfg.tunnels[chain] && rpcs[chain] ? forwarderAddress(cfg.tunnels[chain] as string, intent) : null),
     factory: (chain: ChainId) => cfg.tunnels[chain] ?? null,
@@ -95,8 +110,51 @@ async function main() {
   const evmReceiving = ([...new Set([...Object.keys(cfg.xpubs), ...Object.keys(cfg.tunnels)])] as ChainId[]).filter((c) => CHAINS[c].family === "evm" && rpcs[c] && (cfg.hotWallets[c] || cfg.tunnels[c]));
   // The sandbox receives only simulated payments, so it watches no real network for deposits.
   const evmWatched = sandboxChain ? [] : evmReceiving;
-  const engine = new RecieveEngine(ports, { pepper: cfg.pepper, checkoutBase: cfg.checkoutOrigin, routers: cfg.routers, hotWallets: cfg.hotWallets, livemode: cfg.livemode, sandbox: cfg.sandbox, ...(cfg.siteUrl ? { siteUrl: cfg.siteUrl } : {}), ...(cfg.sandbox ? { forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0 } : cfg.forwardDelaySeconds ? { forwardDelayMinSeconds: cfg.forwardDelaySeconds[0], forwardDelayMaxSeconds: cfg.forwardDelaySeconds[1] } : {}) }, store);
+  const engine = new RecieveEngine(ports, {
+    decoyKeyIds: cfg.decoyKeyIds,
+    onDecoy: (keyId) => void outflows.pause(`a decoy API key (${keyId}) was used: a key has leaked from wherever it was planted`, "decoy key"),
+    pepper: cfg.pepper, checkoutBase: cfg.checkoutOrigin, routers: cfg.routers, hotWallets: cfg.hotWallets, livemode: cfg.livemode, sandbox: cfg.sandbox, ...(cfg.siteUrl ? { siteUrl: cfg.siteUrl } : {}), ...(cfg.sandbox ? { forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0 } : cfg.forwardDelaySeconds ? { forwardDelayMinSeconds: cfg.forwardDelaySeconds[0], forwardDelayMaxSeconds: cfg.forwardDelaySeconds[1] } : {}) }, store);
   const payouts = new PayoutService(engine, ports, store, payoutStore, { pepper: cfg.pepper, hotWallets: cfg.hotWallets });
+
+  /* ---------- reconciliation: the books against themselves and the chain, every 10 minutes ---------- */
+  const reconcileNodes = Object.fromEntries(
+    (Object.keys(cfg.hotWallets) as ChainId[]).flatMap((c) => {
+      const own = cfg.reconcileRpcs[c];
+      if (own?.length) return [[c, new JsonRpc(own)]];
+      // Without nodes of its own, it only asks the watching nodes when they may already know our addresses.
+      return !cfg.privateWatch && rpcs[c] ? [[c, rpcs[c]!]] : [];
+    }),
+  ) as Partial<Record<ChainId, JsonRpc>>;
+  const reconciler = new Reconciler({
+    store: payoutStore,
+    outflows,
+    hotWallets: cfg.hotWallets,
+    now,
+    anchor: async () => parseAnchor(cfg.ledgerAnchor),
+    holdings: async (chain, token, holders) => {
+      if (sandboxChain) return { block: 0, total: holders.reduce((s, h) => s + sandboxChain.balanceOf(chain, token, h), 0n) };
+      const rpc = reconcileNodes[chain];
+      if (!rpc || CHAINS[chain].family !== "evm") throw new Error("no node of our own to read holdings from (set RECIEVE_RECONCILE_RPC_" + chain.toUpperCase() + ")");
+      return tokenHoldings(rpc, token, holders, CHAINS[chain].confirmations);
+    },
+  });
+  const reconcile = () =>
+    reconciler
+      .run()
+      .then((r) => {
+        if (r.skipped.length) console.warn(`[recieve] reconciliation skipped: ${r.skipped.join("; ")}`);
+        if (!r.ok) console.error(`[recieve] reconciliation found differences: ${r.problems.join("; ")}`);
+      })
+      .catch((err) => console.error("[recieve] reconciliation couldn't run", err));
+  void reconcile();
+  setInterval(() => void reconcile(), 10 * 60_000).unref();
+  // Once a day the ledger's head goes to every owner, off this machine. Kept, it proves later that nothing before it was rewritten.
+  const sendHead = async () => {
+    const h = await payoutStore.ledgerHead();
+    if (h.n > 0) alertOwners("Recieve ledger checkpoint", `Keep this line somewhere off the server. It lets anyone check later that the ledger up to here was never rewritten (recieve ledger verify --anchor <line>).\n\n${h.n}:${h.hash}`);
+  };
+  setInterval(() => void sendHead().catch(() => {}), 24 * 60 * 60_000).unref();
+
 
   // Which tokens can be priced right now (two or more agreeing live sources). Refreshed every 10 minutes.
   let priceable = new Set<string>();
@@ -153,7 +211,7 @@ async function main() {
   /* ---------- owner dashboard (its own origin; the listener stays on this machine) ---------- */
   let admin: Awaited<ReturnType<typeof buildAdminServer>> | null = null;
   if ((await owner.list()).length) {
-    const alerts = cfg.admin.smtpUrl && cfg.admin.alertFrom ? smtpNotifier(cfg.admin.smtpUrl, cfg.admin.alertFrom) : NO_ALERTS;
+    const alerts = ownerMail;
     if (alerts === NO_ALERTS) console.log("[recieve] sign-in alerts by email are off (set RECIEVE_SMTP_URL and RECIEVE_ALERT_FROM)");
     admin = buildAdminServer({
       engine,
@@ -166,7 +224,9 @@ async function main() {
       allowIps: cfg.admin.allowIps,
       alertsOn: alerts !== NO_ALERTS,
       logger: true,
-      ...(signer instanceof HttpSigner ? { signer } : {}),
+      ...(rawSigner instanceof HttpSigner ? { signer: rawSigner } : {}),
+      outflows,
+      reconciler,
       approverSite: { origin: cfg.admin.origin, rpId: cfg.admin.rpID },
     });
     await admin.listen({ port: cfg.admin.port, host: cfg.admin.host });
@@ -179,7 +239,7 @@ async function main() {
     if (!cfg.sandbox) throw new Error("refusing to start: the merchant dashboard (RECIEVE_APP_ORIGIN) runs on the sandbox server, because new accounts open in test mode");
     if (!cfg.app.mailUrl || !cfg.app.mailFrom) throw new Error("refusing to start: the merchant dashboard needs email for sign-up codes (RECIEVE_APP_SMTP_URL and RECIEVE_APP_MAIL_FROM)");
     const accountStore = new AccountStore(db, sealer, cfg.pepper);
-    await accountStore.migrate();
+    if (migrating) await accountStore.migrate();
     setInterval(() => void accountStore.sweep(Date.now()).catch(() => {}), 10 * 60_000).unref();
     const accounts = new Accounts(accountStore, { origin: cfg.app.origin, rpID: cfg.app.rpID, rpName: "Recieve" }, smtpNotifier(cfg.app.mailUrl, cfg.app.mailFrom), Date.now, signInGuard);
     merchantApp = buildAppServer({

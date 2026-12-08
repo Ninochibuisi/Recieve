@@ -8,6 +8,7 @@ export * from "./routes.js";
 export * from "./screening.js";
 export * from "./derive.js";
 export * from "./watcher.js";
+export * from "./holdings.js";
 
 import type { ChainId } from "@recieve/core";
 import { JsonRpc } from "./rpc.js";

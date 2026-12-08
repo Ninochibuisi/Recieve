@@ -9,6 +9,8 @@
  *   pnpm recieve projects rotate-key <project id>
  *   pnpm recieve data-key new
  *   pnpm recieve owner add --email you@example.com
+ *   pnpm recieve decoy-key new
+ *   pnpm recieve ledger verify | head | open [--apply]
  *
  * It uses the same settings as the server (DATABASE_URL or RECIEVE_DATA_DIR,
  * RECIEVE_DATA_KEY, RECIEVE_PEPPER). With a local data folder, stop the server
@@ -17,8 +19,10 @@
 import { randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
 import type { ChainId } from "@recieve/core";
+import { issueApiKey } from "@recieve/core";
 import { RecieveEngine, type EnginePorts } from "@recieve/engine";
-import { loadConfig } from "./config.js";
+import { loadConfig, parseAnchor } from "./config.js";
+import { AccountStore } from "./accounts.js";
 import { openRuntime } from "./runtime.js";
 import { addOwner, newEnrollLink, resetBackup } from "./owner.js";
 
@@ -32,7 +36,12 @@ const USAGE = `usage:
   recieve owner link --email <address>         a new passkey setup link (30 minutes)
   recieve owner reset-backup --email <address> new backup authenticator key and recovery codes
   recieve owner remove --email <address>
-  recieve owner list`;
+  recieve owner list
+  recieve migrate                              schema changes; run as the database owner login
+  recieve decoy-key new [--test]              a key that pauses money going out if anyone uses it
+  recieve ledger verify [--anchor <n>:<hash>]  checks the ledger end to end
+  recieve ledger head                          the ledger's latest row and hash, to keep off this machine
+  recieve ledger open [--apply]                opening entries for balances older than the ledger (dry run unless --apply)`;
 
 async function main(argv: string[]): Promise<number> {
   const [group, cmd, ...rest] = argv;
@@ -42,6 +51,64 @@ async function main(argv: string[]): Promise<number> {
     console.log(`${values.id}:${randomBytes(32).toString("base64")}`);
     console.error("Put this first in RECIEVE_DATA_KEY (comma separated, newest first). Keep older keys listed until every record has been rewritten.");
     return 0;
+  }
+  if (group === "migrate") {
+    const cfg = loadConfig();
+    const rt = await openRuntime({ ...cfg, migrate: true });
+    if (cfg.app.origin) await new AccountStore(rt.db, rt.sealer, cfg.pepper).migrate();
+    console.log(`Schema up to date (${rt.where}), with the ledger's append-only guards in place.`);
+    return 0;
+  }
+  if (group === "decoy-key" && cmd === "new") {
+    const { values } = parseArgs({ args: rest, options: { test: { type: "boolean", default: false } } });
+    const k = issueApiKey("secret", values.test ? "test" : "live", randomBytes(32).toString("hex"));
+    console.log(k.plaintext);
+    console.error(`Add ${k.keyId} to RECIEVE_DECOY_KEY_IDS (comma separated) and restart. Then plant the key where a thief would look: an old backup, a config file, a password vault entry named for production.`);
+    console.error("If anyone ever uses it, money going out pauses and every owner is told. Nobody honest has a reason to.");
+    return 0;
+  }
+  if (group === "ledger") {
+    const cfg = loadConfig();
+    const rt = await openRuntime(cfg);
+    const { values } = parseArgs({ args: rest, options: { anchor: { type: "string" }, apply: { type: "boolean", default: false } } });
+    if (cmd === "head") {
+      const h = await rt.payoutStore.ledgerHead();
+      console.log(`${h.n}:${h.hash}`);
+      console.error("Keep this somewhere off this machine. Later, RECIEVE_LEDGER_ANCHOR or --anchor with it proves the ledger up to here was never rewritten.");
+      return 0;
+    }
+    if (cmd === "verify") {
+      const anchor = parseAnchor(values.anchor ?? cfg.ledgerAnchor);
+      const problems = await rt.payoutStore.verifyLedger(anchor ?? undefined);
+      const h = await rt.payoutStore.ledgerHead();
+      if (problems.length === 0) {
+        console.log(`The ledger checks out: ${h.n} rows, every journal balanced, balances match${anchor ? `, and row ${anchor.n} matches the copy kept off this machine` : ""}.`);
+        return 0;
+      }
+      for (const p of problems) console.log(`problem: ${p}`);
+      return 1;
+    }
+    if (cmd === "open") {
+      const plan = await rt.payoutStore.openFromBalances(values.apply);
+      if (plan.length === 0) {
+        console.log("Every balance is already in the ledger. Nothing to do.");
+        return 0;
+      }
+      // Sample of each kind of entry, so the run can be checked before it's applied.
+      const kinds = new Map<string, typeof plan>();
+      for (const j of plan) {
+        const kind = j.legs.map((l) => (l.amount > 0n ? "+" : "-") + l.account).join(" ");
+        kinds.set(kind, [...(kinds.get(kind) ?? []), j]);
+      }
+      for (const [kind, js] of kinds) {
+        console.log(`${js.length} opening entr${js.length === 1 ? "y" : "ies"} of shape ${kind}, for example:`);
+        for (const j of js.slice(0, 3)) console.log(`  ${j.merchantId} ${j.symbol} on ${j.chain}: ${j.legs.map((l) => `${l.account} ${l.amount}`).join(", ")}`);
+      }
+      console.log(values.apply ? `Written: ${plan.length} opening entries.` : "Dry run: nothing written. Run again with --apply to write these.");
+      return 0;
+    }
+    console.error(USAGE);
+    return 2;
   }
   if (group === "owner") {
     const cfg = loadConfig();

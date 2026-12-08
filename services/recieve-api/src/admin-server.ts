@@ -16,7 +16,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { API_SCOPES, CHAINS, SETTLEMENT_ASSETS, settlementUnlocksAt, type ApiScope, type ChainId } from "@recieve/core";
-import { EngineError, type RecieveEngine, type Merchant, type PayoutService, type Session } from "@recieve/engine";
+import { EngineError, type RecieveEngine, type Merchant, type Outflows, type PayoutService, type Reconciler, type Session } from "@recieve/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { decodeCredentialPublicKey } from "@simplewebauthn/server/helpers";
 import type { SignerApprovals, SignerAssertion } from "./adapters.js";
@@ -41,6 +41,10 @@ export type AdminDeps = {
   signer?: { approvals(): Promise<SignerApprovals>; decide(id: string, action: "approve" | "reject", assertion?: SignerAssertion): Promise<void> };
   /** The dashboard's passkey site, which the signer's approver entries must name. */
   approverSite?: { origin: string; rpId: string };
+  /** The switch that stops all money going out. */
+  outflows?: Outflows;
+  /** The books against themselves and the chain. */
+  reconciler?: Reconciler;
 };
 
 /**
@@ -508,6 +512,39 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
   });
 
   app.get("/admin/api/activity", async () => deps.owner.recentAudit(200));
+
+  /* ----- the outflow pause: one owner stops money going out, two lift it ----- */
+  if (deps.outflows) {
+    const outflows = deps.outflows;
+    app.get("/admin/api/outflows", async () => {
+      const s = await outflows.state();
+      return { paused: s.paused, reason: s.reason, since: s.since || null, by: s.by || null, waitingOn: s.votes.map((v) => v.owner) };
+    });
+    app.post("/admin/api/outflows/pause", { schema: { body: obj({ reason: { type: "string", minLength: 3, maxLength: 300 }, proof: PROOF }, ["reason", "proof"]) } }, async (req) => {
+      await stepUp(req);
+      const by = deps.auth.session(tokenOf(req))?.email ?? "an owner";
+      const s = await outflows.pause((req.body as { reason: string }).reason, by);
+      await audit(req, "money going out paused", undefined, s.reason);
+      return { paused: true };
+    });
+    app.post("/admin/api/outflows/resume", { schema: { body: obj({ proof: PROOF }, ["proof"]) } }, async (req) => {
+      await stepUp(req);
+      const by = deps.auth.session(tokenOf(req))?.email;
+      if (!by) throw new Denied("Sign in again.");
+      const r = await outflows.voteResume(by);
+      await audit(req, r.resumed ? "money going out resumed" : "asked to resume money going out");
+      return r.resumed ? { paused: false } : { paused: true, message: "Another owner needs to confirm within the hour." };
+    });
+  }
+  if (deps.reconciler) {
+    const reconciler = deps.reconciler;
+    app.get("/admin/api/reconciliation", async () => reconciler.latest() ?? { at: null });
+    app.post("/admin/api/reconciliation/run", async (req) => {
+      const r = await reconciler.run();
+      await audit(req, "reconciliation run", undefined, r.ok ? "no differences" : `${r.problems.length} differences`);
+      return r;
+    });
+  }
 
   /* ----- customer reports a person has to look at ----- */
   app.get("/admin/api/reports", async () => {

@@ -40,6 +40,7 @@ import {
   isSignerPending,
 } from "@recieve/core";
 import { EngineError, type RecieveEngine, type EnginePorts } from "./engine.js";
+import { GENESIS, OWED, checkJournal, journal, rowHash, verifyLedger, type BalanceRow, type Journal, type LedgerHead, type LedgerRow, type PostResult } from "./ledger.js";
 import { PLAIN, decode, encode, type EngineStore, type Outbox, type Sealer, type SqlClient } from "./store.js";
 
 export type Destination = {
@@ -96,10 +97,17 @@ export interface PayoutStore {
   payoutsFor(merchantId: string, limit: number): Promise<Payout[]>;
   sentSince(merchantId: string, since: Date): Promise<number>;
   balances(merchantId: string): Promise<Balance[]>;
-  /** Adds the deltas atomically; false (and no change) if either side would go below zero. */
-  adjust(merchantId: string, chain: ChainId, token: string, symbol: string, dAvailable: bigint, dReserved: bigint): Promise<boolean>;
-  /** Credits once per key; false if this key was already credited. */
-  creditOnce(key: string, merchantId: string, chain: ChainId, token: string, symbol: string, amount: bigint): Promise<boolean>;
+  /**
+   * Writes a journal to the ledger and updates the balances cache, as one step.
+   * Each key is posted once; a journal that would take what a merchant is owed
+   * below zero changes nothing.
+   */
+  post(j: Journal): Promise<PostResult>;
+  /** Every balance, for reconciliation. */
+  allBalances(): Promise<BalanceRow[]>;
+  ledgerHead(): Promise<LedgerHead>;
+  /** Checks the ledger end to end (see verifyLedger); no problems means clean. */
+  verifyLedger(anchor?: LedgerHead): Promise<string[]>;
   setTopUpAddress(chainKey: string, merchantId: string): Promise<void>;
   topUpOwner(chainKey: string): Promise<string | null>;
   /** Every top-up "chain:address", for the watcher. */
@@ -113,7 +121,10 @@ export class MemoryPayoutStore implements PayoutStore {
   private dest = new Map<string, string>();
   private payouts = new Map<string, { data: string; version: number }>();
   private bal = new Map<string, Balance>();
-  private credits = new Set<string>();
+  private rows: LedgerRow[] = [];
+  private head: LedgerHead = GENESIS;
+  private journals = new Set<string>();
+  private readonly chainKey = "memory ledger";
   private topups = new Map<string, string>();
   private approval = new Map<string, string>();
   private idem = new Map<string, string>();
@@ -150,19 +161,37 @@ export class MemoryPayoutStore implements PayoutStore {
   async balances(merchantId: string) {
     return [...this.bal.entries()].filter(([k]) => k.startsWith(`${merchantId}|`)).map(([, v]) => ({ ...v }));
   }
-  async adjust(merchantId: string, chain: ChainId, token: string, symbol: string, dA: bigint, dR: bigint) {
-    const k = `${merchantId}|${chain}|${token.toLowerCase()}`;
-    const cur = this.bal.get(k) ?? { chain, token, symbol, available: 0n, reserved: 0n };
-    const next = { ...cur, available: cur.available + dA, reserved: cur.reserved + dR };
-    if (next.available < 0n || next.reserved < 0n) return false;
+  async post(j: Journal): Promise<PostResult> {
+    checkJournal(j);
+    if (this.journals.has(j.key)) return "duplicate";
+    const k = `${j.merchantId}|${j.chain}|${j.token.toLowerCase()}`;
+    const cur = this.bal.get(k) ?? { chain: j.chain, token: j.token.toLowerCase(), symbol: j.symbol, available: 0n, reserved: 0n };
+    const next = { ...cur };
+    for (const l of j.legs) if (l.account === "available" || l.account === "reserved") next[l.account] += l.amount;
+    if (next.available < 0n || next.reserved < 0n) return "short";
+    this.journals.add(j.key);
     this.bal.set(k, next);
-    return true;
+    const at = new Date();
+    for (const l of j.legs) {
+      const r = { n: this.head.n + 1, journal: j.key, kind: j.kind, merchantId: j.merchantId, chain: j.chain, token: j.token.toLowerCase(), symbol: j.symbol, account: l.account, amount: l.amount, at };
+      const row = { ...r, hash: rowHash(this.chainKey, this.head.hash, r) };
+      this.rows.push(row);
+      this.head = { n: row.n, hash: row.hash };
+    }
+    return "posted";
   }
-  async creditOnce(key: string, merchantId: string, chain: ChainId, token: string, symbol: string, amount: bigint) {
-    if (this.credits.has(key)) return false;
-    this.credits.add(key);
-    await this.adjust(merchantId, chain, token, symbol, amount, 0n);
-    return true;
+  async allBalances() {
+    return [...this.bal.entries()].map(([k, v]) => ({ merchantId: k.split("|")[0] as string, chain: v.chain, token: v.token, available: v.available, reserved: v.reserved }));
+  }
+  async ledgerHead() {
+    return this.head;
+  }
+  async verifyLedger(anchor?: LedgerHead) {
+    return verifyLedger({ key: this.chainKey, head: this.head, balances: await this.allBalances(), pages: async (after) => this.rows.filter((r) => r.n > after).slice(0, 5000), ...(anchor ? { anchor } : {}) });
+  }
+  /** Tests only: what an attacker with access to memory could do. */
+  tamper(fn: (rows: LedgerRow[], balances: Map<string, Balance>) => void) {
+    fn(this.rows, this.bal);
   }
   async setTopUpAddress(k: string, m: string) {
     this.topups.set(k, m);
@@ -192,10 +221,33 @@ create table if not exists recieve_destinations (id text primary key, merchant_i
 create table if not exists recieve_payouts (id text primary key, merchant_id text not null, status text not null, amount_cents bigint not null, created_at timestamptz not null, version integer not null, data jsonb not null);
 create table if not exists recieve_balances (merchant_id text not null, chain text not null, token text not null, symbol text not null, available numeric(78,0) not null check (available >= 0), reserved numeric(78,0) not null check (reserved >= 0), primary key (merchant_id, chain, token));
 create table if not exists recieve_credits (key text primary key, merchant_id text not null, amount numeric(78,0) not null, created_at timestamptz not null default now());
+create table if not exists recieve_journals (key text primary key, kind text not null, at timestamptz not null);
+create table if not exists recieve_ledger (n bigint primary key, journal text not null, kind text not null, merchant_id text not null, chain text not null, token text not null, symbol text not null, account text not null, amount numeric(78,0) not null, at timestamptz not null, hash text not null);
+create index if not exists recieve_ledger_journal on recieve_ledger (journal);
+create table if not exists recieve_ledger_head (id integer primary key check (id = 1), n bigint not null, hash text not null);
+insert into recieve_ledger_head (id, n, hash) values (1, 0, 'genesis') on conflict (id) do nothing;
+insert into recieve_journals (key, kind, at) select key, 'top-up', created_at from recieve_credits on conflict (key) do nothing;
 create table if not exists recieve_topups (chain_key text primary key, merchant_id text not null, sealed text not null);
 create table if not exists recieve_approval_keys (merchant_id text primary key, hash text not null);
 create table if not exists recieve_payout_idem (key text primary key, value text not null)
 `;
+
+/**
+ * The database itself refuses to change or remove ledger rows and journal
+ * keys, whoever asks. (Separate roles, in docs/sql/recieve-roles.sql, stop the
+ * app's own login from dropping these.)
+ */
+export const LEDGER_GUARDS = [
+  `create or replace function recieve_append_only() returns trigger language plpgsql as $f$ begin raise exception 'the ledger is append-only: % on % refused', tg_op, tg_table_name; end $f$`,
+  ...["recieve_ledger", "recieve_journals"].flatMap((t) => [
+    `drop trigger if exists ${t}_frozen on ${t}`,
+    `create trigger ${t}_frozen before update or delete on ${t} for each row execute function recieve_append_only()`,
+    `drop trigger if exists ${t}_no_truncate on ${t}`,
+    `create trigger ${t}_no_truncate before truncate on ${t} for each statement execute function recieve_append_only()`,
+  ]),
+];
+
+const SHORT = Symbol("short");
 
 export class SqlPayoutStore implements PayoutStore {
   constructor(
@@ -210,6 +262,7 @@ export class SqlPayoutStore implements PayoutStore {
   }
   async migrate() {
     for (const stmt of PAYOUT_SCHEMA.split(";").map((x) => x.trim()).filter(Boolean)) await this.db.query(stmt);
+    for (const stmt of LEDGER_GUARDS) await this.db.query(stmt);
   }
   async putDestination(d: Destination) {
     await this.db.query(`insert into recieve_destinations (id, merchant_id, data) values ($1, $2, $3::jsonb) on conflict (id) do update set data = excluded.data`, [d.id, d.merchantId, this.box(d, `destination:${d.merchantId}:${d.id}`)]);
@@ -246,35 +299,112 @@ export class SqlPayoutStore implements PayoutStore {
     const r = await this.db.query<{ chain: ChainId; token: string; symbol: string; available: string; reserved: string }>(`select chain, token, symbol, available::text as available, reserved::text as reserved from recieve_balances where merchant_id = $1`, [merchantId]);
     return r.rows.map((x) => ({ chain: x.chain, token: x.token, symbol: x.symbol, available: BigInt(x.available), reserved: BigInt(x.reserved) }));
   }
-  async adjust(merchantId: string, chain: ChainId, token: string, symbol: string, dA: bigint, dR: bigint) {
-    // A guarded update: applies only while both sides stay non-negative, in one statement.
-    // (An insert-or-update can't do this: Postgres checks the proposed new row's
-    // constraints before it notices the existing row, so any debit would be refused.)
-    const r = await this.db.query(
-      `update recieve_balances set available = available + $4::numeric, reserved = reserved + $5::numeric
-        where merchant_id = $1 and chain = $2 and token = $3 and available + $4::numeric >= 0 and reserved + $5::numeric >= 0`,
-      [merchantId, chain, token.toLowerCase(), dA.toString(), dR.toString()],
-    );
-    if ((r.affectedRows ?? r.rowCount ?? 0) === 1) return true;
-    if (dA < 0n || dR < 0n) return false; // a debit against a missing or short balance
-    await this.db.query(
-      `insert into recieve_balances (merchant_id, chain, token, symbol, available, reserved) values ($1, $2, $3, $4, $5::numeric, $6::numeric)
-       on conflict (merchant_id, chain, token) do update set available = recieve_balances.available + $5::numeric, reserved = recieve_balances.reserved + $6::numeric`,
-      [merchantId, chain, token.toLowerCase(), symbol, dA.toString(), dR.toString()],
-    );
-    return true;
+  /** The key for the ledger's hash chain: derived from the data key, so it isn't in the database. */
+  private get chainKey() {
+    return this.sealer.tag("recieve ledger chain v1");
   }
-  async creditOnce(key: string, merchantId: string, chain: ChainId, token: string, symbol: string, amount: bigint) {
-    return this.db.transaction(async (tx) => {
-      const r = await tx.query(`insert into recieve_credits (key, merchant_id, amount) values ($1, $2, $3::numeric) on conflict (key) do nothing`, [this.sealer.tag(key), merchantId, amount.toString()]);
-      if ((r.affectedRows ?? r.rowCount ?? 0) !== 1) return false;
-      await tx.query(
-        `insert into recieve_balances (merchant_id, chain, token, symbol, available, reserved) values ($1, $2, $3, $4, $5::numeric, 0)
-         on conflict (merchant_id, chain, token) do update set available = recieve_balances.available + $5::numeric`,
-        [merchantId, chain, token.toLowerCase(), symbol, amount.toString()],
+  async post(j: Journal): Promise<PostResult> {
+    checkJournal(j);
+    const token = j.token.toLowerCase();
+    const dA = j.legs.find((l) => l.account === "available")?.amount ?? 0n;
+    const dR = j.legs.find((l) => l.account === "reserved")?.amount ?? 0n;
+    try {
+      return await this.db.transaction(async (tx) => {
+        // Top-up keys are the same keyed hashes the old credits table used, so nothing credited before is credited again.
+        const ins = await tx.query(`insert into recieve_journals (key, kind, at) values ($1, $2, now()) on conflict (key) do nothing`, [this.sealer.tag(j.key), j.kind]);
+        if ((ins.affectedRows ?? ins.rowCount ?? 0) !== 1) return "duplicate" as const;
+        if (dA !== 0n || dR !== 0n) {
+          // A guarded update: applies only while both sides stay non-negative, in one statement.
+          const r = await tx.query(
+            `update recieve_balances set available = available + $4::numeric, reserved = reserved + $5::numeric
+              where merchant_id = $1 and chain = $2 and token = $3 and available + $4::numeric >= 0 and reserved + $5::numeric >= 0`,
+            [j.merchantId, j.chain, token, dA.toString(), dR.toString()],
+          );
+          if ((r.affectedRows ?? r.rowCount ?? 0) !== 1) {
+            if (dA < 0n || dR < 0n) throw SHORT; // a debit against a missing or short balance
+            await tx.query(
+              `insert into recieve_balances (merchant_id, chain, token, symbol, available, reserved) values ($1, $2, $3, $4, $5::numeric, $6::numeric)
+               on conflict (merchant_id, chain, token) do update set available = recieve_balances.available + $5::numeric, reserved = recieve_balances.reserved + $6::numeric`,
+              [j.merchantId, j.chain, token, j.symbol, dA.toString(), dR.toString()],
+            );
+          }
+        }
+        await this.appendRows(tx, j);
+        return "posted" as const;
+      });
+    } catch (err) {
+      if (err === SHORT) return "short";
+      throw err;
+    }
+  }
+  /** Adds a journal's legs to the end of the chain. The head row is locked, so the chain has one order. */
+  private async appendRows(tx: SqlClient, j: Journal) {
+    const h = await tx.query<{ n: string | number; hash: string }>(`select n, hash from recieve_ledger_head where id = 1 for update`);
+    let head: LedgerHead = { n: Number(h.rows[0]!.n), hash: h.rows[0]!.hash };
+    const at = new Date();
+    for (const l of j.legs) {
+      const r = { n: head.n + 1, journal: this.sealer.tag(j.key), kind: j.kind, merchantId: j.merchantId, chain: j.chain, token: j.token.toLowerCase(), symbol: j.symbol, account: l.account, amount: l.amount, at };
+      const hash = rowHash(this.chainKey, head.hash, r);
+      await tx.query(`insert into recieve_ledger (n, journal, kind, merchant_id, chain, token, symbol, account, amount, at, hash) values ($1, $2, $3, $4, $5, $6, $7, $8, $9::numeric, $10, $11)`, [r.n, r.journal, r.kind, r.merchantId, r.chain, r.token, r.symbol, r.account, l.amount.toString(), at.toISOString(), hash]);
+      head = { n: r.n, hash };
+    }
+    await tx.query(`update recieve_ledger_head set n = $1, hash = $2 where id = 1`, [head.n, head.hash]);
+  }
+  async allBalances() {
+    const r = await this.db.query<{ merchant_id: string; chain: ChainId; token: string; available: string; reserved: string }>(`select merchant_id, chain, token, available::text as available, reserved::text as reserved from recieve_balances`);
+    return r.rows.map((x) => ({ merchantId: x.merchant_id, chain: x.chain, token: x.token, available: BigInt(x.available), reserved: BigInt(x.reserved) }));
+  }
+  async ledgerHead() {
+    const r = await this.db.query<{ n: string | number; hash: string }>(`select n, hash from recieve_ledger_head where id = 1`);
+    return { n: Number(r.rows[0]!.n), hash: r.rows[0]!.hash };
+  }
+  async verifyLedger(anchor?: LedgerHead) {
+    const pages = async (after: number) => {
+      const r = await this.db.query<{ n: string | number; journal: string; kind: LedgerRow["kind"]; merchant_id: string; chain: ChainId; token: string; symbol: string; account: LedgerRow["account"]; amount: string; at: Date | string; hash: string }>(
+        `select n, journal, kind, merchant_id, chain, token, symbol, account, amount::text as amount, at, hash from recieve_ledger where n > $1 order by n limit 5000`,
+        [after],
       );
-      return true;
-    });
+      return r.rows.map((x) => ({ n: Number(x.n), journal: x.journal, kind: x.kind, merchantId: x.merchant_id, chain: x.chain, token: x.token, symbol: x.symbol, account: x.account, amount: BigInt(x.amount), at: new Date(x.at), hash: x.hash }));
+    };
+    return verifyLedger({ key: this.chainKey, head: await this.ledgerHead(), balances: await this.allBalances(), pages, ...(anchor ? { anchor } : {}) });
+  }
+  /**
+   * Balances that existed before the ledger: one opening journal for each
+   * difference between the balances and the ledger, so the two agree again.
+   * Dry run by default: returns what it would write and writes nothing.
+   */
+  async openFromBalances(apply = false): Promise<Journal[]> {
+    const owed = new Map<string, bigint>();
+    for (let after = 0; ; ) {
+      const r = await this.db.query<{ n: string | number; merchant_id: string; chain: string; token: string; account: string; amount: string }>(`select n, merchant_id, chain, token, account, amount::text as amount from recieve_ledger where n > $1 order by n limit 5000`, [after]);
+      if (r.rows.length === 0) break;
+      for (const x of r.rows) {
+        if (OWED.includes(x.account as LedgerRow["account"])) owed.set(`${x.merchant_id}|${x.chain}|${x.token}|${x.account}`, (owed.get(`${x.merchant_id}|${x.chain}|${x.token}|${x.account}`) ?? 0n) + BigInt(x.amount));
+        after = Number(x.n);
+      }
+    }
+    const symbols = await this.db.query<{ merchant_id: string; chain: string; token: string; symbol: string }>(`select merchant_id, chain, token, symbol from recieve_balances`);
+    const out: Journal[] = [];
+    for (const b of await this.allBalances()) {
+      const legs = (["available", "reserved"] as const)
+        .map((account) => ({ account, amount: b[account] - (owed.get(`${b.merchantId}|${b.chain}|${b.token}|${account}`) ?? 0n) }))
+        .filter((l) => l.amount !== 0n);
+      if (legs.length === 0) continue;
+      const total = legs.reduce((s, l) => s + l.amount, 0n);
+      const symbol = symbols.rows.find((x) => x.merchant_id === b.merchantId && x.chain === b.chain && x.token === b.token)?.symbol ?? "";
+      out.push({ key: `opening:${b.merchantId}:${b.chain}:${b.token}:${legs.map((l) => l.amount).join(":")}`, kind: "opening", merchantId: b.merchantId, chain: b.chain, token: b.token, symbol, legs: total === 0n ? legs : [...legs, { account: "opening", amount: -total }] });
+    }
+    if (apply) {
+      for (const j of out) {
+        checkJournal(j);
+        // The balances already hold these amounts: only the ledger is written.
+        await this.db.transaction(async (tx) => {
+          await tx.query(`insert into recieve_journals (key, kind, at) values ($1, $2, now())`, [this.sealer.tag(j.key), j.kind]);
+          await this.appendRows(tx, j);
+        });
+      }
+    }
+    return out;
   }
   async setTopUpAddress(k: string, m: string) {
     await this.db.query(`insert into recieve_topups (chain_key, merchant_id, sealed) values ($1, $2, $3) on conflict do nothing`, [this.sealer.tag(k), m, this.sealer.seal(k, `topup:${m}:${this.sealer.tag(k)}`)]);
@@ -414,7 +544,7 @@ export class PayoutService {
     for (const s of t.senders) if (await this.ports.screening.isFlagged(chain, s)) return "ignored";
     const cents = unitsToCentsFloor(t.amount, token.decimals);
     if (t.depth < confirmationsFor(chain, cents)) return "pending";
-    const fresh = await this.store.creditOnce(`${chain}:${t.txHash.toLowerCase()}:${t.logIndex}`, merchantId, chain, token.address, token.symbol, t.amount);
+    const fresh = (await this.store.post(journal.topUp(`${chain}:${t.txHash.toLowerCase()}:${t.logIndex}`, merchantId, chain, token.address, token.symbol, t.amount))) === "posted";
     if (fresh) await this.emit(merchantId, "balance.credited", { chain, symbol: token.symbol, amount: t.amount.toString(), tx_hash: t.txHash });
     return fresh ? "credited" : "ignored";
   }
@@ -462,7 +592,7 @@ export class PayoutService {
     if (day + cents > this.cfg.dailyMaxCents) throw new EngineError("INVALID_REQUEST", "this would pass the 24-hour payout limit");
     if (!this.cfg.hotWallets[dest.chain]) throw new EngineError("INVALID_REQUEST", "payouts on this network aren't available right now");
     // Reserve first: refuses atomically if the balance doesn't cover it.
-    if (!(await this.store.adjust(m.id, dest.chain, token.address, token.symbol, -amount, amount))) throw new EngineError("INVALID_REQUEST", "not enough available balance");
+    if ((await this.store.post(journal.reserve({ id, merchantId: m.id, chain: dest.chain, token: token.address, symbol: token.symbol, amount }))) !== "posted") throw new EngineError("INVALID_REQUEST", "not enough available balance");
     const p: Payout = {
       id,
       merchantId: m.id,
@@ -527,7 +657,7 @@ export class PayoutService {
     if (st.value.status !== "pending_approval" && !(st.value.status === "queued" && st.value.hashes.length === 0)) throw new EngineError("INVALID_REQUEST", "this payout can no longer be cancelled");
     const p = { ...st.value, status: "cancelled" as const };
     await this.store.savePayout(p, st.version);
-    await this.store.adjust(p.merchantId, p.chain, p.token, p.symbol, p.amount, -p.amount);
+    await this.store.post(journal.release(p));
     return p;
   }
 
@@ -575,15 +705,17 @@ export class PayoutService {
               continue;
             }
             p.attempts++;
-            if (p.attempts >= this.cfg.maxSignerAttempts) await this.fail(p);
+            if (p.attempts >= this.cfg.maxSignerAttempts) p.status = "failed";
           }
+          // The status is saved before the money is released, so a payout that loses a race can't be both sent and refunded.
           await this.store.savePayout(p, st.version);
+          if (p.status === "failed") await this.failed(p);
         } else if (p.status === "sent") {
           const hot = this.cfg.hotWallets[p.chain] as string;
           if (evaluateForward(plan, hot, p.hashes, p.transfers) === "settled") {
             p.status = "confirmed";
             await this.store.savePayout(p, st.version);
-            await this.store.adjust(p.merchantId, p.chain, p.token, p.symbol, 0n, -p.amount);
+            await this.store.post(journal.sent(p));
             await this.emit(p.merchantId, "payout.sent", { payout_id: p.id, chain: p.chain, to: p.to, amount: p.amount.toString(), symbol: p.symbol, tx_hash: p.hashes[0], reference: p.reference });
           }
         }
@@ -593,9 +725,8 @@ export class PayoutService {
     }
   }
 
-  private async fail(p: Payout) {
-    p.status = "failed";
-    await this.store.adjust(p.merchantId, p.chain, p.token, p.symbol, p.amount, -p.amount);
+  private async failed(p: Payout) {
+    await this.store.post(journal.release(p));
     await this.emit(p.merchantId, "payout.failed", { payout_id: p.id, reason: "the payout could not be sent; the amount is back in your balance", reference: p.reference });
   }
 

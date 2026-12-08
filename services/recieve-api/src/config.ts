@@ -39,6 +39,18 @@ export type Config = {
   tunnels: Partial<Record<ChainId, string>>;
   /** Your own chain nodes per chain (comma separated, tried in order). Unset chains use public nodes. */
   rpcs: Partial<Record<ChainId, string[]>>;
+  /**
+   * Nodes for reconciliation, which asks what Recieve's own addresses hold.
+   * Kept apart from the watching nodes so those never learn our addresses;
+   * point these at nodes you run. RECIEVE_RECONCILE_RPC_<CHAIN>, comma separated.
+   */
+  reconcileRpcs: Partial<Record<ChainId, string[]>>;
+  /** Decoy API key ids (RECIEVE_DECOY_KEY_IDS): any use pauses money going out. Make them with: recieve decoy-key new */
+  decoyKeyIds: string[];
+  /** Run schema changes at start (RECIEVE_DB_MIGRATE, default on). Off when the server has its own restricted login. */
+  migrate: boolean;
+  /** The ledger's head as kept off this machine (RECIEVE_LEDGER_ANCHOR, "<row>:<hash>" from: recieve ledger head). */
+  ledgerAnchor?: string;
   /** Random wait before a company's payments are paid out together, in seconds. */
   forwardDelaySeconds: [number, number] | null;
   /**
@@ -160,6 +172,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     hotWallets,
     vaultXpubs,
     rpcs: Object.fromEntries(Object.entries(per("RECIEVE_RPC")).map(([c, v]) => [c, v.split(",").map((u) => u.trim()).filter((u) => /^https?:\/\//.test(u))])),
+    migrate: env.RECIEVE_DB_MIGRATE !== "0",
+    decoyKeyIds: (env.RECIEVE_DECOY_KEY_IDS ?? "").split(",").map((x) => x.trim()).filter((x) => /^[A-Za-z0-9]{12}$/.test(x)),
+    ...(env.RECIEVE_LEDGER_ANCHOR?.trim() ? { ledgerAnchor: env.RECIEVE_LEDGER_ANCHOR.trim() } : {}),
+    reconcileRpcs: Object.fromEntries(Object.entries(per("RECIEVE_RECONCILE_RPC")).map(([c, v]) => [c, v.split(",").map((u) => u.trim()).filter((u) => /^https?:\/\//.test(u))])),
     forwardDelaySeconds: (() => {
       const v = env.RECIEVE_FORWARD_DELAY_SECONDS?.trim();
       if (!v) return null;
@@ -206,4 +222,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       };
     })(),
   };
+}
+
+/** "<row>:<hash>" as printed by `recieve ledger head`. */
+export function parseAnchor(v: string | undefined): { n: number; hash: string } | null {
+  const m = v ? /^(\d+):([0-9a-f]{64}|genesis)$/.exec(v.trim()) : null;
+  if (v && !m) throw new Error("a ledger anchor is <row number>:<hash>, as printed by: recieve ledger head");
+  return m ? { n: Number(m[1]), hash: m[2] as string } : null;
 }

@@ -139,6 +139,31 @@ All **Built**. The checkout page is served by the API with `frame-ancestors` set
 - **Built:** settlement changes refuse invalid and look-alike addresses and can't receive for 24 hours.
 - **Built:** every sign-in, refusal and change is emailed (when SMTP is set) and written to an encrypted activity log. Tests: `admin.test.ts` (server, with a software passkey) and `apps/recieve-admin/e2e` (browser, with a virtual authenticator).
 
+## 8. The books (money foundations)
+
+- **Built: an append-only ledger.** Every movement of a merchant's money that Recieve holds is a journal of two or more legs adding to zero (`packages/recieve-engine/src/ledger.ts`): top-up in, payout reserved, released or sent. Each journal has a key, so a retry never posts twice. The database refuses to update, delete or empty ledger rows and journal keys (a trigger), whoever asks. Balances are a cache written in the same transaction; reserving refuses to go below zero in the same step.
+- **Built: a keyed hash chain.** Each ledger row carries an HMAC over the previous row's hash and its own contents, keyed from the data key, so it isn't in the database. Rewriting, dropping or reordering a row breaks the chain, and nobody without the key can rebuild it. Once a day the latest row and hash are emailed to every owner (`Recieve ledger checkpoint`). Kept off the server and set as `RECIEVE_LEDGER_ANCHOR`, the checkpoint proves later that nothing before it was rewritten, even by someone holding the key.
+- **Built: separate database logins** (`docs/sql/recieve-roles.sql`). The owner login runs `recieve migrate`. The server runs with `RECIEVE_DB_MIGRATE=0` as a login that can add and read ledger rows but can't change, remove or unguard them. It refuses to start if the guards are missing or switched off, and in production it warns if its login could change ledger rows.
+- **Built: reconciliation every 10 minutes** (`reconcile.ts`). It checks the chain of hashes and the checkpoint, that every journal balances, that nothing owed went below zero, and that balances match the ledger exactly. Then, at a settled block, it checks that Recieve's own addresses hold at least what Recieve owes merchants of each token. Every configured node is asked and they must agree. Balances are read only from nodes named in `RECIEVE_RECONCILE_RPC_<CHAIN>` (ideally your own), so the watching nodes still never learn Recieve's addresses.
+- **Built: the outflow pause** (`outflows.ts`). Any difference, a broken chain, a decoy key or one owner (with a passkey touch) stops all money going out. Every request to the signer is then answered "not yet", so payments and payouts wait rather than fail, and money coming in is still recorded. Lifting it takes two different owners, each with a passkey touch, within an hour of each other. Every owner is emailed both ways. The switch is encrypted and versioned: an old "not paused" record copied back, or an unreadable one, reads as paused.
+- **Built: decoy keys** (`recieve decoy-key new`, `RECIEVE_DECOY_KEY_IDS`). These are real-looking secret keys that belong to no project. Plant them where a thief would look. Any use pauses money going out and tells every owner, while the caller gets the same "invalid API key" as any wrong key.
+- **Not covered by encryption:** balance and payout amounts are plain numbers so the database can add them up. A database writer can change them, but the ledger check catches a changed balance within one reconciliation, and the pause stops money moving.
+
+### What the signer must do (it runs on its own machine, outside this repository)
+
+The server can ask the signer for nothing it couldn't refuse. Before real money, the signer needs:
+
+1. **Its own emergency stop.** Any one owner can turn it on with a passkey. Turning it off takes two different owners. While on, it signs nothing.
+2. **Refusals that no request can lift.** It never signs:
+   - contract upgrades
+   - ownership or admin changes
+   - token approvals or permits, apart from the exact swap approvals it builds itself
+   - transactions valid for longer than a few minutes
+3. **Independent checks.** It decodes every transaction itself and simulates it against its own node before signing. It refuses anything whose decoded effect differs from the request: recipient, amount, token, or anything going anywhere else.
+4. **Its own limits.** Per payout and per day, kept on its own machine. Over the limit it holds the request for a person's passkey approval, whatever the server's balances say.
+5. **Decoy keys of its own.** A decoy request key that, if ever used, turns its emergency stop on.
+6. **Its own append-only log**, hash chained and copied off the machine.
+
 ## Open items
 
 - **External audits** of the router contract and the signer policy before any mainnet funds.
