@@ -11,6 +11,7 @@
  *   pnpm recieve owner add --email you@example.com
  *   pnpm recieve decoy-key new
  *   pnpm recieve ledger verify | head | open [--apply]
+ *   pnpm recieve backup --out <file>   /   pnpm recieve restore <file> --into <url>
  *
  * It uses the same settings as the server (DATABASE_URL or RECIEVE_DATA_DIR,
  * RECIEVE_DATA_KEY, RECIEVE_PEPPER). With a local data folder, stop the server
@@ -20,10 +21,11 @@ import { randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
 import type { ChainId } from "@recieve/core";
 import { issueApiKey } from "@recieve/core";
-import { RecieveEngine, type EnginePorts } from "@recieve/engine";
+import { AesGcmSealer, RecieveEngine, SqlPayoutStore, type EnginePorts } from "@recieve/engine";
+import { backup, parseBackupKeys, restore } from "./backup.js";
 import { loadConfig, parseAnchor } from "./config.js";
 import { AccountStore } from "./accounts.js";
-import { openRuntime } from "./runtime.js";
+import { openRuntime, pgClient } from "./runtime.js";
 import { addOwner, newEnrollLink, resetBackup } from "./owner.js";
 
 const USAGE = `usage:
@@ -41,7 +43,11 @@ const USAGE = `usage:
   recieve decoy-key new [--test]              a key that pauses money going out if anyone uses it
   recieve ledger verify [--anchor <n>:<hash>]  checks the ledger end to end
   recieve ledger head                          the ledger's latest row and hash, to keep off this machine
-  recieve ledger open [--apply]                opening entries for balances older than the ledger (dry run unless --apply)`;
+  recieve ledger open [--apply]                opening entries for balances older than the ledger (dry run unless --apply)
+  recieve backup-key new [--id b2]             a key for encrypting backups (RECIEVE_BACKUP_KEY); keep a copy off the server
+  recieve backup --out <file>                  an encrypted backup of the database, with its ledger head and row counts
+  recieve restore <file> --into <empty database url>
+                                               restores, then checks every row count and the whole ledger against the backup`;
 
 async function main(argv: string[]): Promise<number> {
   const [group, cmd, ...rest] = argv;
@@ -50,6 +56,46 @@ async function main(argv: string[]): Promise<number> {
     const { values } = parseArgs({ args: rest, options: { id: { type: "string", default: `k${Date.now().toString(36)}` } } });
     console.log(`${values.id}:${randomBytes(32).toString("base64")}`);
     console.error("Put this first in RECIEVE_DATA_KEY (comma separated, newest first). Keep older keys listed until every record has been rewritten.");
+    return 0;
+  }
+  if (group === "backup-key" && cmd === "new") {
+    const { values } = parseArgs({ args: rest, options: { id: { type: "string", default: `b${Date.now().toString(36)}` } } });
+    console.log(`${values.id}:${randomBytes(32).toString("base64")}`);
+    console.error("Put this first in RECIEVE_BACKUP_KEY (comma separated, newest first) where backups are made and restored. Keep a copy somewhere that isn't this server and isn't with the backups: without it no backup can be read.");
+    return 0;
+  }
+  if (group === "backup") {
+    const cfg = loadConfig();
+    const { values } = parseArgs({ args: [cmd ?? "", ...rest].filter(Boolean), options: { out: { type: "string" } } });
+    const keys = parseBackupKeys(process.env.RECIEVE_BACKUP_KEY);
+    if (!cfg.databaseUrl || !values.out || !keys[0]) {
+      console.error("backup needs DATABASE_URL, RECIEVE_BACKUP_KEY and --out <file>");
+      return 2;
+    }
+    const m = await backup({ url: cfg.databaseUrl, key: keys[0], out: values.out });
+    const total = Object.values(m.rows).reduce((a, b) => a + b, 0);
+    console.log(`Backup written to ${values.out}: ${Object.keys(m.rows).length} tables, ${total} rows, ledger at row ${m.ledger.n}. Encrypted with backup key ${keys[0][0]}.`);
+    return 0;
+  }
+  if (group === "restore") {
+    const cfg = loadConfig();
+    const { values, positionals } = parseArgs({ args: [cmd ?? "", ...rest].filter(Boolean), options: { into: { type: "string" } }, allowPositionals: true });
+    const keys = parseBackupKeys(process.env.RECIEVE_BACKUP_KEY);
+    const file = positionals[0];
+    if (!file || !values.into || keys.length === 0) {
+      console.error("restore needs RECIEVE_BACKUP_KEY, a backup file and --into <empty database url>");
+      return 2;
+    }
+    const m = await restore({ file, keys, into: values.into });
+    console.log(`Restored ${Object.keys(m.rows).length} tables from the backup made ${m.createdAt}; every row count matches.`);
+    // The ledger, end to end, up to the head recorded when the backup was made. Needs the same data keys.
+    const db = pgClient(values.into);
+    const problems = await new SqlPayoutStore(db, new AesGcmSealer(cfg.dataKeys)).verifyLedger(m.ledger);
+    if (problems.length) {
+      for (const p of problems) console.log(`problem: ${p}`);
+      return 1;
+    }
+    console.log(`The restored ledger checks out: ${m.ledger.n} rows, every journal balanced, balances match, and its last row matches the backup's head.`);
     return 0;
   }
   if (group === "migrate") {

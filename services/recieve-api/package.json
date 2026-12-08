@@ -11,7 +11,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "recieve": "tsx src/cli.ts",
     "gateway": "tsx src/gateway-main.ts",
-    "load:shield": "tsx load/shield-load.ts"
+    "load:shield": "tsx load/shield-load.ts",
+    "drill:pause": "tsx drills/pause-drill.ts"
   },
   "dependencies": {
     "@recieve/chain": "workspace:*",

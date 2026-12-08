@@ -11,8 +11,11 @@ import { sqlCounter } from "./adapters.js";
 import { OwnerStore } from "./owner.js";
 import type { Config } from "./config.js";
 
-export function pgClient(url: string): SqlClient {
+export function pgClient(url: string): SqlClient & { end(): Promise<void> } {
   const pool = new pg.Pool({ connectionString: url, max: 10 });
+  // An idle connection the database drops (a restart, a failover, a killed session) is replaced on the next query.
+  // Without this handler Node treats it as an uncaught error and the whole server stops.
+  pool.on("error", (e) => console.error("[recieve] a database connection was dropped; it will be replaced:", e.message));
   const wrap = (q: { query: pg.Pool["query"] }): SqlClient => ({
     query: (text, params) => q.query(text, params as unknown[]) as never,
     transaction: async (fn) => {
@@ -30,7 +33,7 @@ export function pgClient(url: string): SqlClient {
       }
     },
   });
-  return wrap(pool);
+  return { ...wrap(pool), end: () => pool.end() };
 }
 
 export function pgliteClient(db: PGlite): SqlClient {

@@ -1,5 +1,6 @@
-import { api } from "../api";
-import { Empty, ago, money, useLoad, when } from "../ui";
+import { useState } from "react";
+import { api, type Outflows } from "../api";
+import { Button, Dialog, Empty, Field, ago, money, useLoad, useStepUp, useToast, when } from "../ui";
 
 export function Overview() {
   const { data, error } = useLoad(() => api.overview());
@@ -14,6 +15,8 @@ export function Overview() {
           <p className="muted">All your projects, live. Refreshes on its own.</p>
         </div>
       </header>
+
+      <StopSwitch />
 
       <section className="stats" aria-label="Totals">
         <div className="stat">
@@ -141,3 +144,103 @@ export function Activity() {
 }
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/**
+ * The stop switch. Any one owner can stop every payout, refund and forward at once with a passkey
+ * touch; money coming in is still recorded. Lifting it takes both owners.
+ */
+function StopSwitch() {
+  const { data, reload } = useLoad(() => api.outflows().catch(() => null));
+  const stepUp = useStepUp();
+  const toast = useToast();
+  const [asking, setAsking] = useState(false);
+  if (!data) return null;
+  const s: Outflows = data;
+  if (!s.paused) {
+    return (
+      <section className="panel">
+        <div className="panel-head">
+          <h2 className="h2">Money going out</h2>
+          <Button kind="danger" className="btn-sm" onClick={() => setAsking(true)}>
+            Stop all money going out
+          </Button>
+        </div>
+        <p className="muted small">Flowing normally. If a key may have leaked or something looks wrong, stop it first and look second. Payments coming in keep being recorded.</p>
+        {asking ? <PauseDialog onClose={() => setAsking(false)} onDone={() => (setAsking(false), void reload())} /> : null}
+      </section>
+    );
+  }
+  return (
+    <section className="panel" aria-live="polite">
+      <div className="notice tone-bad">
+        <strong>All money going out is stopped.</strong> {s.reason}
+        <span className="block small">
+          {[s.since ? `Since ${when(s.since)}` : "", s.by ? `by ${s.by}` : ""].filter(Boolean).join(" ")}
+          {s.since || s.by ? ". " : ""}Payouts wait in line; payments coming in are still recorded.
+        </span>
+      </div>
+      <div className="row" style={{ marginTop: 12 }}>
+        <span className="muted small grow">
+          {s.waitingOn.length ? `${s.waitingOn.join(", ")} asked to start it again. A second owner needs to confirm within the hour.` : "Starting it again needs both owners, each with their own passkey, within an hour."}
+        </span>
+        <Button
+          kind="black"
+          className="btn-sm"
+          onClick={() =>
+            stepUp({
+              title: "Start money going out again?",
+              detail: "Only once you know what happened and it is fixed. Waiting payouts go out on the next run.",
+              confirm: "Confirm",
+              run: async (proof) => {
+                const r = await api.resumeOutflows(proof);
+                toast(r.paused ? "Noted. The other owner needs to confirm too." : "Money going out has started again.");
+                await reload();
+              },
+            })
+          }
+        >
+          Start it again
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+function PauseDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const stepUp = useStepUp();
+  const toast = useToast();
+  const [reason, setReason] = useState("");
+  return (
+    <Dialog title="Stop all money going out" onClose={onClose}>
+      <form
+        className="stack"
+        onSubmit={(e) => {
+          e.preventDefault();
+          stepUp({
+            title: "Stop all money going out?",
+            detail: "Every payout, refund and forward stops at once, on every server. Starting again needs both owners.",
+            confirm: "Stop it",
+            danger: true,
+            run: async (proof) => {
+              await api.pauseOutflows(reason.trim(), proof);
+              toast("All money going out is stopped.");
+              onDone();
+            },
+          });
+        }}
+      >
+        <Field label="Why" hint="A few words for the other owner and the activity log.">
+          {(id, d) => <input id={id} aria-describedby={d} className="input" value={reason} minLength={3} maxLength={300} onChange={(e) => setReason(e.target.value)} required autoFocus />}
+        </Field>
+        <div className="row end">
+          <Button type="button" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button kind="danger" disabled={reason.trim().length < 3}>
+            Continue
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}

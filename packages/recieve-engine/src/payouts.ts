@@ -451,7 +451,18 @@ export type PayoutConfig = {
   /** Payouts at or above this need the approval key. */
   approvalAboveCents: number;
   maxSignerAttempts: number;
+  /** Told of every event sent to a merchant, so owners can be alerted too. */
+  onEvent?: (merchantId: string, type: WebhookEventType, data: Record<string, unknown>) => void;
+  /** Told of a payout far above what this project usually sends. */
+  onUnusual?: (u: { merchantId: string; payoutId: string; cents: number; usualCents: number | null; chain: ChainId; to: string }) => void;
 };
+
+/** Far above usual: more than three times the project's largest recent payout (and at least $500), or a first payout of $1,000 or more. */
+export function unusualPayout(cents: number, recentCents: number[]): { usualCents: number | null } | null {
+  if (recentCents.length === 0) return cents >= 100_000 ? { usualCents: null } : null;
+  const usual = Math.max(...recentCents);
+  return cents >= 50_000 && cents > 3 * usual ? { usualCents: usual } : null;
+}
 
 export const DEFAULT_PAYOUT_LIMITS = { maxPayoutCents: 5_000_000, minPayoutCents: 100, dailyMaxCents: 20_000_000, approvalAboveCents: 100_000, maxSignerAttempts: 5 } as const;
 
@@ -611,7 +622,10 @@ export class PayoutService {
       attempts: 0,
       transfers: [],
     };
+    const recent = (await this.store.payoutsFor(m.id, 20)).filter((x) => !["failed", "cancelled"].includes(x.status)).map((x) => x.amountCents);
     await this.store.savePayout(p, null);
+    const odd = unusualPayout(cents, recent);
+    if (odd) this.cfg.onUnusual?.({ merchantId: m.id, payoutId: p.id, cents, usualCents: odd.usualCents, chain: p.chain, to: p.to });
     return p;
   }
 
@@ -735,5 +749,6 @@ export class PayoutService {
     const event: WebhookEvent = { id: this.ports.random.id("evt"), type, created: Math.floor(now.getTime() / 1000), livemode: false, data };
     const o: Outbox = { id: event.id, merchantId, event, attempts: 0, nextAt: now, status: "pending" };
     await this.outbox.appendOutbox([o]);
+    this.cfg.onEvent?.(merchantId, type, data);
   }
 }

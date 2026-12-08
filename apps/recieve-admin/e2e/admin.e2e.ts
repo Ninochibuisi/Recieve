@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
-import { AesGcmSealer, type SqlClient } from "@recieve/engine";
+import { AesGcmSealer, MemoryControlStore, Outflows, type SqlClient } from "@recieve/engine";
 import { chromium, type CDPSession, type Page } from "playwright";
 import { buildAdminServer } from "../../../services/recieve-api/src/admin-server.ts";
 import { addOwner, OwnerAuth, OwnerStore, totp, unbase32 } from "../../../services/recieve-api/src/owner.ts";
@@ -55,7 +55,8 @@ const signer = {
     signerState.decided.push(`${action}:${id}`);
   },
 };
-const admin = buildAdminServer({ signer, approverSite: { origin: ORIGIN, rpId: "localhost" }, engine: h.engine, payouts: h.payouts, auth, owner, publicUrl: "https://pay.example.com", dist: new URL("../dist", import.meta.url).pathname, alertsOn: true });
+const outflows = new Outflows(new MemoryControlStore(), { now: () => new Date(), alert: (subject) => void sent.push(subject) });
+const admin = buildAdminServer({ outflows, signer, approverSite: { origin: ORIGIN, rpId: "localhost" }, engine: h.engine, payouts: h.payouts, auth, owner, publicUrl: "https://pay.example.com", dist: new URL("../dist", import.meta.url).pathname, alertsOn: true });
 await admin.listen({ port: PORT, host: "127.0.0.1" });
 
 // some history: one existing project with checkouts
@@ -237,9 +238,30 @@ try {
     await page.getByText("Nothing to look at").waitFor();
   });
 
+  await step("stop switch: one owner stops all money going out; starting again takes both", async () => {
+    await page.getByRole("link", { name: "Overview" }).first().click();
+    await page.getByRole("heading", { name: "Money going out" }).waitFor();
+    await page.getByRole("button", { name: "Stop all money going out" }).click();
+    await page.getByRole("dialog").getByLabel("Why").fill("drill: a key may have leaked");
+    await confirm("Continue");
+    await confirm("Stop it");
+    await page.getByRole("strong").filter({ hasText: "All money going out is stopped." }).waitFor();
+    assert.equal(await outflows.paused(), true);
+    assert.ok(sent.some((s) => /paused all money going out/.test(s)), "owners were told");
+    await shot(page, "9b-stopped");
+    await page.getByRole("button", { name: "Start it again" }).click();
+    await confirm("Confirm");
+    await page.getByText(/asked to start it again/).waitFor();
+    assert.equal(await outflows.paused(), true, "one owner can't lift it alone");
+    await outflows.voteResume("second-owner@example.com");
+    await page.reload();
+    await page.getByRole("button", { name: "Stop all money going out" }).waitFor();
+    assert.equal(await outflows.paused(), false);
+  });
+
   await step("activity log records everything, with who did it", async () => {
     await page.getByRole("link", { name: "Activity" }).first().click();
-    for (const a of ["Signed in", "First passkey added", "Project added", "API key replaced", "Project paused", "Recovery address changed", "Payout approved", "Customer report closed"]) await page.getByText(a, { exact: true }).first().waitFor();
+    for (const a of ["Signed in", "First passkey added", "Project added", "API key replaced", "Project paused", "Money going out paused", "Recovery address changed", "Payout approved", "Customer report closed"]) await page.getByText(a, { exact: true }).first().waitFor();
     await shot(page, "11-activity");
   });
 

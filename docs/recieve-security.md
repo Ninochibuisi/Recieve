@@ -179,6 +179,19 @@ The server can ask the signer for nothing it couldn't refuse. Before real money,
 
 Limits, plainly: proof of work adds cost, it is not a wall. Dedicated hardware solves 16 bits far faster than a browser; the budget, the failure counts and the shared limits are what stop a determined attacker. Counts are per server, so with N servers a network gets N budgets and an answer can be spent N times. Measured: with two server processes, real sign-in p95 stayed under 21 ms through 5,000 abusive requests a second (build plan M4).
 
+## 10. Operations
+
+**Built** (build plan M7). Details and drills: `recieve-operations.md`.
+
+| Risk | Control | Where |
+| --- | --- | --- |
+| A node provider lies about or invents a payment | A second provider from a different company must hold the same transfer in the same block before money counts; disagreement alerts at once; a live server won't start without one | `witness.ts`, `WitnessGate`. Tests: *a payment counts only once a second provider shows the same log in the same block*, *a witness that is behind or down holds the payment* |
+| Trouble nobody sees | Owner alerts for signer refusals, unusual payouts, new payout addresses, sign-in surges, stalled watchers and held payments; at most one per kind an hour | `alarms.ts`. Tests: `test/alarms.test.ts` |
+| Timed jobs running twice on several servers | One server holds a Postgres advisory lock on its own connection and checks it before every job | `leader.ts`. Tests: `test/leader.test.ts`, also against a real Postgres |
+| Losing or leaking the database | Backups from one snapshot, sealed with AES-256-GCM under a key kept off the server; restore refuses a changed file or a non-empty target, and checks every row count and the ledger | `backup.ts`. Test: *restore drill* |
+| A server stopping when Postgres drops a connection | The pool replaces the connection | `runtime.ts`. Test: *a database connection dropped while idle is replaced* |
+| An owner unable to stop money in an incident | The stop switch on the owner dashboard's Overview, one passkey touch | `screens/home.tsx`. Browser test: *stop switch* |
+
 ## Open items
 
 - **External audits** of the router contract and the signer policy before any mainnet funds.

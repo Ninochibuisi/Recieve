@@ -85,3 +85,14 @@ test("a database used by one kind of server refuses every other kind", async () 
   assert.equal(environmentOf({ livemode: false, sandbox: true }), "sandbox");
   assert.equal(environmentOf({ livemode: false, sandbox: false }), "development");
 });
+
+test("a payment needs a second node provider from a different company", async () => {
+  const { providerOf, witnessProblems } = await import("../src/config.js");
+  assert.equal(providerOf("https://arb-mainnet.g.alchemy.com/v2/x"), "alchemy.com");
+  assert.equal(providerOf("http://127.0.0.1:8545"), "127.0.0.1");
+  const main = { arbitrum: ["https://arb-mainnet.g.alchemy.com/v2/x"], base: ["https://base.publicnode.com"] };
+  assert.deepEqual(witnessProblems(["arbitrum"], main, { arbitrum: ["https://arbitrum.quiknode.pro/y"] }), []);
+  assert.match(witnessProblems(["arbitrum"], main, {}).join(), /no second provider \(RECIEVE_WITNESS_RPC_ARBITRUM\)/);
+  assert.match(witnessProblems(["arbitrum"], main, { arbitrum: ["https://eu.alchemy.com/z"] }).join(), /different company.*alchemy\.com/);
+  assert.equal(witnessProblems(["arbitrum", "base"], main, { arbitrum: ["https://arbitrum.quiknode.pro/y"] }).length, 1, "every watched chain");
+});

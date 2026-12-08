@@ -22,6 +22,7 @@ Senfive is the first merchant. Recieve is built as its own product in this repo 
 | Drop-in embed for any site | `packages/recieve-js` | Done |
 | Public site | `apps/recieve-site` | Done: static, no third-party scripts, strict policy, 3 KB of script; sky and grain atmosphere with the checkout's black pill and ink; hero with sign-up into test mode, the route from many coins to one, security bento, test checkout on request, code samples, pricing, questions; `?ref=` kept through sign-up. 9 unit tests (copy rules, networks against the catalog, fee example against the contract's rounding, contrast, no dead links) and 10 browser tests from 320 px up. Sign-up page, terms, privacy and status pages come later |
 | Threat model and pen test | `docs/recieve-security.md`, `docs/recieve-pentest.md` | Current |
+| Operations: alerts, runbook, backups, drills | `docs/recieve-operations.md` | Current |
 | Signer service | shared with Senfive (`services/signer`, Go) | Built: relay, collect, convert and forward with its own checks, keys in an encrypted seed store and a cloud key service, passkey approvals for held payouts (Approvals in the dashboard), alerts and metrics. Its checks match this repo's byte for byte through shared test vectors. Not yet run against real networks with real keys |
 | Router contract (wallet payments) | `contracts/recieve-router` | Not built: spec below; ships only after an external audit. Until then the checkout offers sending to an address only |
 | Tron, Bitcoin and native-coin deposit watchers | `services/chain-watcher` | Not built, so those deposits aren't offered |
@@ -48,6 +49,7 @@ With the API running, onboard a merchant with `POST /v1/merchants` (header `x-ad
 - **Conversions** are quoted from live pools (one hop or two through ETH) and checked against the oracle; a pool far above the oracle is treated as manipulated. Other chains are priced from the oracles less a 0.4% margin.
 - **Receiving**: each payment gets a fresh address derived from an xpub (the server never holds a private key). A watcher reads token transfers into those addresses from the chain, with depth, reorg and receipt checks, and the engine decides what each one means.
 - **Sending**: payouts go only to pre-added, 24-hour-locked destinations, from a balance credited only by confirmed top-ups, reserved atomically, capped, with a separate approval key above $1,000. The signer sends; the chain confirms.
+- **Operations**: two node providers per chain must agree before money counts; one server at a time runs the timed jobs; owners get alerts by email; backups are encrypted and restore is tested. See `recieve-operations.md`.
 - **State** lives in Postgres with optimistic locking per payment and a transactional webhook outbox, so several API instances can run side by side.
 
 ### What the customer sees

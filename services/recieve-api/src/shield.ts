@@ -95,6 +95,7 @@ export class Shield {
     private readonly now: () => number = Date.now,
     secret: Buffer = randomBytes(32),
     private readonly cfg: Readonly<ShieldConfig> = SHIELD,
+    private readonly hooks: { surge?: (failuresPerMinute: number) => void } = {},
   ) {
     this.secret = secret;
     this.nets = new BoundedMap(cfg.networks);
@@ -216,6 +217,7 @@ export class Shield {
     s.lastFailure = this.now();
     const minute = Math.floor(this.now() / 60_000);
     this.surge = this.surge[0] === minute ? [minute, this.surge[1] + 1] : [minute, 1];
+    if (this.surge[1] === this.cfg.surgePerMinute) this.hooks.surge?.(this.surge[1]);
   }
 
   /** A sign-in worked: this network's failures are forgiven. */

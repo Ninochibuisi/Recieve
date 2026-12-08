@@ -14,6 +14,7 @@
  */
 import { CHAINS, toChecksumAddress, type ChainId, type DepositTransfer } from "@recieve/core";
 import type { JsonRpc } from "./rpc.js";
+import { WitnessGate, type WitnessOptions } from "./witness.js";
 
 /** keccak256("Transfer(address,address,uint256)") */
 export const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
@@ -208,17 +209,25 @@ async function txOn(rpc: JsonRpc, endpoint: string, chain: ChainId, txHash: stri
 export class ChainWatcher {
   private cursor: number | null = null;
   private readonly pending = new Map<string, ObservedTransfer>();
+  private readonly witness: WitnessGate | null;
 
   constructor(
     private readonly rpc: JsonRpc,
     private readonly chain: ChainId,
-    private readonly opts: { tokens: string[]; private: boolean; startWindow: number; finalDepth: number; maxBlocksPerPoll?: number },
-  ) {}
+    private readonly opts: { tokens: string[]; private: boolean; startWindow: number; finalDepth: number; maxBlocksPerPoll?: number; witness?: WitnessOptions },
+  ) {
+    this.witness = opts.witness ? new WitnessGate(opts.witness) : null;
+  }
 
   /** The last block fully read, to save; null before the first read. */
   get position(): number | null {
     return this.cursor;
   }
+  /** The chain's head at the last read, to see how far behind the watcher is; null before the first. */
+  get head(): number | null {
+    return this.lastHead;
+  }
+  private lastHead: number | null = null;
   /**
    * Carries on from a saved position after a restart, so payments made while the server was down are found.
    * It reads again from `finalDepth` blocks before it: anything still waiting to become final is found again.
@@ -229,6 +238,7 @@ export class ChainWatcher {
 
   async poll(addresses: string[], now = new Date()): Promise<ObservedTransfer[]> {
     const head = Number(BigInt(await this.rpc.call<string>("eth_blockNumber", [])));
+    this.lastHead = head;
     const safe = head - 2;
     const from = this.cursor === null ? Math.max(0, safe - this.opts.startWindow) : this.cursor + 1;
     const to = Math.min(safe, from + (this.opts.maxBlocksPerPoll ?? 1_000) - 1);
@@ -246,13 +256,31 @@ export class ChainWatcher {
         hashes.set(t.blockNumber, b?.hash?.toLowerCase() ?? "");
       }
       const canonical = hashes.get(t.blockNumber) === t.blockHash;
-      const now2 = { ...t, depth: Math.max(0, head - t.blockNumber), canonical, seenAt: now };
+      const real = Math.max(0, head - t.blockNumber);
+      // With a witness, money counts only once a second provider shows the same log in the same block.
+      const depth = this.witness
+        ? await this.witness.depth(k, real, canonical && t.succeeded, () => ({
+            emitter: t.token,
+            topic0: TRANSFER_TOPIC,
+            blockNumber: t.blockNumber,
+            blockHash: t.blockHash,
+            txHash: t.txHash,
+            logIndex: t.logIndex,
+            topics: [TRANSFER_TOPIC, padTopic(t.senders[0] as string), padTopic(t.to)],
+            data: `0x${t.amount.toString(16).padStart(64, "0")}`,
+          }))
+        : real;
+      const now2 = { ...t, depth, canonical, seenAt: now };
       out.push(now2);
       if (!canonical) {
         // replaced by a reorg: report it, forget it, and read that height again
         this.pending.delete(k);
+        this.witness?.forget(k);
         if (this.cursor !== null) this.cursor = Math.min(this.cursor, t.blockNumber - 1);
-      } else if (now2.depth >= this.opts.finalDepth) this.pending.delete(k);
+      } else if (now2.depth >= this.opts.finalDepth) {
+        this.pending.delete(k);
+        this.witness?.forget(k);
+      }
     }
     return out;
   }

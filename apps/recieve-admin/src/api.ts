@@ -30,6 +30,8 @@ export type Project = {
   lastPaymentAt?: string | null;
 };
 
+export type Outflows = { paused: boolean; reason: string; since: string | null; by: string | null; waitingOn: string[] };
+
 export type SessionRow = { id: string; reference: string; amountCents: number; state: string; createdAt: string; paidWith: { chain: string; symbol: string; mode: string } | null; txHash: string | null };
 export type PayoutRow = { id: string; status: string; chain: string; symbol: string; to: string; amountCents: number; reference: string; createdAt: string; txHash: string | null; failure: string | null };
 export type Delivery = { id: string; type: string; created: number; status: "pending" | "delivered" | "dead"; attempts: number; lastError: string | null };
@@ -158,6 +160,10 @@ export const api = {
   newRecoveryCodes: (proof: string) => call<{ codes: string[] }>("POST", "/security/recovery-codes", { proof }),
   logout: () => call<{ ok: true }>("POST", "/logout"),
   overview: () => call<Overview>("GET", "/overview"),
+  /** The stop switch for all money going out: one owner pulls it, two lift it. */
+  outflows: () => call<Outflows>("GET", "/outflows"),
+  pauseOutflows: (reason: string, proof: string) => call<{ paused: true }>("POST", "/outflows/pause", { reason, proof }),
+  resumeOutflows: (proof: string) => call<{ paused: boolean; message?: string }>("POST", "/outflows/resume", { proof }),
   options: () => call<{ publicUrl: string | null; settlement: { chain: string; chainName: string; symbol: string }[] }>("GET", "/options"),
   projects: () => call<Project[]>("GET", "/projects"),
   project: (id: string) => call<Detail>("GET", `/projects/${id}`),

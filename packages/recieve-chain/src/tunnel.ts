@@ -12,6 +12,7 @@ import { keccak_256 } from "@noble/hashes/sha3";
 import { CHAINS, NATIVE, findVerified, toChecksumAddress, type ChainId, type RouterPaidEvent, type Token } from "@recieve/core";
 import { encAddress, encUint, selector } from "./abi.js";
 import type { JsonRpc } from "./rpc.js";
+import { WitnessGate, type WitnessOptions } from "./witness.js";
 import { quoteExactIn } from "./uniswap.js";
 
 const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
@@ -120,18 +121,26 @@ export function parsePaidLog(chain: ChainId, l: RawLog, head: number, blockHash:
 export class RouterWatcher {
   private cursor: number | null = null;
   private readonly pending = new Map<string, { log: RawLog; blockNumber: number; succeeded: boolean }>();
+  private readonly witness: WitnessGate | null;
 
   constructor(
     private readonly rpc: JsonRpc,
     private readonly chain: ChainId,
     private readonly router: string,
-    private readonly opts: { startWindow: number; finalDepth: number; maxBlocksPerPoll?: number },
-  ) {}
+    private readonly opts: { startWindow: number; finalDepth: number; maxBlocksPerPoll?: number; witness?: WitnessOptions },
+  ) {
+    this.witness = opts.witness ? new WitnessGate(opts.witness) : null;
+  }
 
   /** The last block fully read, to save; null before the first read. */
   get position(): number | null {
     return this.cursor;
   }
+  /** The chain's head at the last read, to see how far behind the watcher is; null before the first. */
+  get head(): number | null {
+    return this.lastHead;
+  }
+  private lastHead: number | null = null;
   /**
    * Carries on from a saved position after a restart, so payments made while the server was down are found.
    * It reads again from `finalDepth` blocks before it: anything still waiting to become final is found again.
@@ -142,6 +151,7 @@ export class RouterWatcher {
 
   async poll(): Promise<RouterPaidEvent[]> {
     const head = Number(BigInt(await this.rpc.call<string>("eth_blockNumber", [])));
+    this.lastHead = head;
     const safe = head - 2;
     const from = this.cursor === null ? Math.max(0, safe - this.opts.startWindow) : this.cursor + 1;
     const to = Math.min(safe, from + (this.opts.maxBlocksPerPoll ?? 1_000) - 1);
@@ -162,16 +172,36 @@ export class RouterWatcher {
         const b = await this.rpc.call<{ hash?: string } | null>("eth_getBlockByNumber", [`0x${p.blockNumber.toString(16)}`, false]);
         hashes.set(p.blockNumber, b?.hash?.toLowerCase() ?? "");
       }
-      const e = parsePaidLog(this.chain, p.log, head, hashes.get(p.blockNumber) as string, p.succeeded);
-      if (!e) {
+      const parsed = parsePaidLog(this.chain, p.log, head, hashes.get(p.blockNumber) as string, p.succeeded);
+      if (!parsed) {
         this.pending.delete(k);
         continue;
       }
+      // With a witness, a payment counts only once a second provider shows the same event in the same block.
+      const e = this.witness
+        ? {
+            ...parsed,
+            depth: await this.witness.depth(k, parsed.depth, parsed.canonical && parsed.succeeded, () => ({
+              emitter: p.log.address,
+              topic0: PAID_TOPIC,
+              blockNumber: p.blockNumber,
+              blockHash: p.log.blockHash.toLowerCase(),
+              txHash: p.log.transactionHash,
+              logIndex: Number(BigInt(p.log.logIndex)),
+              topics: p.log.topics,
+              data: p.log.data,
+            })),
+          }
+        : parsed;
       out.push(e);
       if (!e.canonical) {
         this.pending.delete(k);
+        this.witness?.forget(k);
         if (this.cursor !== null) this.cursor = Math.min(this.cursor, p.blockNumber - 1);
-      } else if (e.depth >= this.opts.finalDepth) this.pending.delete(k);
+      } else if (e.depth >= this.opts.finalDepth) {
+        this.pending.delete(k);
+        this.witness?.forget(k);
+      }
     }
     return out;
   }

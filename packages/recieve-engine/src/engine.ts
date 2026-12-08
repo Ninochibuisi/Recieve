@@ -171,6 +171,8 @@ export type EngineConfig = {
    */
   decoyKeyIds?: readonly string[];
   onDecoy?: (keyId: string) => void;
+  /** Told of every event sent to a merchant, so owners can be alerted to the ones that matter. */
+  onEvent?: (merchantId: string, type: WebhookEventType, data: Record<string, unknown>) => void;
   /** Hosted checkout origin, e.g. https://pay.recieve.to */
   checkoutBase: string;
   /** Deployed router contract per chain (wallet mode). */
@@ -555,6 +557,7 @@ export class RecieveEngine {
     const now = this.ports.clock.now();
     const event: WebhookEvent = { id: this.ports.random.id("evt"), type, created: Math.floor(now.getTime() / 1000), livemode: this.cfg.livemode, data: { project_id: m.id, ...data } };
     await this.store.appendOutbox([{ id: event.id, merchantId: m.id, event, attempts: 0, nextAt: now, status: "pending" }]);
+    this.cfg.onEvent?.(m.id, type, event.data);
   }
 
   /** New webhook secret first; the previous one keeps verifying for the overlap so nothing is dropped. */

@@ -45,6 +45,12 @@ export type Config = {
    * point these at nodes you run. RECIEVE_RECONCILE_RPC_<CHAIN>, comma separated.
    */
   reconcileRpcs: Partial<Record<ChainId, string[]>>;
+  /**
+   * A second node provider per chain that must agree before a payment counts
+   * (RECIEVE_WITNESS_RPC_<CHAIN>, comma separated). Required on a live server
+   * for every chain it watches, from a different provider than RECIEVE_RPC_<CHAIN>.
+   */
+  witnessRpcs: Partial<Record<ChainId, string[]>>;
   /** Decoy API key ids (RECIEVE_DECOY_KEY_IDS): any use pauses money going out. Make them with: recieve decoy-key new */
   decoyKeyIds: string[];
   /** Run schema changes at start (RECIEVE_DB_MIGRATE, default on). Off when the server has its own restricted login. */
@@ -175,6 +181,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     migrate: env.RECIEVE_DB_MIGRATE !== "0",
     decoyKeyIds: (env.RECIEVE_DECOY_KEY_IDS ?? "").split(",").map((x) => x.trim()).filter((x) => /^[A-Za-z0-9]{12}$/.test(x)),
     ...(env.RECIEVE_LEDGER_ANCHOR?.trim() ? { ledgerAnchor: env.RECIEVE_LEDGER_ANCHOR.trim() } : {}),
+    witnessRpcs: Object.fromEntries(Object.entries(per("RECIEVE_WITNESS_RPC")).map(([c, v]) => [c, v.split(",").map((u) => u.trim()).filter((u) => /^https?:\/\//.test(u))])),
     reconcileRpcs: Object.fromEntries(Object.entries(per("RECIEVE_RECONCILE_RPC")).map(([c, v]) => [c, v.split(",").map((u) => u.trim()).filter((u) => /^https?:\/\//.test(u))])),
     forwardDelaySeconds: (() => {
       const v = env.RECIEVE_FORWARD_DELAY_SECONDS?.trim();
@@ -229,4 +236,26 @@ export function parseAnchor(v: string | undefined): { n: number; hash: string } 
   const m = v ? /^(\d+):([0-9a-f]{64}|genesis)$/.exec(v.trim()) : null;
   if (v && !m) throw new Error("a ledger anchor is <row number>:<hash>, as printed by: recieve ledger head");
   return m ? { n: Number(m[1]), hash: m[2] as string } : null;
+}
+
+/** The provider behind a node address: its last two host labels (eu.alchemy.com and us.alchemy.com are one provider). */
+export function providerOf(url: string): string {
+  const host = new URL(url).hostname.toLowerCase();
+  return /^\d+\.\d+\.\d+\.\d+$/.test(host) || host === "localhost" ? host : host.split(".").slice(-2).join(".");
+}
+
+/** Why the witnesses aren't enough for these chains, if they aren't: none set, or the same provider as the main nodes. */
+export function witnessProblems(chains: ChainId[], main: Partial<Record<ChainId, readonly string[]>>, witness: Partial<Record<ChainId, readonly string[]>>): string[] {
+  const out: string[] = [];
+  for (const c of chains) {
+    const w = witness[c] ?? [];
+    if (!w.length) {
+      out.push(`${c}: no second provider (RECIEVE_WITNESS_RPC_${c.toUpperCase()})`);
+      continue;
+    }
+    const mainProviders = new Set((main[c] ?? []).map(providerOf));
+    const shared = [...new Set(w.map(providerOf))].filter((p) => mainProviders.has(p));
+    if (shared.length) out.push(`${c}: the second provider must be a different company from the main nodes (both use ${shared.join(", ")})`);
+  }
+  return out;
 }

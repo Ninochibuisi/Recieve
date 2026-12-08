@@ -9,19 +9,35 @@ import { CatalogScreening, JsonRpc, tokenHoldings, DEFAULT_ENDPOINTS, LivePrices
 import { Outflows, PayoutService, Reconciler, RecieveEngine, SandboxChain, SandboxSimulator, confirmOutgoing as confirmSession, sandboxScreening, sandboxTokens, guardSigner, type TransactionReader } from "@recieve/engine";
 import { BlocklistScreening, HttpSigner, RefusingSigner, dnsResolver, httpsWebhooks } from "./adapters.js";
 import { openRuntime } from "./runtime.js";
-import { Shield } from "./shield.js";
+import { SHIELD, Shield } from "./shield.js";
+import { Alarms, observeSigner } from "./alarms.js";
+import { PgLeader, soleLeader } from "./leader.js";
 import { buildAdminServer } from "./admin-server.js";
 import { buildAppServer } from "./app-server.js";
 import { Accounts, AccountStore } from "./accounts.js";
 import { NO_ALERTS, OwnerAuth } from "./owner.js";
 import { smtpNotifier } from "./alerts.js";
-import { loadConfig, parseAnchor } from "./config.js";
+import { loadConfig, parseAnchor, witnessProblems } from "./config.js";
 import { buildServer } from "./server.js";
 
 async function main() {
   const cfg = loadConfig();
   const { migrating, db, sealer, store, payoutStore, controls, counter, owner, failures, payTo, checkXpub, vaults, where, encrypted } = await openRuntime(cfg);
   console.log(`[recieve] records in ${where}; encrypted at rest: ${encrypted ? "yes" : "no (set RECIEVE_DATA_KEY)"}`);
+  // Any number of servers answer requests; one at a time runs the timed jobs (see leader.ts).
+  let onLeadership: (leading: boolean) => void = () => {};
+  const leader = cfg.databaseUrl
+    ? PgLeader.fromUrl(cfg.databaseUrl, (leading) => {
+        console.log(leading ? "[recieve] this server now runs the timed jobs" : "[recieve] another server runs the timed jobs; this one answers requests");
+        onLeadership(leading);
+      })
+    : soleLeader();
+  if (!(await leader.check())) console.log("[recieve] another server runs the timed jobs; this one answers requests and stands by");
+  setInterval(() => void leader.check(), 5_000).unref();
+  /** Runs a timed job only on the server that holds the jobs lock, checked with Postgres just before. */
+  const onLeader = (job: () => Promise<unknown> | unknown) => async () => {
+    if (await leader.check()) await job();
+  };
   // The sandbox: a simulated chain and signer. Nothing in it can reach a real wallet or a real network's money.
   const sandboxChain = cfg.sandbox ? new SandboxChain(cfg.hotWallets) : null;
   if (sandboxChain) console.warn("[recieve] SANDBOX: test keys only; payments are simulated; no signer; real networks are not watched for deposits");
@@ -74,9 +90,10 @@ async function main() {
       })
       .catch(() => {});
   };
-  // Every request to move money passes the outflow switch first.
+  const alarms = new Alarms(alertOwners);
+  // Every request to move money passes the outflow switch first; anything the signer refuses is told to the owners.
   const outflows = new Outflows(controls, { now, alert: alertOwners });
-  const signer = guardSigner(rawSigner, outflows);
+  const signer = observeSigner(guardSigner(rawSigner, outflows), alarms);
   const tunnel = {
     address: (chain: ChainId, intent: { ref: string; merchant: string; token: string }) => (cfg.tunnels[chain] && rpcs[chain] ? forwarderAddress(cfg.tunnels[chain] as string, intent) : null),
     factory: (chain: ChainId) => cfg.tunnels[chain] ?? null,
@@ -111,11 +128,21 @@ async function main() {
   const evmReceiving = ([...new Set([...Object.keys(cfg.xpubs), ...Object.keys(cfg.tunnels)])] as ChainId[]).filter((c) => CHAINS[c].family === "evm" && rpcs[c] && (cfg.hotWallets[c] || cfg.tunnels[c]));
   // The sandbox receives only simulated payments, so it watches no real network for deposits.
   const evmWatched = sandboxChain ? [] : evmReceiving;
+  /* A second provider per chain must agree before a payment counts. Required on a live server. */
+  const routerEntries = (Object.entries(cfg.routers) as [ChainId, string][]).filter(([c]) => rpcs[c] && !sandboxChain);
+  const routerChains = routerEntries.map(([c]) => c);
+  const watchedChains = [...new Set([...evmWatched, ...routerChains])];
+  const witnessIssues = witnessProblems(watchedChains, Object.fromEntries(watchedChains.map((c) => [c, rpcs[c]!.endpoints])), cfg.witnessRpcs);
+  if (witnessIssues.length) {
+    if (cfg.livemode) throw new Error(`refusing to start: a payment must be confirmed by two node providers.\n  ${witnessIssues.join("\n  ")}`);
+    console.warn(`[recieve] payments count on one node provider's word: ${witnessIssues.join("; ")}`);
+  }
   const engine = new RecieveEngine(ports, {
     decoyKeyIds: cfg.decoyKeyIds,
     onDecoy: (keyId) => void outflows.pause(`a decoy API key (${keyId}) was used: a key has leaked from wherever it was planted`, "decoy key"),
+    onEvent: (m, type, data) => alarms.event(m, type, data),
     pepper: cfg.pepper, checkoutBase: cfg.checkoutOrigin, routers: cfg.routers, hotWallets: cfg.hotWallets, livemode: cfg.livemode, sandbox: cfg.sandbox, ...(cfg.siteUrl ? { siteUrl: cfg.siteUrl } : {}), ...(cfg.sandbox ? { forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0 } : cfg.forwardDelaySeconds ? { forwardDelayMinSeconds: cfg.forwardDelaySeconds[0], forwardDelayMaxSeconds: cfg.forwardDelaySeconds[1] } : {}) }, store);
-  const payouts = new PayoutService(engine, ports, store, payoutStore, { pepper: cfg.pepper, hotWallets: cfg.hotWallets });
+  const payouts = new PayoutService(engine, ports, store, payoutStore, { pepper: cfg.pepper, hotWallets: cfg.hotWallets, onEvent: (m, type, data) => alarms.event(m, type, data), onUnusual: (u) => alarms.unusualPayout(u) });
 
   /* ---------- reconciliation: the books against themselves and the chain, every 10 minutes ---------- */
   const reconcileNodes = Object.fromEntries(
@@ -147,14 +174,14 @@ async function main() {
         if (!r.ok) console.error(`[recieve] reconciliation found differences: ${r.problems.join("; ")}`);
       })
       .catch((err) => console.error("[recieve] reconciliation couldn't run", err));
-  void reconcile();
-  setInterval(() => void reconcile(), 10 * 60_000).unref();
+  void onLeader(reconcile)();
+  setInterval(() => void onLeader(reconcile)(), 10 * 60_000).unref();
   // Once a day the ledger's head goes to every owner, off this machine. Kept, it proves later that nothing before it was rewritten.
   const sendHead = async () => {
     const h = await payoutStore.ledgerHead();
     if (h.n > 0) alertOwners("Recieve ledger checkpoint", `Keep this line somewhere off the server. It lets anyone check later that the ledger up to here was never rewritten (recieve ledger verify --anchor <line>).\n\n${h.n}:${h.hash}`);
   };
-  setInterval(() => void sendHead().catch(() => {}), 24 * 60 * 60_000).unref();
+  setInterval(() => void onLeader(sendHead)().catch(() => {}), 24 * 60 * 60_000).unref();
 
 
   // Which tokens can be priced right now (two or more agreeing live sources). Refreshed every 10 minutes.
@@ -207,7 +234,7 @@ async function main() {
     }),
     SIGN_IN_RULES,
   );
-  setInterval(() => void failures.prune(Date.now(), 24 * 60 * 60_000).catch(() => {}), 60 * 60_000).unref();
+  setInterval(() => void onLeader(() => failures.prune(Date.now(), 24 * 60 * 60_000))().catch(() => {}), 60 * 60_000).unref();
 
   /* ---------- owner dashboard (its own origin; the listener stays on this machine) ---------- */
   let admin: Awaited<ReturnType<typeof buildAdminServer>> | null = null;
@@ -241,7 +268,7 @@ async function main() {
     if (!cfg.app.mailUrl || !cfg.app.mailFrom) throw new Error("refusing to start: the merchant dashboard needs email for sign-up codes (RECIEVE_APP_SMTP_URL and RECIEVE_APP_MAIL_FROM)");
     const accountStore = new AccountStore(db, sealer, cfg.pepper);
     if (migrating) await accountStore.migrate();
-    setInterval(() => void accountStore.sweep(Date.now()).catch(() => {}), 10 * 60_000).unref();
+    setInterval(() => void onLeader(() => accountStore.sweep(Date.now()))().catch(() => {}), 10 * 60_000).unref();
     const accounts = new Accounts(accountStore, { origin: cfg.app.origin, rpID: cfg.app.rpID, rpName: "Recieve" }, smtpNotifier(cfg.app.mailUrl, cfg.app.mailFrom), Date.now, signInGuard);
     merchantApp = buildAppServer({
       engine,
@@ -249,7 +276,7 @@ async function main() {
       accounts,
       // Every server signs challenges and device marks with the same key, so an
       // answer or a mark from one is good at the next behind the load balancer.
-      shield: new Shield(Date.now, Buffer.from(sealer.tag("recieve shield v1"))),
+      shield: new Shield(Date.now, Buffer.from(sealer.tag("recieve shield v1")), SHIELD, { surge: (n) => alarms.signInSurge("merchant dashboard", n) }),
       dist: process.env.RECIEVE_APP_DIST || new URL("../../../apps/recieve-app/dist", import.meta.url).pathname,
       ...(process.env.RECIEVE_PUBLIC_URL ? { publicUrl: process.env.RECIEVE_PUBLIC_URL } : {}),
       trustProxy: cfg.trustProxy,
@@ -262,7 +289,7 @@ async function main() {
   /* ---------- background loop ---------- */
   let running = false;
   const loop = async () => {
-    if (running) return;
+    if (running || !(await leader.check())) return;
     running = true;
     try {
       await watchIncoming();
@@ -281,6 +308,33 @@ async function main() {
    * found transfers until they're final. In private mode nodes are only asked
    * about whole tokens and block numbers, never about our addresses.
    */
+  // Held payments: a disagreement is told to owners at once; a witness that's behind or down, after 15 minutes.
+  const heldSince = new Map<string, { since: number; told: boolean }>();
+  const witnessFor = (chain: ChainId) => {
+    const urls = cfg.witnessRpcs[chain];
+    if (!urls?.length) return {};
+    return {
+      witness: {
+        rpc: new JsonRpc(urls, { maxBytes: 8_000_000 }),
+        countAt: CHAINS[chain].confirmations,
+        held: (x: { key: string; blockNumber: number; verdict: string }) => {
+          const k = `${chain}:${x.key}`;
+          const h = heldSince.get(k) ?? { since: Date.now(), told: false };
+          heldSince.set(k, h);
+          if (heldSince.size > 10_000) heldSince.delete(heldSince.keys().next().value as string);
+          if (h.told || (x.verdict !== "disagrees" && Date.now() - h.since < 15 * 60_000)) return;
+          h.told = true;
+          alertOwners(
+            x.verdict === "disagrees" ? `Recieve: node providers disagree about a payment on ${chain}` : `Recieve: a payment on ${chain} is waiting for the second node provider`,
+            x.verdict === "disagrees"
+              ? `The main node reports a payment in block ${x.blockNumber} (transaction and position ${x.key}) that the second provider does not show the same way. It is not counted. One of the two providers is wrong or has been tampered with: check both against a block explorer before doing anything else.`
+              : `The second provider has been ${x.verdict === "behind" ? "behind" : "unreachable"} for 15 minutes, so a payment in block ${x.blockNumber} (${x.key}) is waiting to count. Check RECIEVE_WITNESS_RPC_${chain.toUpperCase()}.`,
+          );
+        },
+      },
+    };
+  };
+
   const watchers = new Map(
     evmWatched.map((chain) => [
       chain,
@@ -289,19 +343,26 @@ async function main() {
         private: cfg.privateWatch,
         startWindow: Math.min(1_900, CHAINS[chain].confirmations * 2 + 50),
         finalDepth: CHAINS[chain].confirmations * 2,
+        ...witnessFor(chain),
       }),
     ]),
   );
   /** Wallet payments: the router's Paid events, followed until final. */
-  const routerEntries = (Object.entries(cfg.routers) as [ChainId, string][]).filter(([c]) => rpcs[c]);
-  const routerChains = routerEntries.map(([c]) => c);
-  const routerWatchers = routerEntries
-    .map(([chain, router]) => new RouterWatcher(rpcs[chain]!, chain, router, { startWindow: Math.min(1_900, CHAINS[chain].confirmations * 2 + 50), finalDepth: CHAINS[chain].confirmations * 2 }));
+  const routerWatchers = routerEntries.map(([chain, router]) => new RouterWatcher(rpcs[chain]!, chain, router, { startWindow: Math.min(1_900, CHAINS[chain].confirmations * 2 + 50), finalDepth: CHAINS[chain].confirmations * 2, ...witnessFor(chain) }));
 
   // Carry on from where the watchers had read to, so payments made while the server was down are found.
+  // Again whenever this server takes the jobs back: another server may have moved the saved places on.
   let resumed = false;
+  onLeadership = (leading) => {
+    if (!leading) resumed = false;
+  };
   const save = async (name: string, at: number | null, before: number | null) => {
     if (at !== null && at !== before) await store.setCursor(name, at);
+  };
+  /** Owners hear when a chain hasn't been read for 10 minutes, or watching is more than 15 minutes of blocks behind. */
+  const seen = (chain: ChainId, ok: boolean, w: { head: number | null; position: number | null }) => {
+    alarms.watched(chain, ok);
+    if (ok && w.head !== null && w.position !== null) alarms.behind(chain, w.head - 2 - w.position, Math.ceil(900 / CHAINS[chain].blockSeconds));
   };
   async function watchIncoming() {
     if (!resumed) {
@@ -317,7 +378,9 @@ async function main() {
     }
     for (const [i, w] of routerWatchers.entries()) {
       const before = w.position;
-      const events = await w.poll().catch((err) => (console.error("[recieve] watching payments", (err as Error).message), []));
+      let ok = true;
+      const events = await w.poll().catch((err) => ((ok = false), console.error("[recieve] watching payments", (err as Error).message), []));
+      seen(routerChains[i] as ChainId, ok, w);
       for (const e of events) await engine.ingestRouterEvent(e);
       await save(`router:${routerChains[i]}`, w.position, before);
     }
@@ -325,7 +388,9 @@ async function main() {
     for (const [chain, w] of watchers) {
       const mine = keys.filter((k) => k.startsWith(`${chain}:`)).map((k) => k.slice(chain.length + 1));
       const before = w.position;
-      const transfers = await w.poll(mine).catch((err) => (console.error(`[recieve] watching ${chain}`, (err as Error).message), []));
+      let ok = true;
+      const transfers = await w.poll(mine).catch((err) => ((ok = false), console.error(`[recieve] watching ${chain}`, (err as Error).message), []));
+      seen(chain, ok, w);
       for (const t of transfers) {
         await engine.ingestDeposit(chain, t.to, t);
         await payouts.ingestTopUp(chain, t.to, t);
@@ -357,6 +422,7 @@ async function main() {
 
   setInterval(() => void loop(), 4_000);
   const stop = async () => {
+    await leader.close();
     await app.close();
     await admin?.close();
     await merchantApp?.close();
