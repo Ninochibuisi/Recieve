@@ -11,7 +11,7 @@ import { sqlCounter } from "./adapters.js";
 import { OwnerStore } from "./owner.js";
 import type { Config } from "./config.js";
 
-function pgClient(url: string): SqlClient {
+export function pgClient(url: string): SqlClient {
   const pool = new pg.Pool({ connectionString: url, max: 10 });
   const wrap = (q: { query: pg.Pool["query"] }): SqlClient => ({
     query: (text, params) => q.query(text, params as unknown[]) as never,

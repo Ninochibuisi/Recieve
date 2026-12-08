@@ -11,6 +11,7 @@ import { AesGcmSealer } from "@recieve/engine";
 import { chromium, type CDPSession, type Page } from "playwright";
 import { Accounts, AccountStore } from "../../../services/recieve-api/src/accounts.ts";
 import { buildAppServer } from "../../../services/recieve-api/src/app-server.ts";
+import { Shield } from "../../../services/recieve-api/src/shield.ts";
 import { pgliteClient } from "../../../services/recieve-api/src/runtime.ts";
 import { harness } from "../../../services/recieve-api/test/harness.ts";
 
@@ -25,7 +26,8 @@ const store = new AccountStore(pgliteClient(new PGlite()), new AesGcmSealer([["k
 await store.migrate();
 const inbox: { to: string[]; subject: string; text: string }[] = [];
 const accounts = new Accounts(store, { origin: ORIGIN, rpID: "localhost", rpName: "Recieve" }, { send: async (to, subject, text) => void inbox.push({ to, subject, text }) });
-const app = buildAppServer({ engine: h.engine, payouts: h.payouts, accounts, dist: new URL("../dist", import.meta.url).pathname });
+const shield = new Shield();
+const app = buildAppServer({ engine: h.engine, payouts: h.payouts, accounts, shield, dist: new URL("../dist", import.meta.url).pathname });
 await app.listen({ port: PORT, host: "127.0.0.1" });
 const codeFor = (email: string) => [...inbox].reverse().find((m) => m.to.includes(email) && /code is \d{6}/.test(m.subject))?.subject.match(/\d{6}/)?.[0] ?? "";
 
@@ -63,7 +65,7 @@ try {
   const ctx = await browser.newContext({ viewport: { width: 1360, height: 900 }, deviceScaleFactor: SHOTS ? 2 : 1 });
   const page = await ctx.newPage();
   // 401s and 403s from deliberately refused steps are expected; anything else is a problem
-  page.on("console", (m) => m.type() === "error" && !/status of 40[13]/.test(m.text()) && problems.push(`console: ${m.text()}`));
+  page.on("console", (m) => m.type() === "error" && !/status of (40[13]|428)/.test(m.text()) && problems.push(`console: ${m.text()}`));
   page.on("pageerror", (e) => problems.push(`page: ${e.message}`));
   page.on("dialog", (d) => void d.accept());
   const device = await passkeyDevice(page);
@@ -193,6 +195,29 @@ try {
     await noSideScroll(p, "dashboard");
     await shot(p, "14-phone-dashboard");
     await phone.close();
+  });
+
+  await step("after repeated failures the browser proves its work, then signs in as usual", async () => {
+    let asked = 0;
+    const bodies: Promise<unknown>[] = [];
+    const seen = (r: { status(): number; json(): Promise<unknown> }) => {
+      if (r.status() !== 428) return;
+      asked++;
+      bodies.push(r.json().catch(() => ({})));
+    };
+    page.on("response", seen);
+    for (let i = 0; i < 3; i++) shield.failed("127.0.0.1");
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await page.getByRole("heading", { name: "Sign in" }).waitFor();
+    const started = Date.now();
+    await page.getByRole("button", { name: "Sign in with passkey" }).click();
+    await page.getByRole("heading", { name: "Projects" }).waitFor();
+    page.off("response", seen);
+    assert.ok(asked >= 1, "the shield asked for work");
+    const bits = Math.max(...(await Promise.all(bodies)).map((b) => Number((b as { error?: { bits?: number } }).error?.bits ?? 0)));
+    assert.ok(bits >= 16, `work was at least 16 bits, got ${bits}`);
+    console.log(`     work at ${bits} bits plus sign-in took ${Date.now() - started} ms`);
+    assert.equal(shield.owed("127.0.0.1", true), 0, "a successful sign-in forgives the failures");
   });
 
   await step("pages carry a strict content policy; unknown paths and the API without the header are refused", async () => {

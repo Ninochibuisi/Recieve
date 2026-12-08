@@ -41,19 +41,25 @@ export type NewProject = { name: string; domain: string; webhookUrl: string; all
 let onSignedOut: () => void = () => {};
 export const whenSignedOut = (fn: () => void) => (onSignedOut = fn);
 
-async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+async function call<T>(method: "GET" | "POST", path: string, body?: unknown, work?: string): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`/app/api${path}`, {
       method,
       credentials: "same-origin",
-      headers: method === "POST" ? { "content-type": "application/json", "x-recieve-app": "1" } : {},
+      headers: method === "POST" ? { "content-type": "application/json", "x-recieve-app": "1", ...(work ? { "x-recieve-work": work } : {}) } : {},
       body: body === undefined ? (method === "POST" ? "{}" : null) : JSON.stringify(body),
     });
   } catch {
     throw new ApiError(0, "OFFLINE", "Can't reach Recieve. Check your connection and try again.");
   }
-  const data = (await res.json().catch(() => null)) as { error?: { code: string; message: string } } | null;
+  const data = (await res.json().catch(() => null)) as { error?: { code: string; message: string; challenge?: string; bits?: number } } | null;
+  // The server wants a moment of work from this browser first: do it once, then ask again.
+  if (res.status === 428 && !work && data?.error?.challenge && typeof data.error.bits === "number" && data.error.bits <= 24) {
+    const { solveWork } = await import("./work");
+    const challenge = data.error.challenge;
+    return call<T>(method, path, body, `${challenge}:${await solveWork(challenge, data.error.bits)}`);
+  }
   if (!res.ok) {
     if (res.status === 401 && path !== "/me" && !path.startsWith("/signup") && !path.startsWith("/login") && !path.startsWith("/recover")) onSignedOut();
     throw new ApiError(res.status, data?.error?.code ?? "ERROR", data?.error?.message ?? "Something went wrong. Try again.");

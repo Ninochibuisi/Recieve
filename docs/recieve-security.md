@@ -164,6 +164,21 @@ The server can ask the signer for nothing it couldn't refuse. Before real money,
 5. **Decoy keys of its own.** A decoy request key that, if ever used, turns its emergency stop on.
 6. **Its own append-only log**, hash chained and copied off the machine.
 
+## 9. Sign-up and sign-in abuse
+
+**Built** (build plan M4), in front of the merchant dashboard's sign-up, sign-in and recovery. Nothing goes to another company: no third-party script, no image puzzle.
+
+| Attack | Control | Where |
+| --- | --- | --- |
+| A flood from one place | A request budget per network (IPv4 address, IPv6 /64), checked before the body is read; the shared per-source delays from M1 still apply behind it | `Shield.admit`. Test: *each network has a request budget* |
+| Guessing codes from many addresses | Proof of work once a network has failed three times, harder with each further failure (16 to 20 zero bits); a surge of failures everywhere asks every new browser for work | `Shield.gate`, `owed`. Tests: *no work until three failures*, *a surge everywhere* |
+| Credential stuffing | More than five different email addresses from one network in an hour costs work; the addresses are kept only as keyed hashes in a capped set | `Shield.note` |
+| Replaying or forging work | Each challenge is signed with its network, expiry and difficulty, good for two minutes, and spent once checked; issuing challenges has its own limit | `validWork`. Test: *work is checked* |
+| Locking real people out during an attack | A signed known-device mark (random, no account in it) lets a browser that has signed in before skip surge work; a mark that fails three times stops counting, so copying one around buys little | `deviceMark`, `knownDevice`. Test: *a known-device mark that keeps failing* |
+| Memory exhaustion | Every map is bounded (100,000 networks) | `BoundedMap`. Test: *memory stays bounded* |
+
+Limits, plainly: proof of work adds cost, it is not a wall. Dedicated hardware solves 16 bits far faster than a browser; the budget, the failure counts and the shared limits are what stop a determined attacker. Counts are per server, so with N servers a network gets N budgets and an answer can be spent N times. Measured: with two server processes, real sign-in p95 stayed under 21 ms through 5,000 abusive requests a second (build plan M4).
+
 ## Open items
 
 - **External audits** of the router contract and the signer policy before any mainnet funds.

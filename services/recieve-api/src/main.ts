@@ -9,6 +9,7 @@ import { CatalogScreening, JsonRpc, tokenHoldings, DEFAULT_ENDPOINTS, LivePrices
 import { Outflows, PayoutService, Reconciler, RecieveEngine, SandboxChain, SandboxSimulator, confirmOutgoing as confirmSession, sandboxScreening, sandboxTokens, guardSigner, type TransactionReader } from "@recieve/engine";
 import { BlocklistScreening, HttpSigner, RefusingSigner, dnsResolver, httpsWebhooks } from "./adapters.js";
 import { openRuntime } from "./runtime.js";
+import { Shield } from "./shield.js";
 import { buildAdminServer } from "./admin-server.js";
 import { buildAppServer } from "./app-server.js";
 import { Accounts, AccountStore } from "./accounts.js";
@@ -246,6 +247,9 @@ async function main() {
       engine,
       payouts,
       accounts,
+      // Every server signs challenges and device marks with the same key, so an
+      // answer or a mark from one is good at the next behind the load balancer.
+      shield: new Shield(Date.now, Buffer.from(sealer.tag("recieve shield v1"))),
       dist: process.env.RECIEVE_APP_DIST || new URL("../../../apps/recieve-app/dist", import.meta.url).pathname,
       ...(process.env.RECIEVE_PUBLIC_URL ? { publicUrl: process.env.RECIEVE_PUBLIC_URL } : {}),
       trustProxy: cfg.trustProxy,

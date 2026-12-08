@@ -19,6 +19,7 @@ import { API_SCOPES, CHAINS, SETTLEMENT_ASSETS, type ApiScope, type ChainId } fr
 import { EngineError, type Merchant, type PayoutService, type RecieveEngine } from "@recieve/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { LIMITS, ROLES, isNo, type Accounts, type Action, type No } from "./accounts.js";
+import { SHIELD, type Shield, type ShieldVerdict } from "./shield.js";
 
 export type AppDeps = {
   /** The sandbox engine: accounts open in test mode, so every project here is a test project. */
@@ -31,7 +32,14 @@ export type AppDeps = {
   publicUrl?: string;
   trustProxy?: boolean;
   logger?: boolean;
+  /** The abuse shield in front of sign-up, sign-in and recovery. The server always has one. */
+  shield?: Shield;
 };
+
+/** Routes anyone can call without an account: where floods, stuffing and guessing land. */
+const GUARDED = new Set(["/app/api/signup/start", "/app/api/signup/verify", "/app/api/login/options", "/app/api/login/finish", "/app/api/recover/code", "/app/api/recover/start"]);
+/** Where a browser becomes known: a passkey just worked. */
+const KNOWN_AFTER = new Set(["/app/api/login/finish", "/app/api/signup/passkey/finish"]);
 
 const PAGE_CSP = ["default-src 'self'", "script-src 'self'", "style-src 'self'", "font-src 'self'", "img-src 'self' data:", "connect-src 'self'", "base-uri 'none'", "form-action 'self'", "object-src 'none'", "frame-ancestors 'none'"].join("; ");
 /** The dashboard's own pages; everything else under / is not found. */
@@ -109,12 +117,62 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
   const setCookie = (reply: FastifyReply, value: string, maxAge: number) =>
     reply.header("set-cookie", `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? "; Secure" : ""}`);
   const signedIn = (reply: FastifyReply, token: string) => setCookie(reply, token, LIMITS.maxMs / 1000);
+  const deviceCookie = secure ? "__Host-recieve_device" : "recieve_device";
+  const cookieOf = (req: FastifyRequest, name: string): string | undefined => {
+    for (const part of (req.headers.cookie ?? "").split(";")) {
+      const [k, ...v] = part.trim().split("=");
+      if (k === name) return v.join("=");
+    }
+    return undefined;
+  };
+  const shield = deps.shield;
+  const pathOf = (req: FastifyRequest) => req.url.split("?")[0] as string;
+  /** Work each request has proved, from the shield's first look to its second. */
+  const proven = new WeakMap<FastifyRequest, number>();
+  const turnAway = (reply: FastifyReply, v: Exclude<ShieldVerdict, { ok: true }>) => {
+    if (v.retryAfterMs) reply.header("retry-after", Math.ceil(v.retryAfterMs / 1000));
+    return reply.code(v.status).send({ error: { code: v.code, message: v.message, ...(v.challenge ? { challenge: v.challenge, bits: v.bits } : {}) } });
+  };
 
   app.addHook("onRequest", async (req, reply) => {
     if (!req.url.startsWith("/app/api/")) return;
     // Changes must come from the dashboard itself: its exact origin, with its header.
     if (req.method !== "GET" && (req.headers["x-recieve-app"] !== "1" || req.headers.origin !== origin)) return reply.code(403).send({ error: { code: "FORBIDDEN", message: "refused" } });
+    // The shield decides before the body is even read: the network's budget,
+    // then any work it owes. A flood is turned away for almost nothing.
+    if (shield && req.method === "POST" && GUARDED.has(pathOf(req))) {
+      const v = shield.admit(req.ip);
+      if (!v.ok) return turnAway(reply, v);
+      const work = req.headers["x-recieve-work"];
+      const g = shield.gate(req.ip, { knownDevice: shield.knownDevice(cookieOf(req, deviceCookie)), ...(typeof work === "string" ? { work } : {}) });
+      if (!g.ok) return turnAway(reply, g);
+      proven.set(req, g.proven ?? 0);
+    }
   });
+  if (shield) {
+    app.addHook("preHandler", async (req, reply) => {
+      if (req.method !== "POST" || !GUARDED.has(pathOf(req))) return;
+      // Then, with the body read, the address it's about counts towards the
+      // network's distinct emails, which may raise what it owes.
+      const email = (req.body as { email?: unknown } | undefined)?.email;
+      if (typeof email !== "string") return;
+      shield.note(req.ip, email);
+      const v = shield.gate(req.ip, { knownDevice: shield.knownDevice(cookieOf(req, deviceCookie)), have: proven.get(req) ?? 0 });
+      if (!v.ok) return turnAway(reply, v);
+    });
+    app.addHook("onSend", async (req, reply, payload) => {
+      const path = pathOf(req);
+      if (req.method !== "POST") return payload;
+      if (GUARDED.has(path) && (reply.statusCode === 401 || reply.statusCode === 403)) shield.failed(req.ip, cookieOf(req, deviceCookie));
+      if (KNOWN_AFTER.has(path) && reply.statusCode < 300) {
+        if (path === "/app/api/login/finish") shield.succeeded(req.ip);
+        const cur = reply.getHeader("set-cookie");
+        const mark = `${deviceCookie}=${shield.deviceMark()}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(SHIELD.deviceMs / 1000)}${secure ? "; Secure" : ""}`;
+        reply.header("set-cookie", [...(Array.isArray(cur) ? cur : cur !== undefined ? [String(cur)] : []), mark]);
+      }
+      return payload;
+    });
+  }
   app.addHook("onSend", async (_req, reply, payload) => {
     for (const [k, v] of Object.entries(HEADERS)) if (!reply.getHeader(k)) reply.header(k, v);
     return payload;
