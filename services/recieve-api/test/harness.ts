@@ -83,5 +83,5 @@ export async function harness(opts: { wallet?: boolean; siteUrl?: string; sandbo
     const r = await app.inject({ method: "POST", url: "/v1/sessions", headers: { authorization: `Bearer ${key}`, "idempotency-key": idem }, payload: { amount_cents: 12_900, reference: "Order 1042" } });
     return r.json() as { id: string; client_token: string };
   };
-  return { app, engine, payouts, payoutStore, merchant, session, advance: (ms: number) => (t += ms) };
+  return { app, engine, store, payouts, payoutStore, merchant, session, advance: (ms: number) => (t += ms) };
 }

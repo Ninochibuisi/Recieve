@@ -5,7 +5,7 @@
  */
 import { HDKey } from "@scure/bip32";
 import { mnemonicToSeedSync } from "@scure/bip39";
-import type { ChainId } from "@recieve/core";
+import { isValidPayoutAddress, type ChainId } from "@recieve/core";
 
 export type Config = {
   production: boolean;
@@ -57,6 +57,19 @@ export type Config = {
   migrate: boolean;
   /** The ledger's head as kept off this machine (RECIEVE_LEDGER_ANCHOR, "<row>:<hash>" from: recieve ledger head). */
   ledgerAnchor?: string;
+  /**
+   * Launch limits, in cents: the most one checkout may ask for, and a project's checkouts in any 24 hours.
+   * On by default for a live server ($5,000 and $25,000); RECIEVE_LIMIT_CHECKOUT_CENTS and
+   * RECIEVE_LIMIT_DAILY_CENTS change them, and 0 turns one off. Off elsewhere unless set.
+   */
+  limits: { maxCheckoutCents?: number; dailyCheckoutCents?: number };
+  /**
+   * Where Recieve's fees go, per chain (RECIEVE_TREASURY_<CHAIN>): a multisig the owners control. The payment
+   * contracts were deployed paying it; fees left in Recieve's wallets are moved there once a wallet holds
+   * `revenueMinimumDollars` (RECIEVE_REVENUE_MIN_DOLLARS, default 100) of them.
+   */
+  treasuries: Partial<Record<ChainId, string>>;
+  revenueMinimumDollars: number;
   /** Random wait before a company's payments are paid out together, in seconds. */
   forwardDelaySeconds: [number, number] | null;
   /**
@@ -140,6 +153,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (!sandbox && !env.RECIEVE_BLOCKLIST_FILE) problems.push("RECIEVE_BLOCKLIST_FILE is required: a sanctions list of addresses, refreshed at least daily");
     if (!/^https:\/\//.test(env.RECIEVE_CHECKOUT_ORIGIN ?? "")) problems.push("RECIEVE_CHECKOUT_ORIGIN must be an https origin");
     if (!/^https:\/\/[a-z0-9.-]+$/.test(env.RECIEVE_DASHBOARD_ORIGIN ?? "")) problems.push("RECIEVE_DASHBOARD_ORIGIN must be the dashboard's https origin, e.g. https://desk-7k2.senfive.com");
+    if (!sandbox) for (const c of new Set([...Object.keys(per("RECIEVE_ROUTER")), ...Object.keys(per("RECIEVE_TUNNEL_FACTORY"))])) if (!per("RECIEVE_TREASURY")[c as ChainId]) problems.push(`RECIEVE_TREASURY_${c.toUpperCase()} is required: the treasury the ${c} payment contracts were deployed to pay`);
     if (env.RECIEVE_DEV_WEBHOOK_SINK || env.RECIEVE_DEV_CLOCK_OFFSET_MS) problems.push("RECIEVE_DEV_WEBHOOK_SINK and RECIEVE_DEV_CLOCK_OFFSET_MS are for rehearsals only; remove them");
   }
   if (problems.length) throw new Error(`refusing to start:\n - ${problems.join("\n - ")}`);
@@ -183,6 +197,32 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ...(env.RECIEVE_LEDGER_ANCHOR?.trim() ? { ledgerAnchor: env.RECIEVE_LEDGER_ANCHOR.trim() } : {}),
     witnessRpcs: Object.fromEntries(Object.entries(per("RECIEVE_WITNESS_RPC")).map(([c, v]) => [c, v.split(",").map((u) => u.trim()).filter((u) => /^https?:\/\//.test(u))])),
     reconcileRpcs: Object.fromEntries(Object.entries(per("RECIEVE_RECONCILE_RPC")).map(([c, v]) => [c, v.split(",").map((u) => u.trim()).filter((u) => /^https?:\/\//.test(u))])),
+    treasuries: (() => {
+      const t = per("RECIEVE_TREASURY");
+      for (const [c, a] of Object.entries(t)) {
+        if (!isValidPayoutAddress(c as ChainId, a)) throw new Error(`RECIEVE_TREASURY_${c.toUpperCase()} isn't a valid ${c} address (check its capital letters)`);
+        const hot = hotWallets[c as ChainId];
+        if (hot && hot.toLowerCase() === a.toLowerCase()) throw new Error(`RECIEVE_TREASURY_${c.toUpperCase()} can't be the hot wallet: fees must leave the wallet that sends payouts`);
+      }
+      return t;
+    })(),
+    revenueMinimumDollars: (() => {
+      const v = Number(env.RECIEVE_REVENUE_MIN_DOLLARS ?? 100);
+      if (!Number.isSafeInteger(v) || v < 1) throw new Error("RECIEVE_REVENUE_MIN_DOLLARS must be a whole number of dollars, at least 1");
+      return v;
+    })(),
+    limits: (() => {
+      const live = production && !sandbox;
+      const read = (name: string, liveDefault: number) => {
+        const raw = env[name]?.trim();
+        const v = raw ? Number(raw) : live ? liveDefault : 0;
+        if (!Number.isSafeInteger(v) || v < 0) throw new Error(`${name} must be a whole number of cents (0 turns it off)`);
+        return v || undefined;
+      };
+      const max = read("RECIEVE_LIMIT_CHECKOUT_CENTS", 500_000);
+      const daily = read("RECIEVE_LIMIT_DAILY_CENTS", 2_500_000);
+      return { ...(max ? { maxCheckoutCents: max } : {}), ...(daily ? { dailyCheckoutCents: daily } : {}) };
+    })(),
     forwardDelaySeconds: (() => {
       const v = env.RECIEVE_FORWARD_DELAY_SECONDS?.trim();
       if (!v) return null;

@@ -49,6 +49,8 @@ export interface EngineStore {
   sessionsFor(merchantId: string, limit: number): Promise<Session[]>;
   /** Sessions that are not settled or refunded. */
   openSessionIds(limit: number): Promise<string[]>;
+  /** Settled sessions changed after `after` (exclusive), oldest change first, with the position to read on from. */
+  settledSince(after: { at: number; id: string } | null, limit: number): Promise<{ ids: string[]; next: { at: number; id: string } | null }>;
   /** "chain:address" deposit keys of sessions still waiting for or confirming a payment. */
   /** Deposit addresses still watched. Closed checkouts that ended before `retireBefore` are retired. */
   watchedDepositKeys(retireBefore?: Date): Promise<string[]>;
@@ -111,7 +113,8 @@ const TERMINAL = new Set(["settled", "refunded"]);
 export class MemoryStore implements EngineStore {
   private merchants = new Map<string, string>();
   private keyIndex = new Map<string, string>();
-  private sessions = new Map<string, { data: string; version: number; state: string }>();
+  private sessions = new Map<string, { data: string; version: number; state: string; at: number }>();
+  private tick = 0;
   private indexes = new Map<string, string>();
   private idem = new Map<string, string>();
   private outbox = new Map<string, string>();
@@ -145,7 +148,7 @@ export class MemoryStore implements EngineStore {
       const owner = this.indexes.get(`${kind}:${key}`);
       if (owner && owner !== s.id) throw new Error(`${kind} already belongs to another session`);
     }
-    this.sessions.set(s.id, { data: encode(s), version: next, state: s.state });
+    this.sessions.set(s.id, { data: encode(s), version: next, state: s.state, at: Math.max(Date.now(), ++this.tick) });
     for (const [kind, key] of Object.entries(sessionIndexes(s))) if (key) this.indexes.set(`${kind}:${key}`, s.id);
     for (const e of events) this.outbox.set(e.id, encode(e));
     return next;
@@ -167,6 +170,14 @@ export class MemoryStore implements EngineStore {
   }
   async attentionIds(limit: number) {
     return [...this.sessions.entries()].filter(([, r]) => needsPerson(decode<Session>(r.data))).map(([id]) => id).reverse().slice(0, limit);
+  }
+  async settledSince(after: { at: number; id: string } | null, limit: number) {
+    const rows = [...this.sessions.entries()]
+      .filter(([id, r]) => r.state === "settled" && (!after || r.at > after.at || (r.at === after.at && id > after.id)))
+      .sort(([ia, a], [ib, b]) => a.at - b.at || (ia < ib ? -1 : 1))
+      .slice(0, limit);
+    const last = rows.at(-1);
+    return { ids: rows.map(([id]) => id), next: last ? { at: last[1].at, id: last[0] } : after };
   }
   async openSessionIds(limit: number) {
     return [...this.sessions.entries()].filter(([, r]) => !TERMINAL.has(r.state)).map(([id]) => id).slice(0, limit);
@@ -320,6 +331,7 @@ create table if not exists recieve_sessions (
 create index if not exists recieve_sessions_open on recieve_sessions (updated_at) where state not in ('settled', 'refunded');
 alter table recieve_sessions add column if not exists attention boolean not null default false;
 create index if not exists recieve_sessions_attention on recieve_sessions (updated_at) where attention;
+create index if not exists recieve_sessions_settled on recieve_sessions (updated_at) where state = 'settled';
 create table if not exists recieve_idempotency (
   key text primary key,
   data jsonb not null,
@@ -433,6 +445,20 @@ export class SqlStore implements EngineStore {
   async openSessionIds(limit: number) {
     const r = await this.db.query<{ id: string }>(`select id from recieve_sessions where state not in ('settled', 'refunded') order by updated_at limit $1`, [limit]);
     return r.rows.map((x) => x.id);
+  }
+  async settledSince(after: { at: number; id: string } | null, limit: number) {
+    // Rows written in the last minute wait: a transaction that began earlier may still commit with an earlier time.
+    // Times are compared to the millisecond, so a row may be read twice but never skipped; readers must be idempotent.
+    const r = await this.db.query<{ id: string; at: string }>(
+      `select id, ms::text as at from (
+         select id, floor(extract(epoch from updated_at) * 1000)::bigint as ms from recieve_sessions
+          where state = 'settled' and updated_at < now() - interval '1 minute' and updated_at >= to_timestamp($1::double precision / 1000)
+       ) x order by ms, id limit $2`,
+      [after?.at ?? 0, limit + 1 + (after ? 1_000 : 0)],
+    );
+    const rows = r.rows.map((x) => ({ id: x.id, at: Number(x.at) })).filter((x) => !after || x.at > after.at || (x.at === after.at && x.id > after.id)).slice(0, limit);
+    const last = rows.at(-1);
+    return { ids: rows.map((x) => x.id), next: last ? { at: last.at, id: last.id } : after };
   }
 
   async getCursor(name: string) {

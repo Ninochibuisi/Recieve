@@ -16,7 +16,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { API_SCOPES, CHAINS, SETTLEMENT_ASSETS, settlementUnlocksAt, type ApiScope, type ChainId } from "@recieve/core";
-import { EngineError, type RecieveEngine, type Merchant, type Outflows, type PayoutService, type Reconciler, type Session } from "@recieve/engine";
+import { EngineError, type RecieveEngine, type Merchant, type Outflows, type PayoutService, type Reconciler, type Session, RevenueService } from "@recieve/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { decodeCredentialPublicKey } from "@simplewebauthn/server/helpers";
 import type { SignerApprovals, SignerAssertion } from "./adapters.js";
@@ -45,6 +45,8 @@ export type AdminDeps = {
   outflows?: Outflows;
   /** The books against themselves and the chain. */
   reconciler?: Reconciler;
+  /** Recieve's own fees. */
+  revenue?: RevenueService;
 };
 
 /**
@@ -534,6 +536,17 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
       const r = await outflows.voteResume(by);
       await audit(req, r.resumed ? "money going out resumed" : "asked to resume money going out");
       return r.resumed ? { paused: false } : { paused: true, message: "Another owner needs to confirm within the hour." };
+    });
+  }
+  if (deps.revenue) {
+    const revenue = deps.revenue;
+    app.get("/admin/api/revenue", async () => {
+      const r = await revenue.report(new Date(Date.now() - 30 * 86_400_000));
+      const fmt = RevenueService.amount;
+      return {
+        payments: r.payments,
+        totals: r.totals.map((t) => ({ chain: CHAINS[t.chain].name, symbol: t.symbol, inTreasury: fmt(t.inTreasury, t.decimals), waiting: fmt(t.heldInWallets, t.decimals), moving: fmt(t.moving, t.decimals) })),
+      };
     });
   }
   if (deps.reconciler) {

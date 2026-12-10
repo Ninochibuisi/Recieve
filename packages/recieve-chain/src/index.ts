@@ -26,3 +26,4 @@ export function defaultRpcs(endpoints = DEFAULT_ENDPOINTS): Partial<Record<Chain
 }
 export * from "./swap.js";
 export * from "./tunnel.js";
+export * from "./treasury.js";

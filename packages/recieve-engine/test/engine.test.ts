@@ -15,6 +15,19 @@ test("onboarding refuses unsafe webhook URLs, bad origins and unchecked payout a
   assert.match(w.reg.apiKey, /^rcsk_test_/);
 });
 
+test("launch limits: one checkout and a project's day are capped; the day frees up after 24 hours", async () => {
+  const w = await world({ limits: { max: 500_000, daily: 1_000_000 } });
+  const make = (cents: number, n: string) => w.engine.createSession(w.reg.apiKey, { amount_cents: cents, reference: n }, `limit-${n}-0000`);
+  await assert.rejects(make(500_001, "big"), /at most \$5,000 for now/);
+  await make(500_000, "a");
+  await make(400_000, "b");
+  await assert.rejects(make(200_000, "c"), /at most \$10,000 in checkouts a day for now; \$1,000 is left/);
+  await make(100_000, "d");
+  await assert.rejects(make(100, "e"), /\$0 is left/);
+  w.advance(24 * 3600_000 + 1);
+  await make(500_000, "f");
+});
+
 test("sessions need a valid key, are idempotent and rate limited", async () => {
   const w = await world();
   await assert.rejects(() => w.engine.createSession("rcsk_test_AAAAAAAAAAAA_" + "a".repeat(43), { amount_cents: 100, reference: "x" }, "idem-00001"), EngineError);

@@ -30,6 +30,8 @@ export type Project = {
   lastPaymentAt?: string | null;
 };
 
+export type Revenue = { payments: number; totals: { chain: string; symbol: string; inTreasury: string; waiting: string; moving: string }[] };
+
 export type Outflows = { paused: boolean; reason: string; since: string | null; by: string | null; waitingOn: string[] };
 
 export type SessionRow = { id: string; reference: string; amountCents: number; state: string; createdAt: string; paidWith: { chain: string; symbol: string; mode: string } | null; txHash: string | null };
@@ -162,6 +164,7 @@ export const api = {
   overview: () => call<Overview>("GET", "/overview"),
   /** The stop switch for all money going out: one owner pulls it, two lift it. */
   outflows: () => call<Outflows>("GET", "/outflows"),
+  revenue: () => call<Revenue>("GET", "/revenue"),
   pauseOutflows: (reason: string, proof: string) => call<{ paused: true }>("POST", "/outflows/pause", { reason, proof }),
   resumeOutflows: (proof: string) => call<{ paused: boolean; message?: string }>("POST", "/outflows/resume", { proof }),
   options: () => call<{ publicUrl: string | null; settlement: { chain: string; chainName: string; symbol: string }[] }>("GET", "/options"),

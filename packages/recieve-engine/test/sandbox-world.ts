@@ -30,11 +30,12 @@ export async function sandboxWorld(opts: { sandbox?: boolean } = {}) {
     resolver: { resolve: async () => ["93.184.215.14"] },
     webhooks: { post: async (url, _ip, _headers, body) => (sent.push({ url: url.toString(), body }), 200) },
   };
-  const engine = new RecieveEngine(ports, { pepper: "p".repeat(40), checkoutBase: "https://pay.sandbox.test", routers: {}, hotWallets: { arbitrum: HOT }, sandbox: opts.sandbox ?? true, forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0 }, new MemoryStore());
+  const store = new MemoryStore();
+  const engine = new RecieveEngine(ports, { pepper: "p".repeat(40), checkoutBase: "https://pay.sandbox.test", routers: {}, hotWallets: { arbitrum: HOT }, sandbox: opts.sandbox ?? true, forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0 }, store);
   const sim = new SandboxSimulator(engine, chain, () => new Date(t));
   const project = async (name = "Northwind Audio") =>
     engine.registerMerchant({ name, domain: "northwind.example", webhookUrl: "https://northwind.example/hooks", allowedOrigins: ["https://northwind.example"], settlement: { chain: "arbitrum", symbol: "USDC", address: MERCHANT } });
   const checkout = async (key: string) => engine.createSession(key, { amount_cents: 12_900, reference: "Order 1042" }, `idem-${++n}-xxxxxxxx`);
   const events = () => sent.map((h) => JSON.parse(h.body).type as string);
-  return { engine, chain, sim, project, checkout, events, sent, advance: (ms: number) => (t += ms) };
+  return { engine, store, ports, chain, sim, project, checkout, events, sent, advance: (ms: number) => (t += ms) };
 }

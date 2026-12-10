@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { NATIVE } from "@recieve/core";
-import { AesGcmSealer, ConflictError, SqlStore, decode, encode, type SqlClient } from "../src/index.js";
+import { AesGcmSealer, ConflictError, SqlRevenueStore, SqlStore, decode, encode, type Earning, type SqlClient, type Sweep } from "../src/index.js";
 import { DEPOSIT_TRON, HOT_ARB, MERCHANT_ADDR, deposit, newCheckout, routerEvent, usdcArb, usdtTron, world } from "./helpers.js";
 
 // production runs encrypted, so the Postgres tests do too
@@ -139,4 +139,45 @@ test("Postgres: reports a person must see are found by a plain flag; the custome
   assert.doesNotMatch(raw, /paid from my exchange|me@example\.com/);
   await w.engine.resolveReport(s.id, r.id, "owner", "done");
   assert.deepEqual(await store.attentionIds(10), []);
+});
+
+test("Postgres: settled payments are read in order without skipping, and revenue moves take their fees all or nothing", async () => {
+  const { db, store } = await sqlStore();
+  const w = await world({ store, aged: true });
+  const ids: string[] = [];
+  for (let i = 0; i < 5; i++) ids.push((await w.engine.createSession(w.reg.apiKey, { amount_cents: 1000 + i, reference: `r${i}` }, `settled-${i}-xxxx`)).id);
+  // Same millisecond for several rows, the worst case for a cursor; rows from the last minute wait.
+  await db.query(`update recieve_sessions set state = 'settled', updated_at = date_trunc('second', now()) - interval '2 minutes' where id = any($1::text[])`, [ids.slice(0, 4)]);
+  await db.query(`update recieve_sessions set state = 'settled' where id = $1`, [ids[4]]);
+  const seen: string[] = [];
+  let cur: { at: number; id: string } | null = null;
+  for (let i = 0; i < 10; i++) {
+    const page = await store.settledSince(cur, 1);
+    seen.push(...page.ids);
+    cur = page.next;
+    if (!page.ids.length) break;
+  }
+  assert.deepEqual(seen.sort(), ids.slice(0, 4).sort(), "each once, the fresh one waits");
+
+  const rev = new SqlRevenueStore(pglite(db), SEALER);
+  await rev.migrate();
+  const e = (sessionId: string, held: Earning["held"]): Earning => ({ sessionId, merchantId: "m", chain: "arbitrum", token: usdcArb.address, symbol: "USDC", decimals: 6, amount: 5_000n, held, from: HOT_ARB, at: new Date() });
+  assert.equal(await rev.putEarning(e("a", "wallet")), true);
+  assert.equal(await rev.putEarning(e("a", "wallet")), false);
+  await rev.putEarning(e("b", "wallet"));
+  await rev.putEarning(e("c", "treasury"));
+  assert.deepEqual((await rev.unswept(10)).map((x) => x.sessionId), ["a", "b"]);
+  const sweep = (id: string, sessions: string[]): Sweep => ({ id, chain: "arbitrum", token: usdcArb.address, symbol: "USDC", decimals: 6, from: HOT_ARB, to: MERCHANT_ADDR, amount: 10_000n, sessions, status: "planned", hashes: [], attempts: 0, createdAt: new Date() });
+  assert.equal(await rev.claim(sweep("s1", ["a", "c"])), false, "a fee paid to the treasury on chain can't be moved");
+  assert.deepEqual((await rev.unswept(10)).length, 2, "nothing was taken by the refused move");
+  assert.equal(await rev.claim(sweep("s1", ["a", "b"])), true);
+  assert.equal(await rev.claim(sweep("s2", ["b"])), false, "never twice");
+  const [open] = await rev.openSweeps();
+  assert.equal(open!.value.amount, 10_000n);
+  assert.equal(await rev.saveSweep({ ...open!.value, status: "failed" }, open!.version), true);
+  assert.equal(await rev.saveSweep({ ...open!.value, status: "failed" }, open!.version), false, "a stale writer loses");
+  await rev.release(open!.value);
+  assert.equal((await rev.unswept(10)).length, 2);
+  const raw = (await db.query<{ sealed: string }>(`select sealed from recieve_revenue limit 1`)).rows[0]!.sealed;
+  assert.ok(!raw.includes(HOT_ARB.slice(2, 12)), "records are sealed");
 });

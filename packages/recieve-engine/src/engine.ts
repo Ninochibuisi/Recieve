@@ -227,9 +227,18 @@ export type EngineConfig = {
   siteUrl?: string;
   /** Share of Recieve's fee on a referred project's payments credited to the project that referred it. */
   referralShareBps: number;
+  /**
+   * Launch limits while the service proves itself: the most one checkout may ask for, and the most a project's
+   * checkouts may ask for in any 24 hours (checkouts that expired unpaid don't count). Unset: no limit.
+   */
+  maxCheckoutCents?: number;
+  dailyCheckoutCents?: number;
   /** How long after a referred project joins its payments still earn the referrer a share. */
   referralMonths: number;
 };
+
+/** Whole dollars for messages: 500000 cents reads "$5,000". */
+const dollars = (cents: number) => `$${(cents / 100).toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
 
 export const DEFAULT_CONFIG: Omit<EngineConfig, "pepper" | "checkoutBase" | "routers" | "hotWallets"> = Object.freeze({
   feeBps: FEE_BPS,
@@ -676,6 +685,20 @@ export class RecieveEngine {
 
   /* ---------- sessions ---------- */
 
+  /** The launch limits (see EngineConfig). Counted from the project's own checkouts, so every server agrees. */
+  private async checkLaunchLimits(merchantId: string, cents: number): Promise<void> {
+    const { maxCheckoutCents: max, dailyCheckoutCents: daily } = this.cfg;
+    if (max !== undefined && cents > max) throw new EngineError("INVALID_REQUEST", `a single checkout can be at most ${dollars(max)} for now`);
+    if (daily === undefined) return;
+    const since = this.ports.clock.now().getTime() - 86_400_000;
+    const SCAN = 2_000;
+    const recent = await this.store.sessionsFor(merchantId, SCAN);
+    // Rows come newest change first; fewer than asked for means every checkout of the last day is here.
+    if (recent.length >= SCAN && recent.every((x) => x.createdAt.getTime() >= since)) throw new EngineError("INVALID_REQUEST", "this project has reached today's checkout limit; it frees up over the next 24 hours");
+    const used = recent.filter((x) => x.createdAt.getTime() >= since && x.state !== "expired").reduce((n, x) => n + x.amountCents, 0);
+    if (used + cents > daily) throw new EngineError("INVALID_REQUEST", `this project can take at most ${dollars(daily)} in checkouts a day for now; ${dollars(Math.max(0, daily - used))} is left`);
+  }
+
   async createSession(apiKey: string, body: { amount_cents: number; reference: string }, idempotencyKey: string): Promise<{ id: string; checkout_url: string; client_token: string; expires_at: string }> {
     let m = await this.authenticate(apiKey, "sessions:write");
     this.limit(`create:${m.id}`, LIMITS.createSession);
@@ -687,6 +710,7 @@ export class RecieveEngine {
     if (prior.kind === "conflict") throw new EngineError("IDEMPOTENCY_CONFLICT", "this idempotency key was used for a different request");
     if (!Number.isSafeInteger(body.amount_cents) || body.amount_cents < 100 || body.amount_cents > 100_000_000) throw new EngineError("INVALID_REQUEST", "amount_cents must be a whole number from 100 to 100000000");
     if (typeof body.reference !== "string" || body.reference.length < 1 || body.reference.length > 100) throw new EngineError("INVALID_REQUEST", "reference must be 1 to 100 characters");
+    await this.checkLaunchLimits(m.id, body.amount_cents);
 
     if (this.ports.vaults && m.vault === undefined) {
       // A company from before per-company wallets gets its own now.

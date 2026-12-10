@@ -10,7 +10,8 @@
   "scripts": {
     "build": "tsx scripts/compile.ts",
     "test": "tsx --test test/*.test.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "deploy-plan": "tsx scripts/deploy-plan.ts"
   },
   "dependencies": {
     "@recieve/core": "workspace:*"

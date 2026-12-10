@@ -66,6 +66,8 @@ export function Overview() {
         )}
       </section>
 
+      <Fees />
+
       <section className="panel">
         <div className="panel-head">
           <h2 className="h2">Needs your attention</h2>
@@ -242,5 +244,46 @@ function PauseDialog({ onClose, onDone }: { onClose: () => void; onDone: () => v
         </div>
       </form>
     </Dialog>
+  );
+}
+
+/** Recieve's own fees for the last 30 days: what reached the treasury, what waits in Recieve's wallets, what is on its way. */
+function Fees() {
+  const { data } = useLoad(() => api.revenue().catch(() => null));
+  if (!data) return null;
+  return (
+    <section className="panel flush">
+      <div className="panel-head pad">
+        <h2 className="h2">Fees earned</h2>
+        <span className="muted small">last 30 days · {data.payments} {data.payments === 1 ? "payment" : "payments"}</span>
+      </div>
+      {data.totals.length === 0 ? (
+        <Empty title="No fees yet." />
+      ) : (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Coin</th>
+              <th className="num-col">In the treasury</th>
+              <th className="num-col">Waiting to move</th>
+              <th className="num-col hide-sm">On the way</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.totals.map((t) => (
+              <tr key={`${t.chain}${t.symbol}`}>
+                <td>
+                  <span className="strong">{t.symbol}</span>
+                  <span className="muted small block">{t.chain}</span>
+                </td>
+                <td className="num-col num strong">{t.inTreasury}</td>
+                <td className="num-col num">{t.waiting}</td>
+                <td className="num-col num hide-sm">{t.moving}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
   );
 }

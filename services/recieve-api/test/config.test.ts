@@ -96,3 +96,20 @@ test("a payment needs a second node provider from a different company", async ()
   assert.match(witnessProblems(["arbitrum"], main, { arbitrum: ["https://eu.alchemy.com/z"] }).join(), /different company.*alchemy\.com/);
   assert.equal(witnessProblems(["arbitrum", "base"], main, { arbitrum: ["https://arbitrum.quiknode.pro/y"] }).length, 1, "every watched chain");
 });
+
+test("a live server has launch limits on by default; they can be changed or turned off", () => {
+  const live = { ...prod, RECIEVE_VAULT_XPUB_ARBITRUM: root.derive("m/44'/60'/0'/2").publicExtendedKey };
+  assert.deepEqual(loadConfig(live).limits, { maxCheckoutCents: 500_000, dailyCheckoutCents: 2_500_000 });
+  assert.deepEqual(loadConfig({ ...live, RECIEVE_LIMIT_CHECKOUT_CENTS: "1000000", RECIEVE_LIMIT_DAILY_CENTS: "0" }).limits, { maxCheckoutCents: 1_000_000 });
+  assert.throws(() => loadConfig({ ...live, RECIEVE_LIMIT_DAILY_CENTS: "25k" }), /whole number of cents/);
+  assert.deepEqual(loadConfig({}).limits, {}, "off in development unless set");
+});
+
+test("the treasury: required with live contracts, a valid address, never the hot wallet", () => {
+  const live = { ...prod, RECIEVE_VAULT_XPUB_ARBITRUM: root.derive("m/44'/60'/0'/2").publicExtendedKey, RECIEVE_ROUTER_ARBITRUM: "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f" };
+  assert.throws(() => loadConfig(live), /RECIEVE_TREASURY_ARBITRUM is required/);
+  assert.equal(loadConfig({ ...live, RECIEVE_TREASURY_ARBITRUM: "0x976EA74026E726554dB657fA54763abd0C3a0aa9" }).treasuries.arbitrum, "0x976EA74026E726554dB657fA54763abd0C3a0aa9");
+  assert.throws(() => loadConfig({ ...live, RECIEVE_TREASURY_ARBITRUM: "0x976ea74026E726554dB657fA54763abd0C3a0aa9" }), /isn't a valid arbitrum address/);
+  assert.throws(() => loadConfig({ ...live, RECIEVE_TREASURY_ARBITRUM: prod.RECIEVE_HOT_ARBITRUM }), /can't be the hot wallet/);
+  assert.equal(loadConfig({}).revenueMinimumDollars, 100);
+});

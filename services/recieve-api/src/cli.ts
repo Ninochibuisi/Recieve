@@ -11,6 +11,7 @@
  *   pnpm recieve owner add --email you@example.com
  *   pnpm recieve decoy-key new
  *   pnpm recieve ledger verify | head | open [--apply]
+ *   pnpm recieve revenue report | plan
  *   pnpm recieve backup --out <file>   /   pnpm recieve restore <file> --into <url>
  *
  * It uses the same settings as the server (DATABASE_URL or RECIEVE_DATA_DIR,
@@ -21,7 +22,8 @@ import { randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
 import type { ChainId } from "@recieve/core";
 import { issueApiKey } from "@recieve/core";
-import { AesGcmSealer, RecieveEngine, SqlPayoutStore, type EnginePorts } from "@recieve/engine";
+import { AesGcmSealer, RecieveEngine, RevenueService, SqlPayoutStore, SqlRevenueStore, type EnginePorts } from "@recieve/engine";
+import { RefusingSigner } from "./adapters.js";
 import { backup, parseBackupKeys, restore } from "./backup.js";
 import { loadConfig, parseAnchor } from "./config.js";
 import { AccountStore } from "./accounts.js";
@@ -44,6 +46,8 @@ const USAGE = `usage:
   recieve ledger verify [--anchor <n>:<hash>]  checks the ledger end to end
   recieve ledger head                          the ledger's latest row and hash, to keep off this machine
   recieve ledger open [--apply]                opening entries for balances older than the ledger (dry run unless --apply)
+  recieve revenue report [--days 30]           Recieve's fees: in the treasury, waiting in its wallets, on the way
+  recieve revenue plan                         dry run: what the next run would move to the treasury
   recieve backup-key new [--id b2]             a key for encrypting backups (RECIEVE_BACKUP_KEY); keep a copy off the server
   recieve backup --out <file>                  an encrypted backup of the database, with its ledger head and row counts
   recieve restore <file> --into <empty database url>
@@ -209,6 +213,32 @@ async function main(argv: string[]): Promise<number> {
     }
     console.error(USAGE);
     return 2;
+  }
+  if (group === "revenue" && (cmd === "report" || cmd === "plan")) {
+    // Read only: the server records each payment's fee and moves them to the treasury every 10 minutes.
+    const cfg = loadConfig();
+    const rt = await openRuntime(cfg);
+    const rev = new SqlRevenueStore(rt.db, rt.sealer);
+    await rev.migrate();
+    const svc = new RevenueService(rt.store, rev, new RefusingSigner(), { treasuries: cfg.treasuries, hotWallets: cfg.hotWallets, minimumDollars: cfg.revenueMinimumDollars, maxSignerAttempts: 1, now: () => new Date(), id: () => "dry-run", lookup: async () => [] });
+    const fmt = RevenueService.amount;
+    if (cmd === "report") {
+      const { values } = parseArgs({ args: rest, options: { days: { type: "string", default: "30" } } });
+      const days = Math.max(1, Math.min(3660, Number(values.days) || 30));
+      const r = await svc.report(new Date(Date.now() - days * 86_400_000));
+      console.log(`Fees from ${r.payments} payments in the last ${days} days`);
+      if (!r.totals.length) console.log("  none yet");
+      for (const t of r.totals) console.log(`  ${t.symbol} on ${t.chain}: ${fmt(t.inTreasury, t.decimals)} in the treasury, ${fmt(t.heldInWallets, t.decimals)} waiting in Recieve's wallets, ${fmt(t.moving, t.decimals)} on the way`);
+      for (const sw of await rev.sweeps(10)) console.log(`  move ${sw.id}: ${fmt(sw.amount, sw.decimals)} ${sw.symbol} on ${sw.chain} from ${sw.from} to ${sw.to}, ${sw.status}${sw.hashes[0] ? ` (${sw.hashes[0]})` : ""}`);
+      return 0;
+    }
+    const p = await svc.plan();
+    console.log("Dry run: what the next run would move to the treasury. Nothing is moved by this command.");
+    for (const m of p.moves) console.log(`  move ${fmt(m.amount, m.decimals)} ${m.symbol} on ${m.chain} from ${m.from}${m.vault !== undefined ? ` (company wallet ${m.vault})` : ""} to ${m.to}: fees of ${m.payments} payments, for example ${m.sample.join(", ")}`);
+    for (const m of p.waiting) console.log(`  wait  ${fmt(m.amount, m.decimals)} ${m.symbol} on ${m.chain} in ${m.from}: under the ${cfg.revenueMinimumDollars} dollar minimum (${m.payments} payments, for example ${m.sample.join(", ")})`);
+    for (const c of p.noTreasury) console.log(`  keep  fees on ${c} stay in Recieve's wallets: set RECIEVE_TREASURY_${c.toUpperCase()}`);
+    if (!p.moves.length && !p.waiting.length && !p.noTreasury.length) console.log("  nothing waiting");
+    return 0;
   }
   if (group !== "projects" || !cmd) {
     console.error(USAGE);

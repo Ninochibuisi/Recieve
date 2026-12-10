@@ -5,8 +5,8 @@
  */
 import { randomBytes } from "node:crypto";
 import { CHAINS, FailureGuard, FallbackFailureStore, NATIVE, SIGN_IN_RULES, VERIFIED_TOKENS, type ChainId, type Token } from "@recieve/core";
-import { CatalogScreening, JsonRpc, tokenHoldings, DEFAULT_ENDPOINTS, LivePrices, OnChainRoutes, ChainWatcher, RouterWatcher, XpubAddresses, buildFlushTx, buildSwap, buildWalletTx, defaultRpcs, forwarderAddress, quoteExactIn, transfersInTx } from "@recieve/chain";
-import { Outflows, PayoutService, Reconciler, RecieveEngine, SandboxChain, SandboxSimulator, confirmOutgoing as confirmSession, sandboxScreening, sandboxTokens, guardSigner, type TransactionReader } from "@recieve/engine";
+import { CatalogScreening, JsonRpc, tokenHoldings, DEFAULT_ENDPOINTS, LivePrices, OnChainRoutes, ChainWatcher, RouterWatcher, XpubAddresses, buildFlushTx, buildSwap, buildWalletTx, defaultRpcs, forwarderAddress, quoteExactIn, transfersInTx, treasuryProblems } from "@recieve/chain";
+import { Outflows, PayoutService, Reconciler, RecieveEngine, RevenueService, SqlRevenueStore, SandboxChain, SandboxSimulator, confirmOutgoing as confirmSession, sandboxScreening, sandboxTokens, guardSigner, type TransactionReader } from "@recieve/engine";
 import { BlocklistScreening, HttpSigner, RefusingSigner, dnsResolver, httpsWebhooks } from "./adapters.js";
 import { openRuntime } from "./runtime.js";
 import { SHIELD, Shield } from "./shield.js";
@@ -141,8 +141,48 @@ async function main() {
     decoyKeyIds: cfg.decoyKeyIds,
     onDecoy: (keyId) => void outflows.pause(`a decoy API key (${keyId}) was used: a key has leaked from wherever it was planted`, "decoy key"),
     onEvent: (m, type, data) => alarms.event(m, type, data),
-    pepper: cfg.pepper, checkoutBase: cfg.checkoutOrigin, routers: cfg.routers, hotWallets: cfg.hotWallets, livemode: cfg.livemode, sandbox: cfg.sandbox, ...(cfg.siteUrl ? { siteUrl: cfg.siteUrl } : {}), ...(cfg.sandbox ? { forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0 } : cfg.forwardDelaySeconds ? { forwardDelayMinSeconds: cfg.forwardDelaySeconds[0], forwardDelayMaxSeconds: cfg.forwardDelaySeconds[1] } : {}) }, store);
+    pepper: cfg.pepper, checkoutBase: cfg.checkoutOrigin, routers: cfg.routers, hotWallets: cfg.hotWallets, livemode: cfg.livemode, sandbox: cfg.sandbox, ...cfg.limits, ...(cfg.siteUrl ? { siteUrl: cfg.siteUrl } : {}), ...(cfg.sandbox ? { forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0 } : cfg.forwardDelaySeconds ? { forwardDelayMinSeconds: cfg.forwardDelaySeconds[0], forwardDelayMaxSeconds: cfg.forwardDelaySeconds[1] } : {}) }, store);
   const payouts = new PayoutService(engine, ports, store, payoutStore, { pepper: cfg.pepper, hotWallets: cfg.hotWallets, onEvent: (m, type, data) => alarms.event(m, type, data), onUnusual: (u) => alarms.unusualPayout(u) });
+
+  /* ---------- revenue: Recieve's fees, recorded per payment and moved to the treasury ---------- */
+  // The payment contracts were deployed paying a treasury they can never change: check it is the one we expect, and a multisig.
+  if (!sandboxChain) {
+    const issues: string[] = [];
+    for (const c of new Set([...Object.keys(cfg.routers), ...Object.keys(cfg.tunnels)]) as Set<ChainId>) {
+      const rpc = rpcs[c];
+      const t = cfg.treasuries[c];
+      if (!rpc || !t) continue;
+      const contracts = [...(cfg.routers[c] ? [{ name: "router", address: cfg.routers[c] as string }] : []), ...(cfg.tunnels[c] ? [{ name: "forwarder factory", address: cfg.tunnels[c] as string }] : [])];
+      issues.push(...(await treasuryProblems(rpc, c, t, contracts).catch((err: Error) => [`${c}: couldn't check the treasury (${err.message})`])));
+    }
+    if (issues.length) {
+      if (cfg.livemode) throw new Error(`refusing to start: fees would not reach the treasury safely.\n  ${issues.join("\n  ")}`);
+      console.warn(`[recieve] treasury: ${issues.join("; ")}`);
+    }
+  }
+  const revenueStore = new SqlRevenueStore(db, sealer);
+  await revenueStore.migrate();
+  const revenue = new RevenueService(store, revenueStore, signer, {
+    treasuries: cfg.treasuries,
+    hotWallets: cfg.hotWallets,
+    minimumDollars: cfg.revenueMinimumDollars,
+    maxSignerAttempts: 5,
+    now,
+    id: () => `swp_${randomBytes(9).toString("hex")}`,
+    lookup: async (chain, hash) => {
+      if (sandboxChain) return sandboxChain.transfersInTx(chain, hash);
+      const rpc = rpcs[chain];
+      return rpc && CHAINS[chain].family === "evm" ? transfersInTx(rpc, chain, hash) : [];
+    },
+    onFailed: (sw) => alertOwners("Recieve couldn't move fees to the treasury", `A transfer of ${RevenueService.amount(sw.amount, sw.decimals)} ${sw.symbol} on ${sw.chain} to the treasury failed ${sw.attempts} times (${sw.failure ?? "no reason given"}). The fees stay where they are and will be tried again.`),
+  });
+  const revenueRun = async () => {
+    await revenue.sync();
+    await revenue.start();
+    await revenue.tick();
+  };
+  void onLeader(revenueRun)().catch((err) => console.error("[recieve] revenue run failed", err));
+  setInterval(() => void onLeader(revenueRun)().catch((err) => console.error("[recieve] revenue run failed", err)), 10 * 60_000).unref();
 
   /* ---------- reconciliation: the books against themselves and the chain, every 10 minutes ---------- */
   const reconcileNodes = Object.fromEntries(
@@ -255,6 +295,7 @@ async function main() {
       ...(rawSigner instanceof HttpSigner ? { signer: rawSigner } : {}),
       outflows,
       reconciler,
+      revenue,
       approverSite: { origin: cfg.admin.origin, rpId: cfg.admin.rpID },
     });
     await admin.listen({ port: cfg.admin.port, host: cfg.admin.host });

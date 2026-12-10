@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
-import { AesGcmSealer, MemoryControlStore, Outflows, type SqlClient } from "@recieve/engine";
+import { AesGcmSealer, MemoryControlStore, MemoryRevenueStore, Outflows, RevenueService, type SqlClient } from "@recieve/engine";
 import { chromium, type CDPSession, type Page } from "playwright";
 import { buildAdminServer } from "../../../services/recieve-api/src/admin-server.ts";
 import { addOwner, OwnerAuth, OwnerStore, totp, unbase32 } from "../../../services/recieve-api/src/owner.ts";
@@ -56,7 +56,11 @@ const signer = {
   },
 };
 const outflows = new Outflows(new MemoryControlStore(), { now: () => new Date(), alert: (subject) => void sent.push(subject) });
-const admin = buildAdminServer({ outflows, signer, approverSite: { origin: ORIGIN, rpId: "localhost" }, engine: h.engine, payouts: h.payouts, auth, owner, publicUrl: "https://pay.example.com", dist: new URL("../dist", import.meta.url).pathname, alertsOn: true });
+const revenueStore = new MemoryRevenueStore();
+await revenueStore.putEarning({ sessionId: "sess_fee_1", merchantId: "m", chain: "arbitrum", token: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", symbol: "USDC", decimals: 6, amount: 645_000n, held: "wallet", from: "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65", at: new Date() });
+await revenueStore.putEarning({ sessionId: "sess_fee_2", merchantId: "m", chain: "arbitrum", token: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", symbol: "USDC", decimals: 6, amount: 1_250_000n, held: "treasury", at: new Date() });
+const revenue = new RevenueService(h.store, revenueStore, { convert: async () => ({ txHash: "0x" }), forward: async () => ({ txHash: "0x" }) } as never, { treasuries: {}, hotWallets: {}, minimumDollars: 100, maxSignerAttempts: 1, now: () => new Date(), id: () => "x", lookup: async () => [] });
+const admin = buildAdminServer({ revenue, outflows, signer, approverSite: { origin: ORIGIN, rpId: "localhost" }, engine: h.engine, payouts: h.payouts, auth, owner, publicUrl: "https://pay.example.com", dist: new URL("../dist", import.meta.url).pathname, alertsOn: true });
 await admin.listen({ port: PORT, host: "127.0.0.1" });
 
 // some history: one existing project with checkouts
@@ -241,6 +245,9 @@ try {
   await step("stop switch: one owner stops all money going out; starting again takes both", async () => {
     await page.getByRole("link", { name: "Overview" }).first().click();
     await page.getByRole("heading", { name: "Money going out" }).waitFor();
+    await page.getByRole("heading", { name: "Fees earned" }).waitFor();
+    await page.getByRole("cell", { name: "1.25", exact: true }).waitFor();
+    await page.getByRole("cell", { name: "0.65", exact: true }).waitFor();
     await page.getByRole("button", { name: "Stop all money going out" }).click();
     await page.getByRole("dialog").getByLabel("Why").fill("drill: a key may have leaked");
     await confirm("Continue");
