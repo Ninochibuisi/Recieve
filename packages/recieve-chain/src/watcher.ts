@@ -166,6 +166,30 @@ export async function transfersInTx(rpc: JsonRpc, chain: ChainId, txHash: string
   throw last instanceof Error ? last : new Error("all nodes failed");
 }
 
+/**
+ * transfersInTx, with a second provider's word required before any transfer counts: one that hasn't been
+ * agreed to by the witness is reported one confirmation short (see WitnessGate), so nothing confirms on a
+ * single provider's say.
+ */
+export async function witnessedTransfersInTx(rpc: JsonRpc, gate: WitnessGate, chain: ChainId, txHash: string): Promise<(ObservedTransfer & { from: string; chain: ChainId })[]> {
+  const found = await transfersInTx(rpc, chain, txHash);
+  const out: (ObservedTransfer & { from: string; chain: ChainId })[] = [];
+  for (const t of found) {
+    const depth = await gate.depth(`out:${chain}:${t.txHash}:${t.logIndex}`, t.depth, t.canonical && t.succeeded, () => ({
+      emitter: t.token,
+      topic0: TRANSFER_TOPIC,
+      blockNumber: t.blockNumber,
+      blockHash: t.blockHash,
+      txHash: t.txHash,
+      logIndex: t.logIndex,
+      topics: [TRANSFER_TOPIC, padTopic(t.from), padTopic(t.to)],
+      data: `0x${t.amount.toString(16).padStart(64, "0")}`,
+    }));
+    out.push({ ...t, depth });
+  }
+  return out;
+}
+
 async function txOn(rpc: JsonRpc, endpoint: string, chain: ChainId, txHash: string): Promise<(ObservedTransfer & { from: string; chain: ChainId })[]> {
   const call = <T>(method: string, params: unknown[]) => rpc.callOne<T>(endpoint, method, params);
   const receipt = await call<{ status?: string; blockNumber?: string; blockHash?: string; logs?: RawLog[] } | null>("eth_getTransactionReceipt", [txHash]);

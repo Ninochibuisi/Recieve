@@ -1,7 +1,7 @@
 /** The engine's ports, wired to the real world. */
 import { createHmac } from "node:crypto";
 import { lookup } from "node:dns/promises";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { request } from "node:https";
 import { SignerPending, type AddressScreeningPort, type ChainId, type ForwardPlan, type SignerPort, type Token, type TunnelIntent } from "@recieve/core";
 import type { Resolver, SqlClient, WebhookTransport } from "@recieve/engine";
@@ -166,6 +166,8 @@ export class BlocklistScreening implements AddressScreeningPort {
     private readonly file: string | null,
     /** Re-read the file this often, so a list refreshed on disk takes effect without a restart. */
     private readonly refreshMs = 3_600_000,
+    /** Told when a refreshed list is refused (unreadable, or shrank by more than half). */
+    private readonly onRefreshFailed: (reason: string) => void = () => {},
   ) {
     this.load();
   }
@@ -183,12 +185,22 @@ export class BlocklistScreening implements AddressScreeningPort {
   get size() {
     return this.set.size;
   }
+  /** Hours since the list file on disk last changed, or null without a file. */
+  ageHours(now = Date.now()): number | null {
+    if (!this.file) return null;
+    try {
+      return (now - statSync(this.file).mtimeMs) / 3_600_000;
+    } catch {
+      return Infinity;
+    }
+  }
   async isFlagged(_chain: ChainId, address: string) {
     if (this.file && Date.now() - this.loadedAt > this.refreshMs) {
       try {
         this.load();
       } catch (err) {
         console.error(`[recieve] sanctions list not refreshed: ${(err as Error).message}`);
+        this.onRefreshFailed((err as Error).message);
       }
     }
     return this.set.has(address.toLowerCase());

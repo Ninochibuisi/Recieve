@@ -70,6 +70,12 @@ export type Config = {
    */
   treasuries: Partial<Record<ChainId, string>>;
   revenueMinimumDollars: number;
+  /**
+   * Daily backups by the server holding the timed jobs (RECIEVE_BACKUP_DIR; needs RECIEVE_BACKUP_KEY). Keeps the
+   * newest RECIEVE_BACKUP_KEEP (default 14) and, with RECIEVE_BACKUP_S3_URL, REGION, KEY_ID and SECRET, sends a
+   * copy of each sealed file to storage off this machine.
+   */
+  backups?: { dir: string; keep: number; offsite?: { url: string; region: string; keyId: string; secret: string } };
   /** Random wait before a company's payments are paid out together, in seconds. */
   forwardDelaySeconds: [number, number] | null;
   /**
@@ -210,6 +216,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       const v = Number(env.RECIEVE_REVENUE_MIN_DOLLARS ?? 100);
       if (!Number.isSafeInteger(v) || v < 1) throw new Error("RECIEVE_REVENUE_MIN_DOLLARS must be a whole number of dollars, at least 1");
       return v;
+    })(),
+    ...(() => {
+      const dir = env.RECIEVE_BACKUP_DIR?.trim();
+      if (!dir) return {};
+      if (!env.RECIEVE_BACKUP_KEY?.trim()) throw new Error("RECIEVE_BACKUP_DIR is set but RECIEVE_BACKUP_KEY isn't: backups are sealed with it");
+      const keep = Number(env.RECIEVE_BACKUP_KEEP ?? 14);
+      if (!Number.isSafeInteger(keep) || keep < 1) throw new Error("RECIEVE_BACKUP_KEEP must be a whole number, at least 1");
+      const url = env.RECIEVE_BACKUP_S3_URL?.trim();
+      if (!url) return { backups: { dir, keep } };
+      if (!/^https:\/\//.test(url)) throw new Error("RECIEVE_BACKUP_S3_URL must start with https://");
+      const region = env.RECIEVE_BACKUP_S3_REGION?.trim(), keyId = env.RECIEVE_BACKUP_S3_KEY_ID?.trim(), secret = env.RECIEVE_BACKUP_S3_SECRET?.trim();
+      if (!region || !keyId || !secret) throw new Error("RECIEVE_BACKUP_S3_URL needs RECIEVE_BACKUP_S3_REGION, RECIEVE_BACKUP_S3_KEY_ID and RECIEVE_BACKUP_S3_SECRET");
+      return { backups: { dir, keep, offsite: { url: url.replace(/\/+$/, ""), region, keyId, secret } } };
     })(),
     limits: (() => {
       const live = production && !sandbox;

@@ -105,3 +105,7 @@ coverage/
 # Local package/build caches
 .pnpm-store/
 services/*/.gocache/
+
+# deployment secrets
+deploy/*.env
+deploy/db_password.txt

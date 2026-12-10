@@ -3,9 +3,12 @@
  *   every few seconds: advance payments, send payouts, watch the chain for
  *   deposits and top-ups, and confirm our own outgoing transfers by hash.
  */
+import { mkdir } from "node:fs/promises";
+import { parseBackupKeys } from "./backup.js";
+import { newestBackup, runBackup } from "./backup-schedule.js";
 import { randomBytes } from "node:crypto";
 import { CHAINS, FailureGuard, FallbackFailureStore, NATIVE, SIGN_IN_RULES, VERIFIED_TOKENS, type ChainId, type Token } from "@recieve/core";
-import { CatalogScreening, JsonRpc, tokenHoldings, DEFAULT_ENDPOINTS, LivePrices, OnChainRoutes, ChainWatcher, RouterWatcher, XpubAddresses, buildFlushTx, buildSwap, buildWalletTx, defaultRpcs, forwarderAddress, quoteExactIn, transfersInTx, treasuryProblems } from "@recieve/chain";
+import { CatalogScreening, JsonRpc, tokenHoldings, DEFAULT_ENDPOINTS, LivePrices, OnChainRoutes, ChainWatcher, RouterWatcher, XpubAddresses, buildFlushTx, buildSwap, buildWalletTx, defaultRpcs, forwarderAddress, quoteExactIn, transfersInTx, treasuryProblems, WitnessGate, witnessedTransfersInTx } from "@recieve/chain";
 import { Outflows, PayoutService, Reconciler, RecieveEngine, RevenueService, SqlRevenueStore, SandboxChain, SandboxSimulator, confirmOutgoing as confirmSession, sandboxScreening, sandboxTokens, guardSigner, type TransactionReader } from "@recieve/engine";
 import { BlocklistScreening, HttpSigner, RefusingSigner, dnsResolver, httpsWebhooks } from "./adapters.js";
 import { openRuntime } from "./runtime.js";
@@ -91,6 +94,45 @@ async function main() {
       .catch(() => {});
   };
   const alarms = new Alarms(alertOwners);
+  // Held payments: a disagreement is told to owners at once; a witness that's behind or down, after 15 minutes.
+  const heldSince = new Map<string, { since: number; told: boolean }>();
+  const witnessFor = (chain: ChainId) => {
+    const urls = cfg.witnessRpcs[chain];
+    if (!urls?.length) return {};
+    return {
+      witness: {
+        rpc: new JsonRpc(urls, { maxBytes: 8_000_000 }),
+        countAt: CHAINS[chain].confirmations,
+        held: (x: { key: string; blockNumber: number; verdict: string }) => {
+          const k = `${chain}:${x.key}`;
+          const h = heldSince.get(k) ?? { since: Date.now(), told: false };
+          heldSince.set(k, h);
+          if (heldSince.size > 10_000) heldSince.delete(heldSince.keys().next().value as string);
+          if (h.told || (x.verdict !== "disagrees" && Date.now() - h.since < 15 * 60_000)) return;
+          h.told = true;
+          alertOwners(
+            x.verdict === "disagrees" ? `Recieve: node providers disagree about a payment on ${chain}` : `Recieve: a payment on ${chain} is waiting for the second node provider`,
+            x.verdict === "disagrees"
+              ? `The main node reports a payment in block ${x.blockNumber} (transaction and position ${x.key}) that the second provider does not show the same way. It is not counted. One of the two providers is wrong or has been tampered with: check both against a block explorer before doing anything else.`
+              : `The second provider has been ${x.verdict === "behind" ? "behind" : "unreachable"} for 15 minutes, so a payment in block ${x.blockNumber} (${x.key}) is waiting to count. Check RECIEVE_WITNESS_RPC_${chain.toUpperCase()}.`,
+          );
+        },
+      },
+    };
+  };
+
+  // Our own transfers out (payouts, forwards, fee moves) and transactions customers report count only once the
+  // second provider agrees too; without one (development, sandbox) the main node's word is used.
+  const outGates = new Map<ChainId, WitnessGate>();
+  const readOurTx = async (chain: ChainId, hash: string) => {
+    const rpc = rpcs[chain];
+    if (!rpc || CHAINS[chain].family !== "evm") return [];
+    const w = witnessFor(chain).witness;
+    if (!w) return transfersInTx(rpc, chain, hash);
+    const gate = outGates.get(chain) ?? outGates.set(chain, new WitnessGate(w)).get(chain)!;
+    return witnessedTransfersInTx(rpc, gate, chain, hash);
+  };
+
   // Every request to move money passes the outflow switch first; anything the signer refuses is told to the owners.
   const outflows = new Outflows(controls, { now, alert: alertOwners });
   const signer = observeSigner(guardSigner(rawSigner, outflows), alarms);
@@ -98,7 +140,7 @@ async function main() {
     address: (chain: ChainId, intent: { ref: string; merchant: string; token: string }) => (cfg.tunnels[chain] && rpcs[chain] ? forwarderAddress(cfg.tunnels[chain] as string, intent) : null),
     factory: (chain: ChainId) => cfg.tunnels[chain] ?? null,
   };
-  const blocklist = new BlocklistScreening(cfg.blocklistFile);
+  const blocklist = new BlocklistScreening(cfg.blocklistFile, 3_600_000, (reason) => alertOwners("Recieve kept the old sanctions list", `The refreshed sanctions list wasn't used: ${reason}. Payments are still screened against the previous list. Look at the job that writes ${cfg.blocklistFile}.`));
   const screening = sandboxChain ? sandboxScreening(blocklist) : blocklist;
   if (blocklist.size === 0 && !sandboxChain) {
     if (cfg.livemode) throw new Error("refusing to start: the sanctions list in RECIEVE_BLOCKLIST_FILE is empty");
@@ -121,8 +163,7 @@ async function main() {
     ...(Object.keys(cfg.tunnels).length ? { tunnel } : {}),
     // A customer's reported transaction, read from our own nodes. Networks we can't read go to a person.
     txLookup: async (chain: ChainId, hash: string) => {
-      const rpc = rpcs[chain];
-      return rpc && CHAINS[chain].family === "evm" ? transfersInTx(rpc, chain, hash) : null;
+      return rpcs[chain] && CHAINS[chain].family === "evm" ? readOurTx(chain, hash) : null;
     },
   };
   const evmReceiving = ([...new Set([...Object.keys(cfg.xpubs), ...Object.keys(cfg.tunnels)])] as ChainId[]).filter((c) => CHAINS[c].family === "evm" && rpcs[c] && (cfg.hotWallets[c] || cfg.tunnels[c]));
@@ -131,7 +172,9 @@ async function main() {
   /* A second provider per chain must agree before a payment counts. Required on a live server. */
   const routerEntries = (Object.entries(cfg.routers) as [ChainId, string][]).filter(([c]) => rpcs[c] && !sandboxChain);
   const routerChains = routerEntries.map(([c]) => c);
-  const watchedChains = [...new Set([...evmWatched, ...routerChains])];
+  // Chains we send from count too: a payout is confirmed only when both providers agree.
+  const sendingChains = sandboxChain ? [] : (Object.keys(cfg.hotWallets) as ChainId[]).filter((c) => CHAINS[c].family === "evm" && rpcs[c]);
+  const watchedChains = [...new Set([...evmWatched, ...routerChains, ...sendingChains])];
   const witnessIssues = witnessProblems(watchedChains, Object.fromEntries(watchedChains.map((c) => [c, rpcs[c]!.endpoints])), cfg.witnessRpcs);
   if (witnessIssues.length) {
     if (cfg.livemode) throw new Error(`refusing to start: a payment must be confirmed by two node providers.\n  ${witnessIssues.join("\n  ")}`);
@@ -171,8 +214,7 @@ async function main() {
     id: () => `swp_${randomBytes(9).toString("hex")}`,
     lookup: async (chain, hash) => {
       if (sandboxChain) return sandboxChain.transfersInTx(chain, hash);
-      const rpc = rpcs[chain];
-      return rpc && CHAINS[chain].family === "evm" ? transfersInTx(rpc, chain, hash) : [];
+      return readOurTx(chain, hash);
     },
     onFailed: (sw) => alertOwners("Recieve couldn't move fees to the treasury", `A transfer of ${RevenueService.amount(sw.amount, sw.decimals)} ${sw.symbol} on ${sw.chain} to the treasury failed ${sw.attempts} times (${sw.failure ?? "no reason given"}). The fees stay where they are and will be tried again.`),
   });
@@ -222,6 +264,36 @@ async function main() {
     if (h.n > 0) alertOwners("Recieve ledger checkpoint", `Keep this line somewhere off the server. It lets anyone check later that the ledger up to here was never rewritten (recieve ledger verify --anchor <line>).\n\n${h.n}:${h.hash}`);
   };
   setInterval(() => void onLeader(sendHead)().catch(() => {}), 24 * 60 * 60_000).unref();
+  // The sanctions list must be fresh: alert once a day while the file on disk is more than 36 hours old.
+  if (cfg.blocklistFile && !sandboxChain) {
+    let warnedAt = 0;
+    const listFresh = async () => {
+      const age = blocklist.ageHours();
+      if (age === null || age <= 36 || Date.now() - warnedAt < 24 * 3_600_000) return;
+      warnedAt = Date.now();
+      alertOwners("Recieve's sanctions list is out of date", `The sanctions list at ${cfg.blocklistFile} ${Number.isFinite(age) ? `was last updated ${Math.round(age)} hours ago` : "can't be read"}. Payments are being screened against old data. Look at the job that refreshes it.`);
+    };
+    void onLeader(listFresh)().catch(() => {});
+    setInterval(() => void onLeader(listFresh)().catch(() => {}), 60 * 60_000).unref();
+  }
+  // Once a day, a sealed backup; a copy goes off this machine when storage is set up. Any failure reaches the owners.
+  if (cfg.backups && cfg.databaseUrl) {
+    const b = cfg.backups;
+    const keys = parseBackupKeys(process.env.RECIEVE_BACKUP_KEY);
+    await mkdir(b.dir, { recursive: true, mode: 0o700 });
+    const dailyBackup = async () => {
+      const last = await newestBackup(b.dir);
+      if (last && last.hours < 23) return;
+      try {
+        const r = await runBackup({ databaseUrl: cfg.databaseUrl!, key: keys[0]!, dir: b.dir, keep: b.keep, ...(b.offsite ? { offsite: b.offsite } : {}) });
+        console.log(`[recieve] backup written: ${r.file}${r.uploaded ? ", copy sent off the server" : ""}`);
+      } catch (err) {
+        alertOwners("Recieve's daily backup failed", `Tonight's backup didn't finish: ${(err as Error).message}. Take one by hand (pnpm recieve backup) and look at the server's disk and backup storage.`);
+      }
+    };
+    void onLeader(dailyBackup)().catch(() => {});
+    setInterval(() => void onLeader(dailyBackup)().catch(() => {}), 60 * 60_000).unref();
+  }
 
 
   // Which tokens can be priced right now (two or more agreeing live sources). Refreshed every 10 minutes.
@@ -239,6 +311,14 @@ async function main() {
   // Onboarding over HTTP is off unless asked for: projects are added with the CLI (pnpm recieve projects add).
   const adminToken = !cfg.allowOnboarding ? null : (process.env.RECIEVE_ADMIN_TOKEN ?? (cfg.production ? null : randomBytes(24).toString("base64url")));
   const app = buildServer({
+    // Ready to take traffic: the database answers and this process's loop is alive. A load balancer stops sending to it otherwise.
+    ready: async () => {
+      const problems: string[] = [];
+      if (stopping) problems.push("stopping");
+      await db.query("select 1").catch(() => problems.push("database unreachable"));
+      if (Date.now() - lastLoopAt > 60_000) problems.push("background loop stalled");
+      return problems;
+    },
     engine,
     payouts,
     prices,
@@ -329,8 +409,11 @@ async function main() {
 
   /* ---------- background loop ---------- */
   let running = false;
+  let stopping = false;
+  let lastLoopAt = Date.now();
   const loop = async () => {
-    if (running || !(await leader.check())) return;
+    lastLoopAt = Date.now();
+    if (stopping || running || !(await leader.check())) return;
     running = true;
     try {
       await watchIncoming();
@@ -349,33 +432,6 @@ async function main() {
    * found transfers until they're final. In private mode nodes are only asked
    * about whole tokens and block numbers, never about our addresses.
    */
-  // Held payments: a disagreement is told to owners at once; a witness that's behind or down, after 15 minutes.
-  const heldSince = new Map<string, { since: number; told: boolean }>();
-  const witnessFor = (chain: ChainId) => {
-    const urls = cfg.witnessRpcs[chain];
-    if (!urls?.length) return {};
-    return {
-      witness: {
-        rpc: new JsonRpc(urls, { maxBytes: 8_000_000 }),
-        countAt: CHAINS[chain].confirmations,
-        held: (x: { key: string; blockNumber: number; verdict: string }) => {
-          const k = `${chain}:${x.key}`;
-          const h = heldSince.get(k) ?? { since: Date.now(), told: false };
-          heldSince.set(k, h);
-          if (heldSince.size > 10_000) heldSince.delete(heldSince.keys().next().value as string);
-          if (h.told || (x.verdict !== "disagrees" && Date.now() - h.since < 15 * 60_000)) return;
-          h.told = true;
-          alertOwners(
-            x.verdict === "disagrees" ? `Recieve: node providers disagree about a payment on ${chain}` : `Recieve: a payment on ${chain} is waiting for the second node provider`,
-            x.verdict === "disagrees"
-              ? `The main node reports a payment in block ${x.blockNumber} (transaction and position ${x.key}) that the second provider does not show the same way. It is not counted. One of the two providers is wrong or has been tampered with: check both against a block explorer before doing anything else.`
-              : `The second provider has been ${x.verdict === "behind" ? "behind" : "unreachable"} for 15 minutes, so a payment in block ${x.blockNumber} (${x.key}) is waiting to count. Check RECIEVE_WITNESS_RPC_${chain.toUpperCase()}.`,
-          );
-        },
-      },
-    };
-  };
-
   const watchers = new Map(
     evmWatched.map((chain) => [
       chain,
@@ -444,10 +500,7 @@ async function main() {
   /** Our own conversions, forwards and payouts, confirmed by transaction hash: from our nodes, or the sandbox's chain. */
   const readTx: TransactionReader = sandboxChain
     ? sandboxChain.transfersInTx
-    : async (chain, hash) => {
-        const rpc = rpcs[chain];
-        return rpc ? transfersInTx(rpc, chain, hash) : [];
-      };
+    : readOurTx;
   async function confirmOutgoing() {
     for (const id of await store.openSessionIds(500)) {
       const s = (await store.getSession(id))?.value;
@@ -461,12 +514,17 @@ async function main() {
     }
   }
 
-  setInterval(() => void loop(), 4_000);
+  const loopTimer = setInterval(() => void loop(), 4_000);
+  // A stop (a deploy or a restart) takes no new work, lets a pass that is moving money finish, then lets go of the jobs.
   const stop = async () => {
+    if (stopping) return;
+    stopping = true;
+    console.log("[recieve] stopping: finishing work in progress");
+    clearInterval(loopTimer);
+    const until = Date.now() + 25_000;
+    while (running && Date.now() < until) await new Promise((r) => setTimeout(r, 200));
+    await Promise.allSettled([app.close(), admin?.close(), merchantApp?.close()]);
     await leader.close();
-    await app.close();
-    await admin?.close();
-    await merchantApp?.close();
     process.exit(0);
   };
   process.on("SIGTERM", stop);

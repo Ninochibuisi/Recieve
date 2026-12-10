@@ -175,7 +175,9 @@ export async function backup(opts: { url: string; key: [string, Buffer]; out: st
     // One snapshot for the dump and the manifest, so they describe the same moment.
     await c.query("begin isolation level repeatable read read only");
     const snap = (await c.query<{ s: string }>("select pg_export_snapshot() as s")).rows[0]!.s;
-    const head = (await c.query<{ n: string; hash: string }>("select n::text as n, hash from recieve_ledger_head where id = 1").catch(() => ({ rows: [] as { n: string; hash: string }[] }))).rows[0];
+    // Asked first, because a failed query would end the snapshot's transaction.
+    const hasLedger = (await c.query<{ t: string | null }>("select to_regclass('public.recieve_ledger_head')::text as t")).rows[0]?.t != null;
+    const head = hasLedger ? (await c.query<{ n: string; hash: string }>("select n::text as n, hash from recieve_ledger_head where id = 1")).rows[0] : undefined;
     const rows = await countRows(c);
     const t = forTools(opts.url);
     const version = await run(tool("pg_dump"), ["--version"], t.env);

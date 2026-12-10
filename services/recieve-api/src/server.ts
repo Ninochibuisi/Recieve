@@ -18,6 +18,8 @@ import type { LivePrices } from "@recieve/chain";
 import { EngineError, REPORT_CATEGORIES, SIMULATED_OUTCOMES, type CheckoutView, type RecieveEngine, type PayoutService, type ReportCategory, type SandboxSimulator, type Session, type SimulatedOutcome } from "@recieve/engine";
 
 export type ServerDeps = {
+  /** What stops this process taking traffic right now; empty when ready. */
+  ready?: () => Promise<string[]>;
   engine: RecieveEngine;
   payouts: PayoutService;
   prices: Pick<LivePrices, "price">;
@@ -236,6 +238,11 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   };
 
   app.get("/healthz", async () => ({ ok: true }));
+  // For the load balancer: 503 while this process can't serve. Says what is wrong in words only, no internals.
+  app.get("/readyz", async (_req, reply) => {
+    const problems = deps.ready ? await deps.ready().catch(() => ["not ready"]) : [];
+    return problems.length ? reply.code(503).send({ ok: false, problems }) : { ok: true };
+  });
 
   /* ----- merchant onboarding (admin; off unless RECIEVE_ALLOW_ONBOARDING=1) ----- */
   if (deps.adminToken) app.post(

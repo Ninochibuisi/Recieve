@@ -24,6 +24,7 @@ import type { ChainId } from "@recieve/core";
 import { issueApiKey } from "@recieve/core";
 import { AesGcmSealer, RecieveEngine, RevenueService, SqlPayoutStore, SqlRevenueStore, type EnginePorts } from "@recieve/engine";
 import { RefusingSigner } from "./adapters.js";
+import { doctor } from "./doctor.js";
 import { backup, parseBackupKeys, restore } from "./backup.js";
 import { loadConfig, parseAnchor } from "./config.js";
 import { AccountStore } from "./accounts.js";
@@ -31,6 +32,7 @@ import { openRuntime, pgClient } from "./runtime.js";
 import { addOwner, newEnrollLink, resetBackup } from "./owner.js";
 
 const USAGE = `usage:
+  recieve doctor                               checks every production setting against the database and chains
   recieve projects add --name <name> --domain <domain> --webhook <https url> --origin <https origin> [--origin ...]
                        --settle <chain>:<USDC|USDT>:<address> [--settle-xpub <xpub>]
   recieve projects list
@@ -42,6 +44,7 @@ const USAGE = `usage:
   recieve owner remove --email <address>
   recieve owner list
   recieve migrate                              schema changes; run as the database owner login
+  recieve pepper rotate [--apply]              after a pepper change (RECIEVE_OLD_PEPPER to RECIEVE_PEPPER): rebuilds account lookups; dry run unless --apply
   recieve decoy-key new [--test]              a key that pauses money going out if anyone uses it
   recieve ledger verify [--anchor <n>:<hash>]  checks the ledger end to end
   recieve ledger head                          the ledger's latest row and hash, to keep off this machine
@@ -107,6 +110,27 @@ async function main(argv: string[]): Promise<number> {
     const rt = await openRuntime({ ...cfg, migrate: true });
     if (cfg.app.origin) await new AccountStore(rt.db, rt.sealer, cfg.pepper).migrate();
     console.log(`Schema up to date (${rt.where}), with the ledger's append-only guards in place.`);
+    return 0;
+  }
+  if (group === "pepper" && cmd === "rotate") {
+    // The old pepper comes by environment, never the command line, so it stays out of the process list.
+    const { values } = parseArgs({ args: rest, options: { apply: { type: "boolean", default: false } } });
+    const old = process.env.RECIEVE_OLD_PEPPER ?? "";
+    if (old.length < 32) {
+      console.error("Set RECIEVE_OLD_PEPPER to the pepper being replaced, and RECIEVE_PEPPER to the new one.");
+      return 2;
+    }
+    const cfg = loadConfig();
+    const rt = await openRuntime(cfg);
+    const accounts = new AccountStore(rt.db, rt.sealer, cfg.pepper);
+    await accounts.migrate();
+    const r = await accounts.rekey(old, values.apply === true);
+    console.log(`${values.apply ? "Done" : "Dry run, nothing written"}: ${r.accounts} account email lookups and ${r.activity} team activity lookups ${values.apply ? "moved" : "would move"} to the new pepper.`);
+    for (const x of r.samples) console.log(`  ${x}`);
+    console.log("\nThe pepper also hashes things that can't be rebuilt, because Recieve never kept them:");
+    console.log("  every project's API key and approval key: reissue them (pnpm recieve projects rotate-key <project id>) and tell each merchant");
+    console.log("  referral codes: they change, so links shared with the old code stop crediting");
+    if (!values.apply) console.log("\nRun again with --apply, with every server stopped and money going out paused.");
     return 0;
   }
   if (group === "decoy-key" && cmd === "new") {
@@ -213,6 +237,13 @@ async function main(argv: string[]): Promise<number> {
     }
     console.error(USAGE);
     return 2;
+  }
+  if (group === "doctor") {
+    const found = await doctor();
+    for (const f of found) console.log(`${f.level === "ok" ? "  ok   " : f.level === "fix" ? "  FIX  " : "  check"} ${f.what}`);
+    const fixes = found.filter((f) => f.level === "fix").length;
+    console.log(fixes ? `\n${fixes} thing${fixes === 1 ? "" : "s"} to fix before this server takes real money.` : "\nNothing blocks a launch. Read the check lines too.");
+    return fixes ? 1 : 0;
   }
   if (group === "revenue" && (cmd === "report" || cmd === "plan")) {
     // Read only: the server records each payment's fee and moves them to the treasury every 10 minutes.

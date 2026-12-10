@@ -117,6 +117,55 @@ export class AccountStore {
     await this.db.query(`create table if not exists recieve_account_audit (n bigserial primary key, org_id text, sealed text not null)`);
   }
 
+  /**
+   * Moves the lookup columns from an old pepper to this store's pepper, for a pepper change. Account email
+   * lookups and team activity lookups are rebuilt and their records sealed again to the new rows. Every row is
+   * first checked to open and to match its old lookup; one that doesn't stops the whole run. Sign-in links,
+   * invites and sessions are short-lived and are cleared instead (people sign in again). With apply false
+   * nothing is written: the counts and one sample per kind are what the real run would do.
+   */
+  async rekey(oldPepper: string, apply: boolean): Promise<{ accounts: number; activity: number; cleared: { sessions: number; invites: number; shortLived: number }; samples: string[] }> {
+    if (oldPepper === this.pepper) throw new Error("the old and new pepper are the same");
+    const oldTag = (v: string) => createHmac("sha256", oldPepper).update(v).digest("base64url");
+    const run = async (db: SqlClient) => {
+      const samples: string[] = [];
+      const accts = (await db.query<{ id: string; email_tag: string; sealed: string }>(`select id, email_tag, sealed from recieve_accounts order by id for update`)).rows;
+      const nextAccts = accts.map((r) => {
+        const a = this.open<Account>(r.sealed, `account:${r.id}:${r.email_tag}`);
+        if (oldTag(`email:${a.email}`) !== r.email_tag) throw new Error(`account ${r.id}: its email lookup wasn't made with the old pepper; nothing was changed`);
+        const tag = this.tag(`email:${a.email}`);
+        return { id: r.id, tag, sealed: this.seal(a, `account:${r.id}:${tag}`), was: r.email_tag };
+      });
+      if (nextAccts[0]) samples.push(`account ${nextAccts[0].id}: email lookup ${nextAccts[0].was.slice(0, 6)}… becomes ${nextAccts[0].tag.slice(0, 6)}…, record opens and matches`);
+      const audit = (await db.query<{ n: string; org_id: string | null; sealed: string }>(`select n::text as n, org_id, sealed from recieve_account_audit order by n for update`)).rows;
+      const nextAudit = audit.map((r) => {
+        const e = this.open<AccountAudit>(r.sealed, `audit:${r.org_id ?? ""}`);
+        if (!e.org) {
+          if (r.org_id !== null) throw new Error(`activity ${r.n}: has a team lookup but no team; nothing was changed`);
+          return null;
+        }
+        if (oldTag(`org:${e.org}`) !== r.org_id) throw new Error(`activity ${r.n}: its team lookup wasn't made with the old pepper; nothing was changed`);
+        const tag = this.tag(`org:${e.org}`);
+        return { n: r.n, tag, sealed: this.seal(e, `audit:${tag}`) };
+      }).filter((x): x is { n: string; tag: string; sealed: string } => x !== null);
+      if (nextAudit[0]) samples.push(`activity ${nextAudit[0].n}: team lookup becomes ${nextAudit[0].tag.slice(0, 6)}…, record opens and matches`);
+      const count = async (t: string) => Number((await db.query<{ c: string }>(`select count(*)::text as c from ${t}`)).rows[0]?.c ?? 0);
+      const cleared = { sessions: await count("recieve_app_sessions"), invites: await count("recieve_invites"), shortLived: await count("recieve_app_kv") };
+      samples.push(`cleared: ${cleared.sessions} dashboard sessions, ${cleared.invites} open invites, ${cleared.shortLived} short-lived codes`);
+      if (apply) {
+        // Two steps, so a new lookup can never collide with an old one still in the unique column.
+        for (const a of nextAccts) await db.query(`update recieve_accounts set email_tag = $2 where id = $1`, [a.id, `rekey:${a.id}`]);
+        for (const a of nextAccts) await db.query(`update recieve_accounts set email_tag = $2, sealed = $3 where id = $1`, [a.id, a.tag, a.sealed]);
+        for (const e of nextAudit) await db.query(`update recieve_account_audit set org_id = $2, sealed = $3 where n = $1`, [e.n, e.tag, e.sealed]);
+        await db.query(`delete from recieve_app_sessions`);
+        await db.query(`delete from recieve_invites`);
+        await db.query(`delete from recieve_app_kv`);
+      }
+      return { accounts: nextAccts.length, activity: nextAudit.length, cleared, samples };
+    };
+    return this.db.transaction(run);
+  }
+
   /** Keyed hash for lookup columns: found by exact value, never readable, useless without the server's secret. */
   tag(v: string) {
     return createHmac("sha256", this.pepper).update(v).digest("base64url");
