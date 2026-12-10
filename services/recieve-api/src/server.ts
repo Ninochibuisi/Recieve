@@ -207,7 +207,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     }
   });
 
-  const isPage = (url: string) => url.startsWith("/pay") || url.startsWith("/assets/");
+  const isPage = (url: string) => url.startsWith("/pay") || url === "/" || url.startsWith("/?") || url.startsWith("/assets/");
   app.addHook("onSend", async (req, reply, payload) => {
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
       // The checkout page sets its own policy (frame-ancestors per merchant) and caching.
@@ -417,7 +417,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   /* ----- the checkout page itself ----- */
   if (deps.checkoutDist) {
     const dist = deps.checkoutDist;
-    app.get("/pay", async (req, reply) => {
+    // Checkout links are <checkout origin>/?session=…, and on a shared host that is this server's root, so both paths serve the page.
+    const checkoutPage = async (req: FastifyRequest, reply: FastifyReply) => {
       const q = req.query as { session?: unknown };
       const demo = q.session === DEMO_SESSION && deps.siteOrigin;
       const origins = demo ? [deps.siteOrigin as string] : typeof q.session === "string" ? await deps.engine.embedOrigins(q.session) : [];
@@ -447,7 +448,9 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       // Older browsers without frame-ancestors: deny framing unless a merchant origin is registered.
       if (!origins.length) reply.header("x-frame-options", "DENY");
       return html;
-    });
+    };
+    app.get("/pay", checkoutPage);
+    app.get("/", checkoutPage);
     app.get("/assets/:file", async (req, reply) => {
       const file = (req.params as { file: string }).file;
       // Only flat, built file names: no traversal, no hidden files.

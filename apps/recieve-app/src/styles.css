@@ -123,6 +123,8 @@ p { margin: 0; text-wrap: pretty; }
 .badge { display: inline-flex; align-items: center; height: 24px; padding: 0 10px; border-radius: var(--pill); font-size: 12px; font-weight: 500; background: var(--raised); color: var(--text-2); white-space: nowrap; }
 .badge.tone-warn { background: var(--warn-bg); color: var(--warn); }
 .badge.tone-wait { background: var(--wait-bg); color: var(--wait); }
+.badge.tone-ok { background: var(--ok-bg); color: var(--ok); }
+.badge.tone-bad { background: var(--bad-bg); color: var(--bad); }
 .mode-tag { display: inline-flex; align-items: center; height: 24px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--ink-line-strong); color: var(--ink-text-2); font: 500 12px/1 var(--mono); white-space: nowrap; }
 
 /* ---------- signed out: the night page ---------- */
@@ -211,6 +213,22 @@ p { margin: 0; text-wrap: pretty; }
 .panel.rows { padding: 4px 20px; }
 .rows > li { padding: 14px 0; border-bottom: 1px solid var(--line); }
 .rows > li:last-child { border-bottom: 0; }
+
+/* one project */
+.link.back { background: none; border: 0; padding: 0 0 12px; color: var(--text-2); cursor: pointer; font: inherit; font-size: 14px; }
+.link.back:hover { color: var(--text-1); }
+.stats { display: grid; gap: 16px; }
+@media (min-width: 760px) { .stats { grid-template-columns: 1fr 1fr; } }
+.stat { display: flex; flex-direction: column; gap: 4px; }
+.stat-v { font-size: 28px; font-weight: 600; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+.table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 14px; }
+.table th { text-align: left; font-weight: 500; color: var(--text-3); font-size: 13px; padding: 8px 12px 8px 0; border-bottom: 1px solid var(--line); }
+.table td { padding: 12px 12px 12px 0; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.table tr:last-child td { border-bottom: 0; }
+.table .num { text-align: right; font-variant-numeric: tabular-nums; }
+@media (max-width: 560px) { .table th:nth-child(4), .table td:nth-child(4), .table th:nth-child(5), .table td:nth-child(5) { display: none; } }
+.code { margin: 0; width: 100%; overflow-x: auto; background: var(--ink-0); color: var(--ink-text); border-radius: var(--r-md); padding: 14px 16px; font-size: 12.5px; line-height: 1.6; }
+.row.wrap { flex-wrap: wrap; gap: 8px; }
 
 /* dialogs */
 .scrim { position: fixed; inset: 0; z-index: 50; background: rgba(11, 13, 20, 0.55); display: grid; place-items: end center; padding: 12px; overflow-y: auto; }

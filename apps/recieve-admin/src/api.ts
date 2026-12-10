@@ -106,7 +106,7 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Pr
 export type Approver = { name: string; credentialId: string; publicKey: string; rpId: string; origin: string };
 export type HeldPayout = { id: string; reason: string; summary: Record<string, string>; createdAt: string; expiresAt: string; challenge: string };
 export type Approvals = { available: boolean; approvals: HeldPayout[]; credentials: string[]; rpId: string | null };
-export type Me = { signedIn: false } | { signedIn: true; mode: "full" | "recovery"; email: string };
+export type Me = { signedIn: false } | { signedIn: true; mode: "full" | "recovery"; email: string; testServer?: boolean };
 export type Security = { email: string; recoveryEmail: string | null; passkeys: { id: string; name: string; createdAt: string; lastUsedAt: string | null; synced: boolean; approver: Approver | null }[]; recoveryCodesLeft: number; otherOwners: string[]; alerts: boolean };
 
 /* ---------- passkeys ---------- */

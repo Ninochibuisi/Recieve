@@ -35,6 +35,12 @@ export type Project = {
   paused: boolean;
   createdAt: string | null;
 };
+export type ProjectDetail = {
+  project: Project;
+  sessions: { id: string; reference: string; amountCents: number; state: string; createdAt: string }[];
+  balances: { chain: string; chainName: string; symbol: string; decimals: number | null; available: string; reserved: string }[];
+  payouts: { id: string; status: string; chain: string; symbol: string; to: string; amountCents: number | null; reference: string; createdAt: string }[];
+};
 export type Member = { id: string; email: string; role: Role; addedAt: string };
 export type NewProject = { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: string; symbol: string; address: string; referralCode?: string };
 
@@ -137,6 +143,7 @@ export const api = {
   setRole: (org: string, id: string, role: Role, proof: string) => call<{ ok: true }>("POST", `/orgs/${org}/members/${id}/role`, { role, proof }),
   removeMember: (org: string, id: string, proof: string) => call<{ ok: true }>("POST", `/orgs/${org}/members/${id}/remove`, { proof }),
   projects: (org: string) => call<Project[]>("GET", `/orgs/${org}/projects`),
+  project: (org: string, id: string) => call<ProjectDetail>("GET", `/orgs/${org}/projects/${id}`),
   createProject: (org: string, p: NewProject, proof: string) => call<{ project: Project; apiKey: string; webhookSecret: string }>("POST", `/orgs/${org}/projects`, { ...p, proof }),
   rotateKey: (org: string, id: string, proof: string) => call<{ apiKey: string }>("POST", `/orgs/${org}/projects/${id}/rotate-key`, { proof }),
 };

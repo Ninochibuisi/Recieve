@@ -23,6 +23,8 @@ import type { SignerApprovals, SignerAssertion } from "./adapters.js";
 import type { OwnerAuth, OwnerSession, OwnerStore, Refused } from "./owner.js";
 
 export type AdminDeps = {
+  /** This is the sandbox server: the dashboard says so on every page. */
+  sandbox?: boolean;
   engine: RecieveEngine;
   payouts: PayoutService;
   auth: OwnerAuth;
@@ -257,7 +259,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
   });
   app.get("/admin/api/me", async (req) => {
     const s = deps.auth.session(tokenOf(req));
-    return s ? { signedIn: true, mode: s.kind, email: s.email } : { signedIn: false };
+    return s ? { signedIn: true, mode: s.kind, email: s.email, ...(deps.sandbox ? { testServer: true } : {}) } : { signedIn: false };
   });
 
   /* ----- a fresh passkey touch, for one sensitive change ----- */

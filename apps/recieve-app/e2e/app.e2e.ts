@@ -61,6 +61,7 @@ const noSideScroll = async (page: Page, where: string) => {
 };
 
 let recoveryCodes: string[] = [];
+let firstKey = "";
 try {
   const ctx = await browser.newContext({ viewport: { width: 1360, height: 900 }, deviceScaleFactor: SHOTS ? 2 : 1 });
   const page = await ctx.newPage();
@@ -114,6 +115,7 @@ try {
     await page.getByRole("heading", { name: "Northwind is ready" }).waitFor();
     const key = await page.locator(".secret-v").first().textContent();
     assert.match(key ?? "", /^rcsk_test_/);
+    firstKey = key ?? "";
     await shot(page, "7-keys-once");
     await page.getByRole("button", { name: "I've saved them" }).click();
     await page.getByText("northwind.example").first().waitFor();
@@ -122,6 +124,26 @@ try {
     assert.equal(org?.projects.length, 1);
     assert.equal(org?.referral, "FRIEND01", "the landing page's referral code waits on the organisation");
     await shot(page, "8-projects");
+  });
+
+  await step("a project's own page: how to take a first payment, then the payment itself", async () => {
+    await page.getByRole("button", { name: "Payments and payouts" }).first().click();
+    await page.getByRole("heading", { name: "Take your first test payment" }).waitFor();
+    assert.match(await page.locator("pre.code").innerText(), /\/v1\/sessions[\s\S]*rcsk_test_/, "shows the call to make, with this project's key id");
+    await shot(page, "8b-project-empty");
+    const key = firstKey;
+    await h.engine.createSession(key, { amount_cents: 4900, reference: "order-1001" }, "e2e-order-1001");
+    await page.getByRole("button", { name: /All projects/ }).click();
+    await page.getByRole("button", { name: "Payments and payouts" }).first().click();
+    const row = page.locator("tbody tr").filter({ hasText: "order-1001" });
+    await row.waitFor();
+    assert.match(await row.innerText(), /\$49\.00[\s\S]*Waiting for the customer/);
+    await shot(page, "8c-project-payments");
+    await page.setViewportSize({ width: 320, height: 800 });
+    await noSideScroll(page, "project page");
+    await page.setViewportSize({ width: 1360, height: 900 });
+    await page.getByRole("button", { name: /All projects/ }).click();
+    await page.getByRole("heading", { name: "Projects" }).waitFor();
   });
 
   await step("team: invite someone as a viewer", async () => {

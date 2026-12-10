@@ -11,7 +11,7 @@ import { CHAINS, FailureGuard, FallbackFailureStore, NATIVE, SIGN_IN_RULES, VERI
 import { CatalogScreening, JsonRpc, tokenHoldings, DEFAULT_ENDPOINTS, LivePrices, OnChainRoutes, ChainWatcher, RouterWatcher, XpubAddresses, buildFlushTx, buildSwap, buildWalletTx, defaultRpcs, forwarderAddress, quoteExactIn, transfersInTx, treasuryProblems, WitnessGate, witnessedTransfersInTx } from "@recieve/chain";
 import { Outflows, PayoutService, Reconciler, RecieveEngine, RevenueService, SqlRevenueStore, SandboxChain, SandboxSimulator, confirmOutgoing as confirmSession, sandboxScreening, sandboxTokens, guardSigner, type TransactionReader } from "@recieve/engine";
 import { BlocklistScreening, HttpSigner, RefusingSigner, dnsResolver, httpsWebhooks } from "./adapters.js";
-import { openRuntime } from "./runtime.js";
+import { openRuntime, withMigrationLock } from "./runtime.js";
 import { SHIELD, Shield } from "./shield.js";
 import { Alarms, observeSigner } from "./alarms.js";
 import { PgLeader, soleLeader } from "./leader.js";
@@ -204,7 +204,7 @@ async function main() {
     }
   }
   const revenueStore = new SqlRevenueStore(db, sealer);
-  await revenueStore.migrate();
+  await withMigrationLock(cfg.migrate ? cfg.databaseUrl : null, () => (cfg.migrate ? revenueStore.migrate() : Promise.resolve()));
   const revenue = new RevenueService(store, revenueStore, signer, {
     treasuries: cfg.treasuries,
     hotWallets: cfg.hotWallets,
@@ -377,10 +377,11 @@ async function main() {
       reconciler,
       revenue,
       approverSite: { origin: cfg.admin.origin, rpId: cfg.admin.rpID },
+      sandbox: cfg.sandbox,
     });
     await admin.listen({ port: cfg.admin.port, host: cfg.admin.host });
     console.log(`[recieve] owner dashboard listening on ${cfg.admin.host}:${cfg.admin.port}, opened at ${cfg.admin.origin}/admin/`);
-  } else console.log("[recieve] owner dashboard is off until you add an owner: pnpm recieve owner add --email you@example.com");
+  } else console.log("[recieve] owner dashboard is off until you add an owner (pnpm recieve owner add --email you@example.com), then restart the server");
 
   /* ---------- merchant dashboard: sign-up and sign-in (sandbox server only; accounts open in test mode) ---------- */
   let merchantApp: ReturnType<typeof buildAppServer> | null = null;
@@ -388,7 +389,7 @@ async function main() {
     if (!cfg.sandbox) throw new Error("refusing to start: the merchant dashboard (RECIEVE_APP_ORIGIN) runs on the sandbox server, because new accounts open in test mode");
     if (!cfg.app.mailUrl || !cfg.app.mailFrom) throw new Error("refusing to start: the merchant dashboard needs email for sign-up codes (RECIEVE_APP_SMTP_URL and RECIEVE_APP_MAIL_FROM)");
     const accountStore = new AccountStore(db, sealer, cfg.pepper);
-    if (migrating) await accountStore.migrate();
+    if (migrating) await withMigrationLock(cfg.databaseUrl, () => accountStore.migrate());
     setInterval(() => void onLeader(() => accountStore.sweep(Date.now()))().catch(() => {}), 10 * 60_000).unref();
     const accounts = new Accounts(accountStore, { origin: cfg.app.origin, rpID: cfg.app.rpID, rpName: "Recieve" }, smtpNotifier(cfg.app.mailUrl, cfg.app.mailFrom), Date.now, signInGuard);
     merchantApp = buildAppServer({

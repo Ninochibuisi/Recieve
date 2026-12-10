@@ -80,6 +80,26 @@ export async function ledgerReady(db: SqlClient, production: boolean): Promise<v
   if (p.rows[0]?.can) console.warn("[recieve] WARNING: this database login could change ledger rows. Run the server with its own login (docs/sql/recieve-roles.sql) so only inserting is possible.");
 }
 
+/**
+ * Runs schema changes one process at a time. Two servers starting together (scaling out, a rolling restart, a
+ * command run during start) would otherwise race on the same "create" statements and one would fail to start.
+ * The lock is held on its own connection and is released when `fn` ends, or by Postgres if this process dies.
+ */
+export async function withMigrationLock<T>(url: string | null, fn: () => Promise<T>): Promise<T> {
+  if (!url) return fn();
+  const c = new pg.Client({ connectionString: url, application_name: "recieve migrate lock" });
+  await c.connect();
+  try {
+    await c.query("select pg_advisory_lock($1)", [MIGRATION_LOCK]);
+    return await fn();
+  } finally {
+    await c.query("select pg_advisory_unlock($1)", [MIGRATION_LOCK]).catch(() => {});
+    await c.end().catch(() => {});
+  }
+}
+/** Fixed key for the schema lock; distinct from the timed-jobs lock in leader.ts. */
+const MIGRATION_LOCK = 0x5265_6369_6d67; // "Recimg"
+
 export async function openRuntime(cfg: Config) {
   const db = cfg.databaseUrl ? pgClient(cfg.databaseUrl) : pgliteClient(new PGlite(cfg.dataDir ?? undefined));
   const where = cfg.databaseUrl ? "Postgres" : cfg.dataDir ? `local database in ${cfg.dataDir}` : "memory (lost on restart)";
@@ -89,20 +109,22 @@ export async function openRuntime(cfg: Config) {
   const migrating = cfg.migrate !== false;
   const up = (m: { migrate(): Promise<void> }) => (migrating ? m.migrate() : Promise.resolve());
   const store = new SqlStore(db, sealer);
-  await up(store);
   const payoutStore = new SqlPayoutStore(db, sealer);
-  await up(payoutStore);
-  await ledgerReady(db, cfg.production);
-  await claimEnvironment(store, environmentOf(cfg));
   const controls = new SqlControlStore(db, sealer);
-  await up(controls);
   const counter = sqlCounter(db);
-  await up(counter);
   const owner = new OwnerStore(db, sealer);
-  await up(owner);
   // Sign-in failure counts every server shares.
   const failures = new SqlFailureStore(db, cfg.pepper);
-  await up(failures);
+  await withMigrationLock(migrating ? cfg.databaseUrl : null, async () => {
+    await up(store);
+    await up(payoutStore);
+    await ledgerReady(db, cfg.production);
+    await claimEnvironment(store, environmentOf(cfg));
+    await up(controls);
+    await up(counter);
+    await up(owner);
+    await up(failures);
+  });
 
   // One deriver per merchant xpub, each with its own counter.
   const derivers = new Map<string, XpubAddresses>();

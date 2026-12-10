@@ -28,7 +28,7 @@ import { doctor } from "./doctor.js";
 import { backup, parseBackupKeys, restore } from "./backup.js";
 import { loadConfig, parseAnchor } from "./config.js";
 import { AccountStore } from "./accounts.js";
-import { openRuntime, pgClient } from "./runtime.js";
+import { openRuntime, pgClient, withMigrationLock } from "./runtime.js";
 import { addOwner, newEnrollLink, resetBackup } from "./owner.js";
 
 const USAGE = `usage:
@@ -108,7 +108,7 @@ async function main(argv: string[]): Promise<number> {
   if (group === "migrate") {
     const cfg = loadConfig();
     const rt = await openRuntime({ ...cfg, migrate: true });
-    if (cfg.app.origin) await new AccountStore(rt.db, rt.sealer, cfg.pepper).migrate();
+    if (cfg.app.origin) await withMigrationLock(cfg.databaseUrl, () => new AccountStore(rt.db, rt.sealer, cfg.pepper).migrate());
     console.log(`Schema up to date (${rt.where}), with the ledger's append-only guards in place.`);
     return 0;
   }
@@ -123,7 +123,7 @@ async function main(argv: string[]): Promise<number> {
     const cfg = loadConfig();
     const rt = await openRuntime(cfg);
     const accounts = new AccountStore(rt.db, rt.sealer, cfg.pepper);
-    await accounts.migrate();
+    await withMigrationLock(cfg.databaseUrl, () => accounts.migrate());
     const r = await accounts.rekey(old, values.apply === true);
     console.log(`${values.apply ? "Done" : "Dry run, nothing written"}: ${r.accounts} account email lookups and ${r.activity} team activity lookups ${values.apply ? "moved" : "would move"} to the new pepper.`);
     for (const x of r.samples) console.log(`  ${x}`);
@@ -208,6 +208,7 @@ async function main(argv: string[]): Promise<number> {
         console.log(`2. Backup authenticator key (add it to an authenticator app; used only for recovery):\n   ${r.totpSecret}\n   ${r.otpauth}\n`);
         console.log(`3. Recovery codes (each works once; keep them offline):\n   ${r.recoveryCodes.join("\n   ")}\n`);
         console.error("Shown once. If the link expires: recieve owner link --email " + r.owner.email);
+        if ((await rt.owner.list()).length === 1) console.error("This is the first owner: restart the server so the owner dashboard starts, then open the link.");
         return 0;
       }
       if (cmd === "link") {
@@ -250,7 +251,7 @@ async function main(argv: string[]): Promise<number> {
     const cfg = loadConfig();
     const rt = await openRuntime(cfg);
     const rev = new SqlRevenueStore(rt.db, rt.sealer);
-    await rev.migrate();
+    await withMigrationLock(cfg.databaseUrl, () => rev.migrate());
     const svc = new RevenueService(rt.store, rev, new RefusingSigner(), { treasuries: cfg.treasuries, hotWallets: cfg.hotWallets, minimumDollars: cfg.revenueMinimumDollars, maxSignerAttempts: 1, now: () => new Date(), id: () => "dry-run", lookup: async () => [] });
     const fmt = RevenueService.amount;
     if (cmd === "report") {

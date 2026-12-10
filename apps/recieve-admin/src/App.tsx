@@ -42,7 +42,7 @@ export function App() {
   else if (setupToken) body = <Setup token={setupToken} onIn={refresh} />;
   else if (!me.signedIn) body = route === "/recover" ? <Recover onIn={refresh} /> : <SignIn onIn={refresh} />;
   else if (me.mode === "recovery") body = <RecoveryAddPasskey email={me.email} onDone={() => setMe({ signedIn: false })} />;
-  else body = <Shell email={me.email} onOut={() => setMe({ signedIn: false })} />;
+  else body = <Shell email={me.email} testServer={me.testServer === true} onOut={() => setMe({ signedIn: false })} />;
   return (
     <Toasts>
       <StepUpHost>{body}</StepUpHost>
@@ -306,7 +306,7 @@ function RecoveryAddPasskey({ email, onDone }: { email: string; onDone: () => vo
 
 /* ---------- signed in ---------- */
 
-function Shell({ email, onOut }: { email: string; onOut: () => void }) {
+function Shell({ email, testServer, onOut }: { email: string; testServer: boolean; onOut: () => void }) {
   const route = useRoute();
   const parts = route.split("/").filter(Boolean);
   const section = parts[0] ?? "";
@@ -395,6 +395,11 @@ function Shell({ email, onOut }: { email: string; onOut: () => void }) {
       </header>
 
       <main className="main" id="main">
+        {testServer && (
+          <div className="notice tone-warn test-server" role="status">
+            <strong>Test server.</strong> Every project and payment here is test mode. No real money moves.
+          </div>
+        )}
         {page}
       </main>
 

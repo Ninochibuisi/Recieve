@@ -242,6 +242,7 @@ a.list-row:hover { background: color-mix(in srgb, var(--sunken) 70%, var(--line-
 .tone-bad { color: var(--loss); background: var(--loss-soft); }
 .tone-idle { color: var(--ink-3); background: var(--sunken); }
 .tone-sun { color: var(--sun-deep); background: var(--sun-soft); }
+.test-server { margin-bottom: 20px; background: var(--surface, #fff); }
 .notice { border-radius: var(--r-md); padding: 12px 16px; font-size: 14px; line-height: 1.55; }
 .notice.tone-warn, .notice.tone-bad, .notice.tone-idle, .notice.tone-ok, .notice.tone-sun { color: var(--ink); }
 .notice.tone-warn { box-shadow: inset 3px 0 0 var(--warn); }

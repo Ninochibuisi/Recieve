@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { api, ApiError, cancelled, type Me, type Member, type OrgRef, type Project, type Role } from "./api";
+import { api, ApiError, cancelled, type Me, type Member, type OrgRef, type Project, type ProjectDetail, type Role } from "./api";
 import { referral, store } from "./local";
 import { Logo } from "./logo";
 import { Button, CodeSheet, Dialog, Field, Problem, Secret, when } from "./ui";
@@ -153,11 +153,13 @@ function Projects({ org }: { org: OrgRef }) {
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [shown, setShown] = useState<{ title: string; secrets: { label: string; value: string; where: string }[] } | null>(null);
+  const [open, setOpen] = useState<Project | null>(null);
   const load = useCallback(() => {
     api.projects(org.id).then(setList, (e) => setError(errText(e, "Couldn't load projects.")));
   }, [org.id]);
   useEffect(load, [load]);
   const canMake = may(org.role, "projects");
+  if (open) return <ProjectScreen org={org} project={open} onBack={() => setOpen(null)} />;
   return (
     <section className="stack">
       <div className="row between">
@@ -213,6 +215,10 @@ function Projects({ org }: { org: OrgRef }) {
                   <dd className="mono">rcsk_test_{p.keyId}…</dd>
                 </div>
               </dl>
+              <div className="row wrap">
+                <Button kind="ink" onClick={() => setOpen(p)}>
+                  Payments and payouts
+                </Button>
               {may(org.role, "keys") ? (
                 <RotateKey
                   org={org.id}
@@ -220,6 +226,7 @@ function Projects({ org }: { org: OrgRef }) {
                   onKey={(apiKey) => setShown({ title: "Your new test key", secrets: [{ label: "Secret key", value: apiKey, where: "Put it in your server's settings. The old key stopped working just now." }] })}
                 />
               ) : null}
+              </div>
             </li>
           ))}
         </ul>
@@ -575,5 +582,191 @@ function Card({ title, note, children }: { title: string; note: string; children
       </div>
       {children}
     </div>
+  );
+}
+
+/* ---------- one project: payments, balances, payouts ---------- */
+
+const PAYMENT_STATE: Record<string, { label: string; tone: string }> = {
+  open: { label: "Waiting for the customer", tone: "idle" },
+  awaiting_payment: { label: "Waiting for payment", tone: "idle" },
+  confirming: { label: "Confirming", tone: "wait" },
+  paid: { label: "Paid", tone: "ok" },
+  converting: { label: "Paid, converting", tone: "ok" },
+  forwarding: { label: "Paid, sending to you", tone: "ok" },
+  settled: { label: "Paid", tone: "ok" },
+  underpaid: { label: "Paid too little", tone: "warn" },
+  expired: { label: "Expired", tone: "idle" },
+  held: { label: "Held for review", tone: "warn" },
+  refunded: { label: "Refunded", tone: "idle" },
+  failed: { label: "Needs a person", tone: "bad" },
+};
+const PAYOUT_STATE: Record<string, { label: string; tone: string }> = {
+  pending_approval: { label: "Waiting for approval", tone: "wait" },
+  queued: { label: "Queued", tone: "wait" },
+  sent: { label: "Sent", tone: "wait" },
+  confirmed: { label: "Arrived", tone: "ok" },
+  failed: { label: "Failed", tone: "bad" },
+  cancelled: { label: "Cancelled", tone: "idle" },
+};
+const usd = (cents: number) => (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
+/** A token amount from base units, without floating point: 1234500 with 6 decimals is 1.2345. */
+function tokens(v: string, decimals: number | null): string {
+  if (decimals === null || !/^\d+$/.test(v)) return v;
+  const s = v.padStart(decimals + 1, "0");
+  const whole = s.slice(0, s.length - decimals).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  const frac = s.slice(s.length - decimals).replace(/0+$/, "");
+  return frac ? `${whole}.${frac.slice(0, 6)}` : whole;
+}
+function StateTag({ map, state }: { map: Record<string, { label: string; tone: string }>; state: string }) {
+  const s = map[state] ?? { label: state.replace(/_/g, " "), tone: "idle" };
+  return <span className={`badge tone-${s.tone}`}>{s.label}</span>;
+}
+
+function ProjectScreen({ org, project, onBack }: { org: OrgRef; project: Project; onBack: () => void }) {
+  const [d, setD] = useState<ProjectDetail | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [apiBase, setApiBase] = useState<string>("");
+  const load = useCallback(() => {
+    api.project(org.id, project.id).then(setD, (e) => setError(errText(e, "Couldn't load this project.")));
+  }, [org.id, project.id]);
+  useEffect(() => {
+    load();
+    api.options().then((o) => setApiBase(o.publicUrl ?? ""), () => {});
+    // Payments change while the page is open; a quiet refresh every 15 seconds keeps it current.
+    const t = setInterval(load, 15_000);
+    return () => clearInterval(t);
+  }, [load]);
+  const paid = d ? d.sessions.filter((s) => ["paid", "converting", "forwarding", "settled"].includes(s.state)) : [];
+  return (
+    <section className="stack">
+      <div>
+        <button type="button" className="link back" onClick={onBack}>
+          ← All projects
+        </button>
+        <div className="row between">
+          <div>
+            <h1 className="h1">{project.name}</h1>
+            <p className="muted">{project.domain}</p>
+          </div>
+          {project.paused ? <span className="badge tone-warn">Paused</span> : <span className="badge">Test</span>}
+        </div>
+      </div>
+      <Problem error={error} />
+      {d === null && !error ? <div className="panel skeleton" aria-busy="true" /> : null}
+      {d ? (
+        <>
+          <div className="stats">
+            <div className="panel stat">
+              <p className="muted small">Paid, recent</p>
+              <p className="stat-v">{usd(paid.reduce((t, s) => t + s.amountCents, 0))}</p>
+              <p className="muted small">
+                {paid.length} payment{paid.length === 1 ? "" : "s"}
+              </p>
+            </div>
+            <div className="panel stat">
+              <p className="muted small">Pays out to</p>
+              <p className="mono break small">{project.settlement.address}</p>
+              <p className="muted small">
+                {project.settlement.symbol} on {project.settlement.chainName}
+              </p>
+            </div>
+          </div>
+
+          {d.sessions.length === 0 ? (
+            <div className="panel empty">
+              <h2 className="h2">Take your first test payment</h2>
+              <p className="muted">Your server asks Recieve for a checkout with your secret key, then sends the customer to the link it gets back. In test mode nothing real is paid.</p>
+              <pre className="code">{`curl ${apiBase || "https://pay.recieve.to"}/v1/sessions \\
+  -H "Authorization: Bearer rcsk_test_${project.keyId}_…" \\
+  -H "Idempotency-Key: order-1001" \\
+  -H "Content-Type: application/json" \\
+  -d '{"amount_cents": 4900, "reference": "order-1001"}'`}</pre>
+              <p className="muted small">Open the checkout_url from the reply to see what your customer sees.</p>
+            </div>
+          ) : (
+            <div className="panel">
+              <h2 className="h2">Payments</h2>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th scope="col">Order</th>
+                    <th scope="col" className="num">
+                      Amount
+                    </th>
+                    <th scope="col">Status</th>
+                    <th scope="col">When</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {d.sessions.map((s) => (
+                    <tr key={s.id}>
+                      <td className="mono break">{s.reference}</td>
+                      <td className="num">{usd(s.amountCents)}</td>
+                      <td>
+                        <StateTag map={PAYMENT_STATE} state={s.state} />
+                      </td>
+                      <td className="muted">{when(s.createdAt)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {d.balances.length > 0 ? (
+            <div className="panel">
+              <h2 className="h2">Held for payouts</h2>
+              <p className="muted small">Money from payments that waits in your company wallet until you pay it out.</p>
+              <ul className="rows">
+                {d.balances.map((b) => (
+                  <li key={`${b.chain}:${b.symbol}`} className="row between">
+                    <span>
+                      {b.symbol} on {b.chainName}
+                    </span>
+                    <span className="num">
+                      {tokens(b.available, b.decimals)} available
+                      {b.reserved !== "0" ? <span className="muted"> · {tokens(b.reserved, b.decimals)} on the way out</span> : null}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          {d.payouts.length > 0 ? (
+            <div className="panel">
+              <h2 className="h2">Payouts</h2>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th scope="col">Reference</th>
+                    <th scope="col" className="num">
+                      Amount
+                    </th>
+                    <th scope="col">To</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">When</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {d.payouts.map((p) => (
+                    <tr key={p.id}>
+                      <td className="mono break">{p.reference}</td>
+                      <td className="num">{p.amountCents === null ? `${p.symbol}` : usd(p.amountCents)}</td>
+                      <td className="mono">{p.to.length > 16 ? `${p.to.slice(0, 8)}…${p.to.slice(-6)}` : p.to}</td>
+                      <td>
+                        <StateTag map={PAYOUT_STATE} state={p.status} />
+                      </td>
+                      <td className="muted">{when(p.createdAt)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+        </>
+      ) : null}
+    </section>
   );
 }

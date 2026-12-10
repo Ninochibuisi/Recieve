@@ -49,7 +49,7 @@ const STATE: Record<string, { label: string; tone: "ok" | "wait" | "warn" | "bad
   pending: { label: "Retrying", tone: "wait" },
   delivered: { label: "Delivered", tone: "ok" },
   dead: { label: "Gave up", tone: "bad" },
-  live: { label: "Live", tone: "ok" },
+  live: { label: "Active", tone: "ok" },
   paused: { label: "Paused", tone: "warn" },
 };
 export function Badge({ state }: { state: string }) {

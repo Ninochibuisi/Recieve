@@ -15,7 +15,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { API_SCOPES, CHAINS, SETTLEMENT_ASSETS, type ApiScope, type ChainId } from "@recieve/core";
+import { API_SCOPES, CHAINS, SETTLEMENT_ASSETS, findVerified, type ApiScope, type ChainId } from "@recieve/core";
 import { EngineError, type Merchant, type PayoutService, type RecieveEngine } from "@recieve/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { LIMITS, ROLES, isNo, type Accounts, type Action, type No } from "./accounts.js";
@@ -415,7 +415,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     return json({
       project: projectView(g.merchant),
       sessions: (await deps.engine.recentSessions(g.merchant.id, 50)).map((s) => ({ id: s.id, reference: s.reference, amountCents: s.amountCents, state: s.state, createdAt: s.createdAt })),
-      balances: money.balances,
+      balances: money.balances.map((b) => ({ ...b, chainName: CHAINS[b.chain]?.name ?? b.chain, decimals: findVerified(b.chain, b.token)?.decimals ?? null })),
       destinations: money.destinations.map((d) => ({ id: d.id, chain: d.chain, symbol: d.symbol, address: d.address, label: d.label, usableFrom: d.usableFrom })),
       payouts: money.payouts.map((p) => ({ id: p.id, status: p.status, chain: p.chain, symbol: p.symbol, to: p.to, amountCents: p.amountCents, reference: p.reference, createdAt: p.createdAt, requestedBy: p.requestedBy ?? null, approvedBy: p.approvedBy ?? null })),
     });
