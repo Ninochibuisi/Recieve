@@ -1,7 +1,7 @@
 # Reference deployment for one machine: Postgres, the live server, the sandbox server and the gateway that
 # sends test keys to the sandbox, behind the edge proxy in deploy/nginx.conf. Read docs/recieve-production.md first.
 #
-#   cp .env.example deploy/live.env    # fill it in; the same for deploy/sandbox.env (test values)
+#   cp services/recieve-api/.env.example deploy/live.env    # fill it in; the same for deploy/sandbox.env (test values)
 #   docker compose -f deploy/compose.yml up -d --build
 #   docker compose -f deploy/compose.yml run --rm live cli doctor
 #

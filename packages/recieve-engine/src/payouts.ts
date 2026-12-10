@@ -615,7 +615,8 @@ export class PayoutService {
       amount,
       amountCents: cents,
       reference: body.reference,
-      status: cents >= this.cfg.approvalAboveCents ? "pending_approval" : "queued",
+      // Saved first in a state the payout worker never picks up, until the day's total is counted again below.
+      status: "pending_approval",
       createdAt: now,
       ...(requestedBy ? { requestedBy } : {}),
       hashes: [],
@@ -624,6 +625,21 @@ export class PayoutService {
     };
     const recent = (await this.store.payoutsFor(m.id, 20)).filter((x) => !["failed", "cancelled"].includes(x.status)).map((x) => x.amountCents);
     await this.store.savePayout(p, null);
+    // Counted again now that this payout is saved: payouts made at the same moment (or on other servers) each
+    // saw room before any was saved. The last to count sees every one that stays, so the day can't be passed.
+    if ((await this.store.sentSince(m.id, new Date(now.getTime() - 86_400_000))) > this.cfg.dailyMaxCents) {
+      const cur = await this.store.getPayout(id);
+      if (cur && cur.value.hashes.length === 0 && cur.value.status !== "cancelled") {
+        await this.store.savePayout({ ...cur.value, status: "cancelled" }, cur.version);
+        await this.store.post(journal.release(cur.value));
+      }
+      throw new EngineError("INVALID_REQUEST", "this would pass the 24-hour payout limit");
+    }
+    if (cents < this.cfg.approvalAboveCents) {
+      const queued = { ...p, status: "queued" as const };
+      await this.store.savePayout(queued, 1);
+      p.status = queued.status;
+    }
     const odd = unusualPayout(cents, recent);
     if (odd) this.cfg.onUnusual?.({ merchantId: m.id, payoutId: p.id, cents, usualCents: odd.usualCents, chain: p.chain, to: p.to });
     return p;

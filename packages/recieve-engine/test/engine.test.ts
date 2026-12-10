@@ -28,6 +28,13 @@ test("launch limits: one checkout and a project's day are capped; the day frees 
   await make(500_000, "f");
 });
 
+test("launch limits hold when many checkouts arrive at the same moment", async () => {
+  const w = await world({ limits: { max: 500_000, daily: 1_000_000 } });
+  const all = await Promise.allSettled(Array.from({ length: 10 }, (_, i) => w.engine.createSession(w.reg.apiKey, { amount_cents: 500_000, reference: `race-${i}` }, `race-${i}-00000`)));
+  const made = all.filter((r) => r.status === "fulfilled").length;
+  assert.equal(made, 2, `the day's $10,000 allows two $5,000 checkouts, not ${made}`);
+});
+
 test("sessions need a valid key, are idempotent and rate limited", async () => {
   const w = await world();
   await assert.rejects(() => w.engine.createSession("rcsk_test_AAAAAAAAAAAA_" + "a".repeat(43), { amount_cents: 100, reference: "x" }, "idem-00001"), EngineError);

@@ -686,6 +686,27 @@ export class RecieveEngine {
   /* ---------- sessions ---------- */
 
   /** The launch limits (see EngineConfig). Counted from the project's own checkouts, so every server agrees. */
+  private queues = new Map<string, Promise<unknown>>();
+  /** Runs `fn` alone for `key` in this process, queued behind earlier calls. */
+  private async oneAtATime<T>(key: string | null, fn: () => Promise<T>): Promise<T> {
+    if (key === null) return fn();
+    const before = this.queues.get(key) ?? Promise.resolve();
+    const run = before.catch(() => {}).then(fn);
+    this.queues.set(key, run);
+    try {
+      return await run;
+    } finally {
+      if (this.queues.get(key) === run) this.queues.delete(key);
+    }
+  }
+
+  private dayTotal(recent: Session[], since: number): number {
+    return recent.filter((x) => x.createdAt.getTime() >= since && x.state !== "expired").reduce((n, x) => n + x.amountCents, 0);
+  }
+  private async usedToday(merchantId: string): Promise<number> {
+    return this.dayTotal(await this.store.sessionsFor(merchantId, 2_000), this.ports.clock.now().getTime() - 86_400_000);
+  }
+
   private async checkLaunchLimits(merchantId: string, cents: number): Promise<void> {
     const { maxCheckoutCents: max, dailyCheckoutCents: daily } = this.cfg;
     if (max !== undefined && cents > max) throw new EngineError("INVALID_REQUEST", `a single checkout can be at most ${dollars(max)} for now`);
@@ -695,7 +716,7 @@ export class RecieveEngine {
     const recent = await this.store.sessionsFor(merchantId, SCAN);
     // Rows come newest change first; fewer than asked for means every checkout of the last day is here.
     if (recent.length >= SCAN && recent.every((x) => x.createdAt.getTime() >= since)) throw new EngineError("INVALID_REQUEST", "this project has reached today's checkout limit; it frees up over the next 24 hours");
-    const used = recent.filter((x) => x.createdAt.getTime() >= since && x.state !== "expired").reduce((n, x) => n + x.amountCents, 0);
+    const used = this.dayTotal(recent, since);
     if (used + cents > daily) throw new EngineError("INVALID_REQUEST", `this project can take at most ${dollars(daily)} in checkouts a day for now; ${dollars(Math.max(0, daily - used))} is left`);
   }
 
@@ -710,6 +731,11 @@ export class RecieveEngine {
     if (prior.kind === "conflict") throw new EngineError("IDEMPOTENCY_CONFLICT", "this idempotency key was used for a different request");
     if (!Number.isSafeInteger(body.amount_cents) || body.amount_cents < 100 || body.amount_cents > 100_000_000) throw new EngineError("INVALID_REQUEST", "amount_cents must be a whole number from 100 to 100000000");
     if (typeof body.reference !== "string" || body.reference.length < 1 || body.reference.length > 100) throw new EngineError("INVALID_REQUEST", "reference must be 1 to 100 characters");
+    // The day's limit is checked and the checkout saved one at a time per project in this process. Across
+    // servers, each checkout is counted again after it is saved and withdrawn if the day is over: the last
+    // checkout to count always sees every one that stayed, so together they never pass the limit.
+    const daily = this.cfg.dailyCheckoutCents !== undefined;
+    const { s, tok } = await this.oneAtATime(daily ? `limit:${m.id}` : null, async () => {
     await this.checkLaunchLimits(m.id, body.amount_cents);
 
     if (this.ports.vaults && m.vault === undefined) {
@@ -740,7 +766,15 @@ export class RecieveEngine {
       notes: [],
       history: [{ at: now, event: "created", state: "open" }],
     };
-    await this.store.saveSession(s, null, []);
+    const version = await this.store.saveSession(s, null, []);
+    if (daily && (await this.usedToday(m.id)) > (this.cfg.dailyCheckoutCents as number)) {
+      const at = this.ports.clock.now();
+      await this.store.saveSession({ ...s, state: "expired", history: [...s.history, { at, event: "window_closed_empty", state: "expired", note: "withdrawn: over the day's limit" }] }, version, []);
+      throw new EngineError("INVALID_REQUEST", "this project has reached today's checkout limit; it frees up over the next 24 hours");
+    }
+    return { s, tok };
+    });
+    const id = s.id;
     const response = { id, checkout_url: `${this.cfg.checkoutBase}/?session=${id}#${tok.token}`, client_token: tok.token, expires_at: s.expiresAt.toISOString() };
     await this.store.putIdempotency(idemKey, { fingerprint: fp, response });
     return response;

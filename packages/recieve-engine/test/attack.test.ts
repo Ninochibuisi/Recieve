@@ -58,6 +58,19 @@ test("payouts: dust can't slip under the 24-hour limit by rounding to zero cents
   assert.ok(moved <= 10_000_000, `${made} dust payouts moved ${moved} units past a 10 dollar daily limit`);
 });
 
+test("payouts: many payouts at the same moment can't pass the 24-hour limit together", async () => {
+  const { w, svc, key } = await payoutWorld({ dailyMaxCents: 10_000 }); // a hundred dollars a day
+  const d = await svc.addDestination(key, { chain: "arbitrum", symbol: "USDC", address: DEST });
+  w.advance(25 * 3600_000);
+  const all = await Promise.allSettled(Array.from({ length: 10 }, (_, i) => svc.createPayout(key, { destination_id: d.id, amount: "50", reference: `burst ${i}` }, `burst-payout-${String(i).padStart(5, "0")}`)));
+  const made = all.filter((r) => r.status === "fulfilled").length;
+  assert.ok(made <= 2, `${made} payouts of $50 went through a $100 day`);
+  const live = (await svc.overviewFor(w.reg.merchant.id)).payouts.filter((p) => !["cancelled", "failed"].includes(p.status));
+  assert.ok(live.reduce((n, p) => n + p.amountCents, 0) <= 10_000, "what stays is within the day");
+  const bal = (await svc.overviewFor(w.reg.merchant.id)).balances.find((b) => b.symbol === "USDC")!;
+  assert.equal(bal.reserved, BigInt(live.length) * 50_000_000n, "money held back only for payouts that stayed");
+});
+
 test("payouts: Recieve's own wallets can't be payout destinations", async () => {
   const { svc, key } = await payoutWorld();
   await assert.rejects(svc.addDestination(key, { chain: "arbitrum", symbol: "USDC", address: HOT_ARB }));
