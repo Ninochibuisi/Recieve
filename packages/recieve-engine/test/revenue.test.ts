@@ -85,7 +85,7 @@ test("the stop switch holds a move; a signer that keeps failing gives the fees b
     signer: (real) => ({
       ...real,
       forward: async (plan) => {
-        if (mode === "pending") throw new SignerPending("money going out is paused");
+        if (mode === "pending") throw new SignerPending("money going out is paused", "paused");
         if (mode === "fail") throw new Error("refused");
         return real.forward(plan);
       },
