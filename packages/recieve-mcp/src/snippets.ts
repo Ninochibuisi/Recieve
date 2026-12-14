@@ -191,7 +191,7 @@ app.post("/api/checkout", async (req, reply) => {
 
 const PY_CLIENT = `import os, requests
 
-RECIEVE_URL = os.environ.get("RECIEVE_URL", "https://pay.recieve.to")
+RECIEVE_URL = os.environ.get("RECIEVE_URL", "https://pay.recievr.com")
 API_KEY = os.environ["RECIEVE_API_KEY"]
 WEBHOOK_SECRET = os.environ["RECIEVE_WEBHOOK_SECRET"]
 PAID = {"paid", "converting", "forwarding", "settled"}
@@ -290,7 +290,7 @@ function recieve(string $method, string $path, ?array $body = null, ?string $ide
 {
     $headers = ['Authorization: Bearer ' . getenv('RECIEVE_API_KEY'), 'Accept: application/json', 'Content-Type: application/json'];
     if ($idempotencyKey) $headers[] = 'Idempotency-Key: ' . $idempotencyKey;
-    $ch = curl_init((getenv('RECIEVE_URL') ?: 'https://pay.recieve.to') . $path);
+    $ch = curl_init((getenv('RECIEVE_URL') ?: 'https://pay.recievr.com') . $path);
     curl_setopt_array($ch, [
         CURLOPT_CUSTOMREQUEST => $method,
         CURLOPT_HTTPHEADER => $headers,
@@ -345,7 +345,7 @@ require "net/http"
 PAID = %w[paid converting forwarding settled].freeze
 
 def recieve(method, path, body = nil, idempotency_key = nil)
-  uri = URI(ENV.fetch("RECIEVE_URL", "https://pay.recieve.to") + path)
+  uri = URI(ENV.fetch("RECIEVE_URL", "https://pay.recievr.com") + path)
   req = (method == "POST" ? Net::HTTP::Post : Net::HTTP::Get).new(uri)
   req["Authorization"] = "Bearer #{ENV.fetch('RECIEVE_API_KEY')}"
   req["Accept"] = "application/json"

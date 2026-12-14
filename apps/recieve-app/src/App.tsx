@@ -85,7 +85,7 @@ function AuthFrame({ title, lede, steps, at, children, aside }: { title: string;
   return (
     <div className="auth">
       <header className="auth-top">
-        <a className="auth-brand" href="https://recieve.to" aria-label="Recieve home">
+        <a className="auth-brand" href="https://recievr.com" aria-label="Recieve home">
           <Logo height={22} />
         </a>
         <span className="mode-tag">Test mode</span>

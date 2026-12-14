@@ -1,4 +1,4 @@
-# Recieve on recieve.to
+# Recieve on recievr.com
 
 How the name and the domain show up everywhere a merchant, a developer or a
 customer meets Recieve, on and off chain. No logo yet: everything below uses
@@ -9,17 +9,23 @@ contract.
 
 | Host | What it is | Notes |
 | --- | --- | --- |
-| `recieve.to` | Public site: pricing, docs, sign-up, referral landing (`/?ref=CODE`) | `RECIEVE_SITE_URL`. Every checkout footer links here with the shop's referral code |
-| `pay.recieve.to` | Merchant API and hosted checkout | `RECIEVE_PUBLIC_URL` and the checkout origin. The default for `@recieve/node`, `@recieve/js` and the developer MCP server, so integrating needs only an API key |
-| `desk-<random>.recieve.to` | Owner dashboard | Not linked anywhere, not in public DNS listings beyond the record itself, passkey only. Pick a fresh random label; `desk-7k2` in `.env.example` is a placeholder |
-| `alerts@recieve.to` | Outbound alerts and receipts | Publish SPF, DKIM and DMARC (`p=reject`) before the first email goes out |
+| `recievr.com` | Public site: pricing, docs, sign-up, referral landing (`/?ref=CODE`) | `RECIEVE_SITE_URL`. Every checkout footer links here with the shop's referral code |
+| `pay.recievr.com` | Merchant API and hosted checkout | `RECIEVE_PUBLIC_URL` and the checkout origin. The default for `@recieve/node`, `@recieve/js` and the developer MCP server, so integrating needs only an API key |
+| `app.recievr.com` | Merchant dashboard: sign-up, sign-in, projects | `RECIEVE_APP_ORIGIN`. Passkeys are tied to this exact name, so pick it once |
+| `desk-<random>.recievr.com` | Owner dashboard | Not linked anywhere, not in public DNS listings beyond the record itself, passkey only. Pick a fresh random label; `desk-7k2` in `.env.example` is a placeholder |
+| `alerts@recievr.com` | Outbound alerts and receipts | Publish SPF, DKIM and DMARC (`p=reject`) before the first email goes out |
+
+`recievr.org` and `recievr.online` are held so nobody else can use them to imitate Recieve. Point both at a
+permanent (301) redirect to `https://recievr.com`, serve nothing else on them, never send email from them, and
+publish a reject-all mail policy so they can't be used to fake Recieve's email: an SPF record of `v=spf1 -all`,
+DMARC `p=reject`, and a null MX record (`MX 0 .`). Keep auto-renewal on for all three.
 
 Turn on HSTS with preload for the apex once every subdomain serves https, and
 add a CAA record limiting certificates to the one authority you use.
 
 ## Developers integrate against the domain
 
-The SDKs default to `https://pay.recieve.to`:
+The SDKs default to `https://pay.recievr.com`:
 
     import { Recieve } from "@recieve/node";
     const recieve = new Recieve({ apiKey: process.env.RECIEVE_API_KEY! });
@@ -34,7 +40,7 @@ Every payment touches a Recieve contract, so the chain itself is a place to be
 seen and trusted.
 
 1. **Contracts say who runs them.** The fee contract and the forwarder factory
-   expose `site()`, which returns `https://recieve.to`. Any explorer's "Read
+   expose `site()`, which returns `https://recievr.com`. Any explorer's "Read
    contract" tab shows it, and the test "every contract says who runs it, on
    chain" keeps it there. It's a constant: it costs no storage and cannot be
    changed by anyone.
@@ -45,16 +51,16 @@ seen and trusted.
    a merchant's auditor checks first.
 3. **Name tags.** Submit public name tags ("Recieve: Router", "Recieve: Fee",
    "Recieve: Forwarder Factory", "Recieve: Relayer") through each explorer's
-   name tag form, linking `https://recieve.to`. Wallets and explorers then show
+   name tag form, linking `https://recievr.com`. Wallets and explorers then show
    "Recieve" next to every payment instead of a bare address. Never tag deposit
    addresses: they are per payment and tagging them would undo customer privacy.
 4. **ENS names.** ENS can import a DNS name only if its whole chain is
    signed with DNSSEC, and it is not settled that `.to` publishes a DS record
    in the root (`dig DS to. +dnssec` answers it in one line). If it does, sign
-   `recieve.to` at the registrar and import it. If not, register `recieve.eth`
-   and set its `url` text record to `https://recieve.to`. Either way, give the
+   `recievr.com` at the registrar and import it. If not, register `recieve.eth`
+   and set its `url` text record to `https://recievr.com`. Either way, give the
    relayer and the contracts names (`router.recieve.eth` or
-   `router.recieve.to`, `relayer...`) and set them as primary names so wallets
+   `router.recievr.com`, `relayer...`) and set them as primary names so wallets
    that resolve reverse names show them. The hot payout wallet gets no public
    name.
 
@@ -68,4 +74,4 @@ that moves money.
   referral code (merchant can turn the line off).
 - The receipt asks "Did you enjoy paying with Recieve?" and the answer feeds
   the satisfaction score on the owner dashboard.
-- Emails come from `alerts@recieve.to`.
+- Emails come from `alerts@recievr.com`.

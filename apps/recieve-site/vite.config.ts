@@ -6,10 +6,10 @@ import { defineConfig } from "vite";
  * change public/_headers to match (its policy names the same two).
  */
 const DEFAULTS: Record<string, string> = {
-  VITE_SIGNUP_URL: "https://app.recieve.to/signup",
-  VITE_SIGNIN_URL: "https://app.recieve.to/signin",
-  VITE_SIGNUP_ORIGIN: "https://app.recieve.to",
-  VITE_CHECKOUT_ORIGIN: "https://pay.recieve.to",
+  VITE_SIGNUP_URL: "https://app.recievr.com/signup",
+  VITE_SIGNIN_URL: "https://app.recievr.com/signin",
+  VITE_SIGNUP_ORIGIN: "https://app.recievr.com",
+  VITE_CHECKOUT_ORIGIN: "https://pay.recievr.com",
 };
 for (const [k, v] of Object.entries(DEFAULTS)) process.env[k] ??= v;
 for (const k of ["VITE_SIGNUP_ORIGIN", "VITE_CHECKOUT_ORIGIN"]) {

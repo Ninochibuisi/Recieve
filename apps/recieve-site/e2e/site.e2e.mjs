@@ -98,11 +98,11 @@ try {
     assert.deepEqual(foreign, []);
     assert.equal(await p.locator("iframe").count(), 0);
     // asking for it loads exactly the checkout's own address, sandboxed
-    await p.route("https://pay.recieve.to/**", (r) => r.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>Checkout</title><p>test checkout</p>" }));
+    await p.route("https://pay.recievr.com/**", (r) => r.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>Checkout</title><p>test checkout</p>" }));
     await p.getByRole("button", { name: /Open the test checkout/ }).click();
     const frame = p.locator("iframe[title='Test checkout']");
     await frame.waitFor();
-    assert.match(await frame.getAttribute("src"), /^https:\/\/pay\.recieve\.to\/pay\?session=sess_demo000001&mode=test$/);
+    assert.match(await frame.getAttribute("src"), /^https:\/\/pay\.recievr\.com\/pay\?session=sess_demo000001&mode=test$/);
     assert.match(await frame.getAttribute("sandbox"), /allow-scripts/);
     assert.doesNotMatch(await frame.getAttribute("sandbox"), /allow-top-navigation|allow-popups/);
     await p.context().close();
@@ -129,11 +129,11 @@ try {
   await step("sign-up asks for an email before going anywhere, then carries it to the sign-up page", async () => {
     const p = await newPage({ viewport: { width: 390, height: 844 } });
     await p.goto(`${B}/?ref=WXYZ6789`);
-    await p.route("https://app.recieve.to/**", (r) => r.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>Sign up</title>" }));
+    await p.route("https://app.recievr.com/**", (r) => r.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>Sign up</title>" }));
     await p.getByRole("button", { name: /Start in test mode/ }).first().click();
     assert.equal(new URL(p.url()).origin, B, "an empty email must not submit");
     await p.locator("#hero-email").fill("owner@shop.example");
-    await Promise.all([p.waitForURL(/app\.recieve\.to\/signup/), p.getByRole("button", { name: /Start in test mode/ }).first().click()]);
+    await Promise.all([p.waitForURL(/app\.recievr\.com\/signup/), p.getByRole("button", { name: /Start in test mode/ }).first().click()]);
     const u = new URL(p.url());
     assert.equal(u.searchParams.get("email"), "owner@shop.example");
     assert.equal(u.searchParams.get("ref"), "WXYZ6789");

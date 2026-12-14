@@ -677,7 +677,7 @@ function ProjectScreen({ org, project, onBack }: { org: OrgRef; project: Project
             <div className="panel empty">
               <h2 className="h2">Take your first test payment</h2>
               <p className="muted">Your server asks Recieve for a checkout with your secret key, then sends the customer to the link it gets back. In test mode nothing real is paid.</p>
-              <pre className="code">{`curl ${apiBase || "https://pay.recieve.to"}/v1/sessions \\
+              <pre className="code">{`curl ${apiBase || "https://pay.recievr.com"}/v1/sessions \\
   -H "Authorization: Bearer rcsk_test_${project.keyId}_…" \\
   -H "Idempotency-Key: order-1001" \\
   -H "Content-Type: application/json" \\

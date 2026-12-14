@@ -84,11 +84,11 @@ test("referral code: only the exact shape, kept for the visit, put into sign-up 
   assert.equal(readRef("", store), "ABCD2345", "kept for the visit");
   assert.equal(readRef("?ref=javascript:alert(1)", store), "ABCD2345", "a bad code never replaces a good one");
   const input = { value: "", disabled: true };
-  const link = { href: "https://app.recieve.to/signin" };
+  const link = { href: "https://app.recievr.com/signin" };
   const doc = { querySelectorAll: (q: string) => (q.startsWith("input") ? [input] : [link]) } as unknown as Document;
   keepRef("?ref=WXYZ6789", store, doc);
   assert.deepEqual(input, { value: "WXYZ6789", disabled: false });
-  assert.equal(link.href, "https://app.recieve.to/signin?ref=WXYZ6789");
+  assert.equal(link.href, "https://app.recievr.com/signin?ref=WXYZ6789");
 });
 
 /* ---------- contrast ---------- */

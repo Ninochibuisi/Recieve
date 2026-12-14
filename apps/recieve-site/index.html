@@ -383,7 +383,7 @@
 
 <span class="k">const</span> s = <span class="k">await</span> recieve.test.<span class="f">simulate</span>(checkout.id, <span class="s">"underpaid"</span>);
 <span class="c">// s.state === "underpaid", and your webhook got the same message</span></code></pre>
-          <pre role="tabpanel" id="pane-curl" aria-labelledby="tab-curl" tabindex="0" hidden><code>curl https://pay.recieve.to/v1/sessions \
+          <pre role="tabpanel" id="pane-curl" aria-labelledby="tab-curl" tabindex="0" hidden><code>curl https://pay.recievr.com/v1/sessions \
   -H <span class="s">"Authorization: Bearer $RECIEVE_API_KEY"</span> \
   -H <span class="s">"Idempotency-Key: order-1042"</span> \
   -H <span class="s">"Content-Type: application/json"</span> \

@@ -24,7 +24,7 @@ export type OpenOptions = {
 export type CheckoutHandle = { close: () => void };
 
 /** Checkout hosts the SDK will load. Anything else is refused. */
-const DEFAULT_HOSTS = ["https://pay.recieve.to"];
+const DEFAULT_HOSTS = ["https://pay.recievr.com"];
 
 function checkoutOrigin(url: string, allowedHosts: readonly string[]): string {
   const u = new URL(url);

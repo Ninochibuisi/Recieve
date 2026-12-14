@@ -74,7 +74,7 @@ export class RecieveError extends Error {
 
 export type RecieveOptions = {
   apiKey: string;
-  /** The Recieve API. Defaults to https://pay.recieve.to; set it only for your own server. */
+  /** The Recieve API. Defaults to https://pay.recievr.com; set it only for your own server. */
   baseUrl?: string;
   timeoutMs?: number;
   /** Retries for network errors, 429 and 5xx. Writes are safe to retry: each carries an idempotency key. */
@@ -90,7 +90,7 @@ function toSession(r: Record<string, unknown>): Session {
   return { id: r.id as string, state: r.state as SessionState, amountCents: r.amount_cents as number, reference: r.reference as string, createdAt: r.created_at as string, expiresAt: r.expires_at as string, paidWith: (r.paid_with as Session["paidWith"]) ?? null, payment: (r.payment as Session["payment"]) ?? null };
 }
 
-export const DEFAULT_BASE_URL = "https://pay.recieve.to";
+export const DEFAULT_BASE_URL = "https://pay.recievr.com";
 
 const KEY = /^rcsk_(live|test)_[A-Za-z0-9]{12}_[A-Za-z0-9_-]{43}$/;
 

@@ -1,5 +1,5 @@
 /**
- * The merchant dashboard's server (app.recieve.to): sign-up, sign-in,
+ * The merchant dashboard's server (app.recievr.com): sign-up, sign-in,
  * recovery, organisations and members, and the projects an organisation owns.
  *
  *   sign-up     email code, then a passkey; opens in test mode only

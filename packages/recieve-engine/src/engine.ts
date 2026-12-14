@@ -173,7 +173,7 @@ export type EngineConfig = {
   onDecoy?: (keyId: string) => void;
   /** Told of every event sent to a merchant, so owners can be alerted to the ones that matter. */
   onEvent?: (merchantId: string, type: WebhookEventType, data: Record<string, unknown>) => void;
-  /** Hosted checkout origin, e.g. https://pay.recieve.to */
+  /** Hosted checkout origin, e.g. https://pay.recievr.com */
   checkoutBase: string;
   /** Deployed router contract per chain (wallet mode). */
   routers: Partial<Record<ChainId, string>>;

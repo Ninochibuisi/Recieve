@@ -18,7 +18,7 @@ December 2026. A design plan for the pieces Recieve doesn't have yet. It's writt
 
 ### 2.1 Shape
 
-- **One public hostname, two separate stacks.** `api.recieve.to` sends each request to the live stack or the test stack based on the key prefix (`rcsk_test_`, `rcpk_test_`, `rcrk_test_`) or the checkout token. The two stacks run as separate processes with separate databases, peppers, xpubs, signers and webhook secrets. A bug in the test stack therefore can't reach a live row, key or wallet, because the test stack has none.
+- **One public hostname, two separate stacks.** `api.recievr.com` sends each request to the live stack or the test stack based on the key prefix (`rcsk_test_`, `rcpk_test_`, `rcrk_test_`) or the checkout token. The two stacks run as separate processes with separate databases, peppers, xpubs, signers and webhook secrets. A bug in the test stack therefore can't reach a live row, key or wallet, because the test stack has none.
 - **The router is tiny and decides once.** It looks at the prefix and nothing else, and it fails closed: an unknown prefix gets a 401 from the router itself. The engines already refuse keys from the other environment, because `KEY_RE` checks the environment and each stack only knows its own pepper.
 - **Settings are never shared.** Stripe moved from a shared "test mode" to isolated sandboxes because test-mode changes could reach live. A sandbox copies the live settings once, when asked, and never stays linked.
 - **Several sandboxes per account** (start with 3), each named and deletable.
@@ -207,7 +207,7 @@ The plans are a swap gateway, a small custodial wallet, meme coin support and a 
 - **Two node providers per chain that must agree** (`recieve-launch-readiness.md` item 5).
 - **Load test target before launch:** 200 checkouts created a second, 2,000 status reads a second, and the sign-in pages holding a p95 under 300 ms while 5,000 abusive requests a second hit them.
 
-## 8. Landing page (`recieve.to`)
+## 8. Landing page (`recievr.com`)
 
 A static site in a new `apps/recieve-site`. Same fonts, colours and route mark as the checkout. No trackers or third-party scripts; privacy-friendly counts only, self-hosted. Same strict CSP. Under 100 KB of script.
 
