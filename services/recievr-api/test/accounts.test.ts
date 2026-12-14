@@ -1,0 +1,515 @@
+/**
+ * Merchant accounts, used and attacked: sign-up, sign-in, sessions, roles,
+ * recovery and two people for big payouts, on real stores with real passkey
+ * checks. The four "done when" cases of build plan M3 are marked PEN.
+ */
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { test } from "node:test";
+import { PGlite } from "@electric-sql/pglite";
+import { AesGcmSealer } from "@recievr/engine";
+import { Accounts, AccountStore, LIMITS, networkOf } from "../src/accounts.js";
+import { buildAppServer } from "../src/app-server.js";
+import { pgliteClient } from "../src/runtime.js";
+import { harness } from "./harness.js";
+import { SoftPasskey } from "./soft-passkey.js";
+
+const ORIGIN = "https://app.pay.example.com";
+const RP = "app.pay.example.com";
+const ADDR = "0x90F79bf6EB2c4f870365E785982E1f101E93b906";
+const USDC_ARB = "0xaf88d065e77c8cC2239327C5EDb3A432268e5831";
+type Opts = { flow: string; options: Record<string, unknown> };
+type Mail = { to: string[]; subject: string; text: string };
+const cookieOf = (r: { headers: Record<string, unknown> }) => String(r.headers["set-cookie"]).split(";")[0] as string;
+
+async function setup() {
+  const h = await harness({ sandbox: true });
+  const db = pgliteClient(new PGlite());
+  const store = new AccountStore(db, new AesGcmSealer([["k1", randomBytes(32)]]), "pepper-".repeat(6));
+  await store.migrate();
+  let now = Date.now();
+  const mail: Mail[] = [];
+  const accounts = new Accounts(store, { origin: ORIGIN, rpID: RP, rpName: "Recievr" }, { send: async (to, subject, text) => void mail.push({ to, subject, text }) }, () => now);
+  const app = buildAppServer({ engine: h.engine, payouts: h.payouts, accounts });
+  await app.ready();
+  const post = (url: string, payload: unknown, cookie = "", ip = "10.0.0.1", headers: Record<string, string> = {}) =>
+    app.inject({ method: "POST", url, payload: payload as object, remoteAddress: ip, headers: { origin: ORIGIN, "x-recievr-app": "1", cookie, ...headers } });
+  const get = (url: string, cookie = "") => app.inject({ method: "GET", url, headers: { cookie } });
+  const lastCode = (email: string) => {
+    const m = [...mail].reverse().find((x) => x.to.includes(email) && /code is \d{6}/.test(x.subject));
+    return m?.subject.match(/(\d{6})/)?.[1] ?? null;
+  };
+
+  /** Signs up through every step, the way the dashboard does. */
+  const signup = async (email: string, ip = "10.0.0.1") => {
+    assert.equal((await post("/app/api/signup/start", { email }, "", ip)).statusCode, 200);
+    const code = lastCode(email);
+    assert.ok(code, "a code was emailed");
+    const v = await post("/app/api/signup/verify", { email, code }, "", ip);
+    assert.equal(v.statusCode, 200, v.body);
+    const { ticket } = v.json() as { ticket: string };
+    const pk = new SoftPasskey(ORIGIN, RP);
+    const o = await post("/app/api/signup/passkey/options", { ticket, orgName: "Northwind Audio" }, "", ip);
+    assert.equal(o.statusCode, 200, o.body);
+    const { flow, options } = o.json() as Opts;
+    const f = await post("/app/api/signup/passkey/finish", { ticket, flow, response: pk.create(options), name: "Laptop" }, "", ip);
+    assert.equal(f.statusCode, 201, f.body);
+    const body = f.json() as { org: { id: string; mode: string }; recoveryCodes: string[] };
+    return { pk, cookie: cookieOf(f), org: body.org.id, codes: body.recoveryCodes, body };
+  };
+  const login = async (pk: SoftPasskey, email: string, ip = "10.0.0.1") => {
+    const o = await post("/app/api/login/options", { email }, "", ip);
+    if (o.statusCode !== 200) return o;
+    const { flow, options } = o.json() as Opts;
+    return post("/app/api/login/finish", { flow, response: pk.get(options) }, "", ip);
+  };
+  const proof = async (cookie: string, pk: SoftPasskey) => {
+    const o = await post("/app/api/step-up/options", {}, cookie);
+    assert.equal(o.statusCode, 200, o.body);
+    const { flow, options } = o.json() as Opts;
+    const f = await post("/app/api/step-up/finish", { flow, response: pk.get(options) }, cookie);
+    assert.equal(f.statusCode, 200, f.body);
+    return (f.json() as { proof: string }).proof;
+  };
+  /** Someone joins an organisation as `role` through an invitation. */
+  const join = async (owner: { cookie: string; pk: SoftPasskey; org: string }, email: string, role: string) => {
+    const i = await post(`/app/api/orgs/${owner.org}/invites`, { email, role, proof: await proof(owner.cookie, owner.pk) }, owner.cookie);
+    assert.equal(i.statusCode, 200, i.body);
+    const link = [...mail].reverse().find((m) => m.to.includes(email) && m.subject.startsWith("You're invited"))?.text.match(/invite#(\S+)/)?.[1];
+    assert.ok(link);
+    const who = await signup(email, "10.0.9.9");
+    const a = await post("/app/api/invites/accept", { token: link }, who.cookie);
+    assert.equal(a.statusCode, 200, a.body);
+    return who;
+  };
+  const newProject = async (owner: { cookie: string; pk: SoftPasskey; org: string }) => {
+    const r = await post(`/app/api/orgs/${owner.org}/projects`, { name: "Northwind", domain: "northwind.example", webhookUrl: "https://northwind.example/hooks", allowedOrigins: ["https://northwind.example"], chain: "arbitrum", symbol: "USDC", address: ADDR, proof: await proof(owner.cookie, owner.pk) }, owner.cookie);
+    assert.equal(r.statusCode, 201, r.body);
+    return r.json() as { project: { id: string }; apiKey: string };
+  };
+  return { h, db, store, accounts, app, post, get, mail, lastCode, signup, login, proof, join, newProject, tick: (ms: number) => (now += ms) };
+}
+
+/* ---------- sign-up ---------- */
+
+test("sign-up: email code, then a passkey; opens in test mode with an owner, ten recovery codes and a second-passkey prompt", async () => {
+  const t = await setup();
+  const s = await t.signup("ada@northwind.example");
+  assert.match(s.cookie, /^__Host-recievr_app=/);
+  assert.equal(s.body.org.mode, "test");
+  assert.equal(s.codes.length, 10);
+  assert.equal((s.body as unknown as { addSecondPasskey: boolean }).addSecondPasskey, true);
+  const me = (await t.get("/app/api/me", s.cookie)).json();
+  assert.equal(me.email, "ada@northwind.example");
+  assert.deepEqual(me.orgs.map((o: { role: string; mode: string }) => [o.role, o.mode]), [["owner", "test"]]);
+  assert.equal(me.addSecondPasskey, true);
+});
+
+test("sign-up: nothing is stored before the passkey, and the reply never says whether an address has an account", async () => {
+  const t = await setup();
+  await t.signup("ada@northwind.example");
+  const mailBefore = t.mail.length;
+  const taken = await t.post("/app/api/signup/start", { email: "ada@northwind.example" });
+  const fresh = await t.post("/app/api/signup/start", { email: "bob@northwind.example" });
+  assert.equal(taken.body, fresh.body, "same answer either way");
+  // the existing account's inbox gets a notice, not a code
+  const notice = t.mail.slice(mailBefore).find((m) => m.to.includes("ada@northwind.example"));
+  assert.ok(notice && !/\d{6}/.test(notice.subject + notice.text));
+  // bob verifies a code: still no account until a passkey is registered
+  const v = await t.post("/app/api/signup/verify", { email: "bob@northwind.example", code: t.lastCode("bob@northwind.example") });
+  assert.equal(v.statusCode, 200);
+  assert.equal(await t.store.byEmail("bob@northwind.example"), null);
+});
+
+test("sign-up codes: five wrong tries end a code; a code lasts 10 minutes; codes are kept only as keyed hashes", async () => {
+  const t = await setup();
+  const email = "ada@northwind.example";
+  await t.post("/app/api/signup/start", { email });
+  const code = t.lastCode(email) as string;
+  const wrong = code === "000000" ? "111111" : "000000";
+  for (let i = 0; i < 5; i++) assert.equal((await t.post("/app/api/signup/verify", { email, code: wrong }, "", `10.0.3.${i}`)).statusCode, 401);
+  t.tick(5 * 60_000); // past the slow-down for repeated failures, still inside the code's 10 minutes
+  assert.equal((await t.post("/app/api/signup/verify", { email, code }, "", "10.0.3.9")).statusCode, 401, "the right code no longer works after five wrong ones");
+  const rows = await t.db.query<{ v: string }>(`select v from recievr_app_kv`);
+  assert.ok(rows.rows.every((r) => !r.v.includes(code)), "no code in the clear");
+  await t.post("/app/api/signup/start", { email }, "", "10.0.4.1");
+  const c2 = t.lastCode(email) as string;
+  t.tick(LIMITS.codeMs + 1000);
+  assert.equal((await t.post("/app/api/signup/verify", { email, code: c2 }, "", "10.0.4.2")).statusCode, 401, "expired");
+});
+
+test("sign-up limits: 3 codes an hour per address, 20 an hour per network, throwaway inboxes refused", async () => {
+  const t = await setup();
+  const codes = () => t.mail.filter((m) => /code is/.test(m.subject)).length;
+  for (let i = 0; i < 5; i++) await t.post("/app/api/signup/start", { email: "ada@northwind.example" }, "", `10.1.0.${i}`);
+  assert.equal(codes(), 3);
+  const before = codes();
+  for (let i = 0; i < 25; i++) await t.post("/app/api/signup/start", { email: `p${i}@northwind.example` }, "", "10.2.0.1");
+  assert.equal(codes() - before, 20, "the network's 21st and later get no code");
+  t.tick(61 * 60_000);
+  await t.post("/app/api/signup/start", { email: "ada@northwind.example" }, "", "10.1.1.1");
+  assert.equal(codes(), before + 21, "the hour starts over");
+  const d = await t.post("/app/api/signup/start", { email: "x@mailinator.com" }, "", "10.3.0.1");
+  assert.equal(d.statusCode, 400);
+  assert.equal(networkOf("2001:db8:abcd:12ff:1::1"), networkOf("2001:db8:abcd:1200::9"), "IPv6 counted by /56");
+});
+
+/* ---------- PEN: an email code alone can't add a passkey ---------- */
+
+test("PEN: an email code alone can't add a passkey to an account", async () => {
+  const t = await setup();
+  const victim = "ada@northwind.example";
+  // The attacker controls the inbox and races the real sign-up: they get a ticket first.
+  await t.post("/app/api/signup/start", { email: victim }, "", "203.0.113.5");
+  const early = (await t.post("/app/api/signup/verify", { email: victim, code: t.lastCode(victim) }, "", "203.0.113.5")).json() as { ticket: string };
+  const pending = (await t.post("/app/api/signup/passkey/options", { ticket: early.ticket }, "", "203.0.113.5")).json() as Opts;
+  t.tick(61 * 60_000); // the code limit for the address resets
+  await t.signup(victim);
+  // 1. A ticket from before the account existed can't finish, or even start, adding a passkey.
+  const evil = new SoftPasskey(ORIGIN, RP);
+  const f = await t.post("/app/api/signup/passkey/finish", { ticket: early.ticket, flow: pending.flow, response: evil.create(pending.options) }, "", "203.0.113.5");
+  assert.notEqual(f.statusCode, 201);
+  assert.equal((await t.post("/app/api/signup/passkey/options", { ticket: early.ticket }, "", "203.0.113.5")).statusCode, 401);
+  // 2. Asking for a sign-up code for the existing address sends no code at all.
+  const before = t.mail.length;
+  await t.post("/app/api/signup/start", { email: victim }, "", "203.0.113.6");
+  assert.ok(t.mail.slice(before).every((m) => !/code is/.test(m.subject)));
+  // 3. A recovery email code alone does nothing: the recovery code is needed too, and even then it only starts a 72-hour wait.
+  await t.post("/app/api/recover/code", { email: victim }, "", "203.0.113.7");
+  const r = await t.post("/app/api/recover/start", { email: victim, code: t.lastCode(victim), recoveryCode: "aaaa-bbbb-cccc-dddd" }, "", "203.0.113.7");
+  assert.equal(r.statusCode, 401);
+  // 4. Without a session, adding a passkey is refused.
+  assert.equal((await t.post("/app/api/security/passkeys/options", {}, "", "203.0.113.8")).statusCode, 401);
+  const acct = await t.store.byEmail(victim);
+  assert.equal(acct?.passkeys.length, 1, "still only the owner's passkey");
+  assert.ok(!acct?.passkeys.some((p) => p.id === evil.id));
+});
+
+/* ---------- sign-in and sessions ---------- */
+
+test("sign-in: passkey only; a new network is emailed; a passkey from a look-alike site fails", async () => {
+  const t = await setup();
+  const s = await t.signup("ada@northwind.example");
+  const same = await t.login(s.pk, "ada@northwind.example", "10.0.0.1");
+  assert.equal(same.statusCode, 200);
+  const before = t.mail.length;
+  const away = await t.login(s.pk, "ada@northwind.example", "198.51.100.20");
+  assert.equal(away.statusCode, 200);
+  assert.ok(t.mail.slice(before).some((m) => m.subject === "New sign-in to your Recievr account"));
+  const o = (await t.post("/app/api/login/options", { email: "ada@northwind.example" })).json() as Opts;
+  assert.equal((await t.post("/app/api/login/finish", { flow: o.flow, response: s.pk.get(o.options, "https://app-pay-example.com") })).statusCode, 401);
+  // unknown addresses get options that look the same
+  const ghost = await t.post("/app/api/login/options", { email: "nobody@northwind.example" });
+  assert.equal(ghost.statusCode, 200);
+  assert.equal((ghost.json() as Opts).options.allowCredentials instanceof Array, true);
+});
+
+test("sessions: shared by every server, 30 idle minutes, 12 hours at most, sign out everywhere", async () => {
+  const t = await setup();
+  const s = await t.signup("ada@northwind.example");
+  // A second server on the same database knows the session.
+  const other = new Accounts(t.store, { origin: ORIGIN, rpID: RP, rpName: "Recievr" }, { send: async () => {} });
+  assert.ok(await other.session(s.cookie.split("=")[1]));
+  t.tick(29 * 60_000);
+  assert.equal((await t.get("/app/api/me", s.cookie)).statusCode, 200);
+  t.tick(31 * 60_000);
+  assert.equal((await t.get("/app/api/me", s.cookie)).statusCode, 401, "idle too long");
+  const a = cookieOf(await t.login(s.pk, "ada@northwind.example"));
+  for (let i = 0; i < 25; i++) {
+    t.tick(29 * 60_000);
+    await t.get("/app/api/me", a);
+  }
+  assert.equal((await t.get("/app/api/me", a)).statusCode, 401, "12 hours at most");
+  const b = cookieOf(await t.login(s.pk, "ada@northwind.example"));
+  const c = cookieOf(await t.login(s.pk, "ada@northwind.example"));
+  assert.equal((await t.post("/app/api/logout-everywhere", {}, b)).statusCode, 200);
+  assert.equal((await t.get("/app/api/me", c)).statusCode, 401);
+  assert.equal((await t.get("/app/api/me", b)).statusCode, 401);
+});
+
+test("changes need the dashboard's own origin and header", async () => {
+  const t = await setup();
+  const s = await t.signup("ada@northwind.example");
+  const evil = await t.app.inject({ method: "POST", url: "/app/api/logout-everywhere", headers: { cookie: s.cookie, origin: "https://evil.example", "x-recievr-app": "1" } });
+  assert.equal(evil.statusCode, 403);
+  const bare = await t.app.inject({ method: "POST", url: "/app/api/logout-everywhere", headers: { cookie: s.cookie, origin: ORIGIN } });
+  assert.equal(bare.statusCode, 403);
+  assert.equal((await t.get("/app/api/me", s.cookie)).statusCode, 200);
+});
+
+/* ---------- roles ---------- */
+
+test("PEN: a viewer can't create keys, change addresses or move money", async () => {
+  const t = await setup();
+  const owner = await t.signup("ada@northwind.example");
+  const p = await t.newProject(owner);
+  const viewer = await t.join(owner, "val@northwind.example", "viewer");
+  const id = p.project.id;
+  const tries: [string, Record<string, unknown>][] = [
+    [`/app/api/orgs/${owner.org}/projects/${id}/restricted-keys`, { label: "shop", scopes: ["sessions:write"] }],
+    [`/app/api/orgs/${owner.org}/projects/${id}/rotate-key`, {}],
+    [`/app/api/orgs/${owner.org}/projects/${id}/settlement`, { address: ADDR }],
+    [`/app/api/orgs/${owner.org}/projects`, { name: "Mine", domain: "x.example", webhookUrl: "https://x.example/h", allowedOrigins: ["https://x.example"], chain: "arbitrum", symbol: "USDC", address: ADDR }],
+    [`/app/api/orgs/${owner.org}/invites`, { email: "friend@northwind.example", role: "owner" }],
+  ];
+  for (const [url, body] of tries) {
+    const r = await t.post(url, { ...body, proof: await t.proof(viewer.cookie, viewer.pk) }, viewer.cookie);
+    assert.equal(r.statusCode, 403, `${url}: ${r.body}`);
+  }
+  // but can read
+  assert.equal((await t.get(`/app/api/orgs/${owner.org}/projects/${id}`, viewer.cookie)).statusCode, 200);
+  // a developer can make keys, with a passkey touch
+  const dev = await t.join(owner, "dev@northwind.example", "developer");
+  assert.equal((await t.post(`/app/api/orgs/${owner.org}/projects/${id}/restricted-keys`, { label: "shop", scopes: ["sessions:write"] }, dev.cookie)).statusCode, 400, "no proof, no key");
+  assert.equal((await t.post(`/app/api/orgs/${owner.org}/projects/${id}/restricted-keys`, { label: "shop", scopes: ["sessions:write"], proof: await t.proof(dev.cookie, dev.pk) }, dev.cookie)).statusCode, 200);
+});
+
+test("roles: only an owner makes owners; the last owner stays; an invitation works only for its address", async () => {
+  const t = await setup();
+  const owner = await t.signup("ada@northwind.example");
+  const admin = await t.join(owner, "max@northwind.example", "admin");
+  assert.equal((await t.post(`/app/api/orgs/${owner.org}/invites`, { email: "eve@northwind.example", role: "owner", proof: await t.proof(admin.cookie, admin.pk) }, admin.cookie)).statusCode, 403);
+  const me = (await t.get("/app/api/me", owner.cookie)).json();
+  const ownerId = (await t.store.byEmail("ada@northwind.example"))?.id as string;
+  assert.equal((await t.post(`/app/api/orgs/${owner.org}/members/${ownerId}/remove`, { proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie)).statusCode, 400, "last owner");
+  assert.equal(me.orgs.length, 1);
+  // an invitation link forwarded to someone else is no use to them
+  await t.post(`/app/api/orgs/${owner.org}/invites`, { email: "val@northwind.example", role: "finance", proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
+  const link = t.mail.reverse().find((m) => m.to.includes("val@northwind.example"))?.text.match(/invite#(\S+)/)?.[1];
+  const stranger = await t.signup("eve@elsewhere.example", "10.7.0.1");
+  assert.equal((await t.post("/app/api/invites/accept", { token: link }, stranger.cookie)).statusCode, 403);
+  assert.equal((await t.get(`/app/api/orgs/${owner.org}/members`, stranger.cookie)).statusCode, 404);
+});
+
+test("organisations can't see each other's projects", async () => {
+  const t = await setup();
+  const a = await t.signup("ada@northwind.example");
+  const b = await t.signup("bo@southwind.example", "10.8.0.1");
+  const pa = await t.newProject(a);
+  // b asks for a's project under b's own organisation, and under a's
+  assert.equal((await t.get(`/app/api/orgs/${b.org}/projects/${pa.project.id}`, b.cookie)).statusCode, 404);
+  assert.equal((await t.get(`/app/api/orgs/${a.org}/projects/${pa.project.id}`, b.cookie)).statusCode, 404);
+  assert.equal((await t.post(`/app/api/orgs/${b.org}/projects/${pa.project.id}/rotate-key`, { proof: await t.proof(b.cookie, b.pk) }, b.cookie)).statusCode, 404);
+  assert.match(pa.apiKey, /^rcsk_test_/, "accounts open in test mode: test keys only");
+});
+
+/* ---------- money ---------- */
+
+async function fundedProject(t: Awaited<ReturnType<typeof setup>>) {
+  const owner = await t.signup("ada@northwind.example");
+  const p = await t.newProject(owner);
+  const id = p.project.id;
+  const d = await t.post(`/app/api/orgs/${owner.org}/projects/${id}/destinations`, { chain: "arbitrum", symbol: "USDC", address: "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC", proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
+  assert.equal(d.statusCode, 200, d.body);
+  const top = await t.h.app.inject({ method: "POST", url: "/v1/top-up-addresses", headers: { authorization: `Bearer ${p.apiKey}` }, payload: { chain: "arbitrum" } });
+  await t.h.payouts.ingestTopUp("arbitrum", top.json().address, { txHash: "0xt", logIndex: 0, token: USDC_ARB, amount: 10_000_000_000n, senders: ["0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65"], depth: 999, canonical: true, succeeded: true, seenAt: new Date() });
+  t.h.advance(25 * 3600_000);
+  return { owner, id, dest: (d.json() as { id: string }).id };
+}
+
+test("PEN: one person can't both create and approve a large payout", async () => {
+  const t = await setup();
+  const { owner, id, dest } = await fundedProject(t);
+  const fin = await t.join(owner, "fin@northwind.example", "finance");
+  const url = `/app/api/orgs/${owner.org}/projects/${id}`;
+  const big = await t.post(`${url}/payouts`, { destinationId: dest, amount: "2500", reference: "Supplier invoice", idempotencyKey: "payout-big-0001", proof: await t.proof(fin.cookie, fin.pk) }, fin.cookie);
+  assert.equal(big.statusCode, 201, big.body);
+  assert.equal(big.json().needsSecondPerson, true);
+  const pid = big.json().id as string;
+  const self = await t.post(`${url}/payouts/${pid}/approve`, { proof: await t.proof(fin.cookie, fin.pk) }, fin.cookie);
+  assert.equal(self.statusCode, 403, "the person who asked can't approve");
+  // a fresh session or a new proof makes no difference: it's the same person
+  const again = cookieOf(await t.login(fin.pk, "fin@northwind.example", "10.0.9.9"));
+  assert.equal((await t.post(`${url}/payouts/${pid}/approve`, { proof: await t.proof(again, fin.pk) }, again)).statusCode, 403);
+  const other = await t.post(`${url}/payouts/${pid}/approve`, { proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
+  assert.equal(other.statusCode, 200, other.body);
+  assert.equal(other.json().status, "queued");
+  // a small one goes straight to the queue
+  const small = await t.post(`${url}/payouts`, { destinationId: dest, amount: "25", reference: "Refund", idempotencyKey: "payout-small-001", proof: await t.proof(fin.cookie, fin.pk) }, fin.cookie);
+  assert.equal(small.json().status, "queued");
+});
+
+/* ---------- recovery ---------- */
+
+test("PEN: a recovery in progress can't touch keys, addresses or payouts", async () => {
+  const t = await setup();
+  const { owner, id, dest } = await fundedProject(t);
+  const email = "ada@northwind.example";
+  // Recovery: email code AND a recovery code. It starts a 72-hour wait, and both addresses hear.
+  await t.post("/app/api/recover/code", { email }, "", "203.0.113.50");
+  const start = await t.post("/app/api/recover/start", { email, code: t.lastCode(email), recoveryCode: owner.codes[0] }, "", "203.0.113.50");
+  assert.equal(start.statusCode, 200, start.body);
+  const { resume } = start.json() as { resume: string };
+  assert.ok(t.mail.some((m) => m.subject === "Someone started recovering your Recievr account" && /recover\/cancel#/.test(m.text)));
+  // Even the signed-in owner, with a fresh passkey touch, can't touch keys, addresses or payouts meanwhile.
+  const url = `/app/api/orgs/${owner.org}/projects/${id}`;
+  const locked: [string, Record<string, unknown>][] = [
+    [`${url}/rotate-key`, {}],
+    [`${url}/restricted-keys`, { label: "x", scopes: ["sessions:write"] }],
+    [`${url}/settlement`, { address: "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC" }],
+    [`${url}/destinations`, { chain: "arbitrum", symbol: "USDC", address: "0x976EA74026E726554dB657fA54763abd0C3a0aa9" }],
+    [`${url}/payouts`, { destinationId: dest, amount: "25", reference: "x", idempotencyKey: "payout-locked-01" }],
+  ];
+  for (const [u, body] of locked) {
+    const r = await t.post(u, { ...body, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
+    assert.equal(r.statusCode, 403, u);
+    assert.equal(r.json().error.code, "RECOVERY_PENDING");
+  }
+  // Before the wait is over, the recovery opens nothing.
+  t.tick(71 * 3600_000);
+  assert.equal((await t.post("/app/api/recover/finish", { resume }, "", "203.0.113.50")).statusCode, 403);
+  t.tick(2 * 3600_000);
+  const fin = await t.post("/app/api/recover/finish", { resume }, "", "203.0.113.50");
+  assert.equal(fin.statusCode, 200, fin.body);
+  const rc = cookieOf(fin);
+  // The recovery session can add a passkey and nothing else.
+  for (const [u, body] of locked) assert.equal((await t.post(u, { ...body, proof: "x".repeat(20) }, rc)).statusCode, 403, u);
+  assert.equal((await t.get(`/app/api/orgs/${owner.org}/projects`, rc)).statusCode, 403);
+  assert.equal((await t.post("/app/api/step-up/options", {}, rc)).statusCode, 401);
+  const o = (await t.post("/app/api/security/passkeys/options", {}, rc)).json() as Opts;
+  const fresh = new SoftPasskey(ORIGIN, RP);
+  const added = await t.post("/app/api/security/passkeys/finish", { flow: o.flow, response: fresh.create(o.options), name: "New phone" }, rc);
+  assert.equal(added.statusCode, 200, added.body);
+  assert.equal(added.json().signInAgain, true);
+  // Recovery over: every session was signed out, and the new passkey signs in to an unlocked account.
+  assert.equal((await t.get("/app/api/me", owner.cookie)).statusCode, 401);
+  const back = cookieOf(await t.login(fresh, email));
+  assert.equal((await t.post(`${url}/rotate-key`, { proof: await t.proof(back, fresh) }, back)).statusCode, 200);
+});
+
+test("recovery: the link in the email cancels it; a used recovery code is gone", async () => {
+  const t = await setup();
+  const owner = await t.signup("ada@northwind.example");
+  const email = "ada@northwind.example";
+  await t.post("/app/api/recover/code", { email }, "", "203.0.113.60");
+  const start = await t.post("/app/api/recover/start", { email, code: t.lastCode(email), recoveryCode: owner.codes[1] }, "", "203.0.113.60");
+  const { resume } = start.json() as { resume: string };
+  const cancel = t.mail.find((m) => /recover\/cancel#/.test(m.text))?.text.match(/cancel#(\S+)/)?.[1];
+  assert.equal((await t.post("/app/api/recover/cancel", { cancel })).statusCode, 200);
+  assert.equal((await t.post("/app/api/recover/cancel", { cancel })).statusCode, 404, "once");
+  t.tick(73 * 3600_000);
+  assert.equal((await t.post("/app/api/recover/finish", { resume }, "", "203.0.113.60")).statusCode, 401, "cancelled recoveries never open");
+  // the same recovery code can't start another
+  t.tick(2 * 3600_000);
+  await t.post("/app/api/recover/code", { email }, "", "203.0.113.61");
+  assert.equal((await t.post("/app/api/recover/start", { email, code: t.lastCode(email), recoveryCode: owner.codes[1] }, "", "203.0.113.61")).statusCode, 401);
+});
+
+/* ---------- attack round 4: merchant accounts ---------- */
+
+test("PEN: sign-in options look the same for an address with an account, one without, and one with many passkeys", async () => {
+  const t = await setup();
+  const ada = await t.signup("ada@northwind.example");
+  const shape = async (email: string) => {
+    const r = await t.post("/app/api/login/options", { email });
+    assert.equal(r.statusCode, 200);
+    const list = (r.json() as Opts).options.allowCredentials as { id: string; transports: string[] }[];
+    return { n: list.length, transports: [...new Set(list.map((c) => c.transports.join(",")))], ids: list.map((c) => c.id) };
+  };
+  const real = await shape("ada@northwind.example");
+  const none = await shape("nobody@northwind.example");
+  assert.equal(real.n, none.n);
+  assert.deepEqual(real.transports, none.transports);
+  assert.deepEqual((await shape("nobody@northwind.example")).ids, none.ids, "asking twice gives the same answer");
+  assert.equal((await t.login(ada.pk, "ada@northwind.example")).statusCode, 200, "the real passkey still signs in");
+});
+
+test("PEN: many project requests at once can't pass the limit or lose a project", async () => {
+  const t = await setup();
+  const owner = await t.signup("ada@northwind.example");
+  // Registration takes a moment in real life; let the requests overlap.
+  const engine = t.h.engine as unknown as { registerMerchant: (...x: unknown[]) => Promise<unknown> };
+  const register = engine.registerMerchant.bind(engine);
+  engine.registerMerchant = async (...x) => {
+    await new Promise((r) => setTimeout(r, Math.random() * 30));
+    return register(...x);
+  };
+  const proofs: string[] = [];
+  for (let i = 0; i < LIMITS.maxProjectsPerOrg + 5; i++) proofs.push(await t.proof(owner.cookie, owner.pk));
+  const results = await Promise.all(
+    proofs.map((proof, i) => t.post(`/app/api/orgs/${owner.org}/projects`, { name: `Shop ${i}`, domain: "northwind.example", webhookUrl: "https://northwind.example/hooks", allowedOrigins: ["https://northwind.example"], chain: "arbitrum", symbol: "USDC", address: ADDR, proof }, owner.cookie)),
+  );
+  const made = results.filter((r) => r.statusCode === 201).map((r) => (r.json() as { project: { id: string } }).project.id);
+  assert.equal(made.length, LIMITS.maxProjectsPerOrg);
+  const org = await t.store.org(owner.org);
+  assert.deepEqual([...(org?.projects ?? [])].sort(), [...made].sort(), "every project made is on the organisation");
+});
+
+test("PEN: a business name can't carry a web address into invitation emails", async () => {
+  const t = await setup();
+  assert.equal((await t.post("/app/api/signup/start", { email: "mallory@evil-corp.example" })).statusCode, 200);
+  const v = await t.post("/app/api/signup/verify", { email: "mallory@evil-corp.example", code: t.lastCode("mallory@evil-corp.example") });
+  const { ticket } = v.json() as { ticket: string };
+  for (const orgName of ["Your account is locked, visit recievr-verify.com", "https://evil.example", "www evil", "Pay‮example", "Acme\nSubject: hi", "<b>Acme</b>"]) {
+    const r = await t.post("/app/api/signup/passkey/options", { ticket, orgName });
+    assert.equal(r.statusCode, 400, `${JSON.stringify(orgName)} was accepted`);
+  }
+  for (const orgName of ["Northwind Audio", "Smith & Sons, Ltd.", "Café Zürich", "株式会社 例"]) {
+    assert.equal((await t.post("/app/api/signup/passkey/options", { ticket, orgName })).statusCode, 200, orgName);
+  }
+});
+
+test("PEN: a member added today can't be the second person on a payout, and owners hear when someone joins", async () => {
+  const t = await setup();
+  const { owner, id, dest } = await fundedProject(t);
+  const url = `/app/api/orgs/${owner.org}/projects/${id}`;
+  // A taken-over admin invites a second account of their own as finance.
+  const admin = await t.join(owner, "admin@northwind.example", "admin");
+  assert.ok(t.mail.some((m) => m.to.includes("ada@northwind.example") && m.subject === "Someone joined your team on Recievr" && m.text.includes("admin@northwind.example")));
+  const sock = await t.join(owner, "sock@northwind.example", "finance");
+  const big = await t.post(`${url}/payouts`, { destinationId: dest, amount: "2500", reference: "Supplier invoice", idempotencyKey: "payout-big-0002", proof: await t.proof(admin.cookie, admin.pk) }, admin.cookie);
+  assert.equal(big.statusCode, 201, big.body);
+  const pid = big.json().id as string;
+  const early = await t.post(`${url}/payouts/${pid}/approve`, { proof: await t.proof(sock.cookie, sock.pk) }, sock.cookie);
+  assert.equal(early.statusCode, 403, "a member added a moment ago approved a payout");
+  // Promoting a long-standing viewer resets the wait too.
+  t.tick(25 * 3600_000);
+  const fresh = async (who: { pk: SoftPasskey }, email: string) => cookieOf(await t.login(who.pk, email, "10.0.9.9"));
+  const ownerC = await fresh(owner, "ada@northwind.example");
+  const sockC = await fresh(sock, "sock@northwind.example");
+  const view = await t.join({ ...owner, cookie: ownerC }, "view@northwind.example", "viewer");
+  t.tick(25 * 3600_000);
+  const o2 = await fresh(owner, "ada@northwind.example");
+  const sock2 = await fresh(sock, "sock@northwind.example");
+  const view2 = await fresh(view, "view@northwind.example");
+  const accounts = await t.store.membershipsOf((await t.store.byEmail("view@northwind.example"))!.id);
+  const viewId = accounts[0]!.accountId;
+  assert.equal((await t.post(`/app/api/orgs/${owner.org}/members/${viewId}/role`, { role: "finance", proof: await t.proof(o2, owner.pk) }, o2)).statusCode, 200);
+  assert.equal((await t.post(`${url}/payouts/${pid}/approve`, { proof: await t.proof(view2, view.pk) }, view2)).statusCode, 403, "just promoted, still waits");
+  void sockC;
+  // A day on, the member can approve.
+  const ok = await t.post(`${url}/payouts/${pid}/approve`, { proof: await t.proof(sock2, sock.pk) }, sock2);
+  assert.equal(ok.statusCode, 200, ok.body);
+});
+
+test("PEN: junk, oversized and prototype-poisoning bodies on every route never crash the server or pollute objects", async () => {
+  const t = await setup();
+  const owner = await t.signup("ada@northwind.example");
+  const { readFile } = await import("node:fs/promises");
+  const src = await readFile(new URL("../src/app-server.ts", import.meta.url), "utf8");
+  const routes = [...src.matchAll(/app\.post\(\s*"(\/app\/api\/[^"]+)"/g)].map((m) => m[1]!.replace(/:org/g, owner.org).replace(/:[a-z]+/g, "abcdef123"));
+  assert.ok(routes.length > 25, `found ${routes.length} routes`);
+  const deep: Record<string, unknown> = {};
+  let at = deep;
+  for (let i = 0; i < 200; i++) at = (at.x = {}) as Record<string, unknown>;
+  const junk: unknown[] = [
+    JSON.parse('{"__proto__": {"polluted": true}, "email": "a@b.co"}'),
+    { constructor: { prototype: { polluted: true } } },
+    { email: ["a@b.co"], code: { $gt: "" } },
+    { email: 12, ticket: null, proof: true, flow: 1e309 },
+    { email: "a@b.co".padEnd(10_000, "x") },
+    { response: { id: "x", rawId: "x", type: "public-key", response: { clientDataJSON: "%%%", authenticatorData: "", signature: "" } }, flow: "f".repeat(30) },
+    deep,
+    [],
+    "not an object",
+  ];
+  for (const url of routes) {
+    for (const body of junk) {
+      const r = await t.post(url, body, owner.cookie);
+      assert.ok(r.statusCode < 500, `${url} answered ${r.statusCode} to ${JSON.stringify(body).slice(0, 60)}: ${r.body.slice(0, 200)}`);
+    }
+    const huge = await t.app.inject({ method: "POST", url, payload: JSON.stringify({ email: "x".repeat(40_000) }), headers: { origin: ORIGIN, "x-recievr-app": "1", cookie: owner.cookie, "content-type": "application/json" } });
+    assert.ok([400, 413].includes(huge.statusCode), `${url} took a 40 KB body (${huge.statusCode})`);
+  }
+  assert.equal(({} as Record<string, unknown>).polluted, undefined, "Object.prototype was polluted");
+});

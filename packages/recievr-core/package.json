@@ -1,0 +1,28 @@
+{
+  "name": "@recievr/core",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Recievr checkout core: catalog, token policy, quotes, payment evaluation, security primitives",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./amounts": "./src/amounts.ts",
+    "./catalog": "./src/catalog.ts",
+    "./embed-protocol": "./src/embed-protocol.ts",
+    "./quote": "./src/quote.ts",
+    "./policy": "./src/policy.ts",
+    "./uri": "./src/uri.ts",
+    "./lifecycle": "./src/lifecycle.ts"
+  },
+  "scripts": {
+    "test": "tsx --test test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "gen:tokens": "node scripts/gen-tokens.mjs"
+  },
+  "dependencies": {
+    "@noble/hashes": "1.8.0"
+  },
+  "devDependencies": {
+    "@uniswap/default-token-list": "23.0.0"
+  }
+}

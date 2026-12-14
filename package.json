@@ -1,14 +1,14 @@
 {
-  "name": "recieve",
+  "name": "recievr",
   "version": "0.1.0",
   "private": true,
-  "description": "Recieve: private multi-asset crypto checkout",
+  "description": "Recievr: private multi-asset crypto checkout",
   "scripts": {
     "test": "pnpm -r test",
     "typecheck": "pnpm -r --if-present typecheck",
-    "build": "pnpm --filter @recieve/checkout --filter @recieve/admin --filter @recieve/app --filter @recieve/site build",
-    "e2e": "pnpm --filter @recieve/checkout e2e && pnpm --filter @recieve/admin e2e && pnpm --filter @recieve/app e2e && pnpm --filter @recieve/site e2e",
-    "recieve": "pnpm --silent --filter @recieve/api recieve"
+    "build": "pnpm --filter @recievr/checkout --filter @recievr/admin --filter @recievr/app --filter @recievr/site build",
+    "e2e": "pnpm --filter @recievr/checkout e2e && pnpm --filter @recievr/admin e2e && pnpm --filter @recievr/app e2e && pnpm --filter @recievr/site e2e",
+    "recievr": "pnpm --silent --filter @recievr/api recievr"
   },
   "devDependencies": {
     "@types/node": "^22.19.0",

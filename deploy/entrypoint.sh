@@ -1,7 +1,7 @@
 #!/bin/sh
 # Chooses the process from the first argument. See deploy/Dockerfile.
 set -eu
-cd /app/services/recieve-api
+cd /app/services/recievr-api
 role="${1:-api}"
 [ "$#" -gt 0 ] && shift
 case "$role" in

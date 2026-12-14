@@ -1,5 +1,5 @@
 /**
- * The Recieve logo: the name drawn in money glyphs. The name is set in Geist
+ * The Recievr logo: the name drawn in money glyphs. The name is set in Geist
  * at weight 600, sampled into a grid, and each lit cell is written as a
  * character whose weight follows how much of the letter covers it, the same
  * way the site draws its night scene. The name only, no symbol beside it.
@@ -19,18 +19,18 @@ import { fileURLToPath } from "node:url";
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
 const here = dirname(fileURLToPath(import.meta.url));
-const font = readFileSync(join(here, "../apps/recieve-site/node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2")).toString("base64");
+const font = readFileSync(join(here, "../apps/recievr-site/node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2")).toString("base64");
 
 const CHARS = ".:17408$";
 const INK = "#0d1017";
 const PAPER = "#eef0f5";
 // rows: grid height. fade: how far the bottom row dims, light from above.
 // One cut: it reads from about 24 px tall up to the full width of a page.
-const CUTS = [{ name: "recieve-logo", rows: 26, fade: 0.2, track: 0.05 }];
+const CUTS = [{ name: "recievr-logo", rows: 26, fade: 0.2, track: 0.05 }];
 
 const browser = await chromium.launch();
 const page = await browser.newPage();
-await page.setContent(`<style>@font-face{font-family:G;src:url(data:font/woff2;base64,${font}) format("woff2");font-weight:100 900}</style><p style="font:600 20px G">Recieve</p>`);
+await page.setContent(`<style>@font-face{font-family:G;src:url(data:font/woff2;base64,${font}) format("woff2");font-weight:100 900}</style><p style="font:600 20px G">Recievr</p>`);
 await page.evaluate(() => document.fonts.ready);
 
 for (const cut of CUTS) {
@@ -44,7 +44,7 @@ for (const cut of CUTS) {
       x.letterSpacing = `${track * S}px`;
     };
     set();
-    const m = x.measureText("Recieve");
+    const m = x.measureText("Recievr");
     const top = m.actualBoundingBoxAscent;
     const w = Math.ceil(m.actualBoundingBoxRight + m.actualBoundingBoxLeft);
     const h = Math.ceil(top + m.actualBoundingBoxDescent);
@@ -104,7 +104,7 @@ for (const cut of CUTS) {
   const W = cells.cols * U;
   const H = cells.rows * U;
   const svg = (fill) =>
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Recieve">` +
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Recievr">` +
     `<g fill="${fill}" font-family="'Geist Mono','Geist Mono Variable',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="${U * 1.4}" font-weight="700" text-anchor="middle" dominant-baseline="central">` +
     lines.join("") +
     `</g></svg>\n`;
@@ -114,8 +114,8 @@ for (const cut of CUTS) {
   writeFileSync(join(here, `${cut.name}-paper.svg`), svg(PAPER));
   console.log(cut.name, `${cells.cols}x${cells.rows}`, `${svg("currentColor").length} bytes`);
   // The site draws the logo from its own sprite, so it inherits the nav's colour. Keep that copy in step.
-  if (cut.name === "recieve-logo") {
-    const site = join(here, "../apps/recieve-site/index.html");
+  if (cut.name === "recievr-logo") {
+    const site = join(here, "../apps/recievr-site/index.html");
     const html = readFileSync(site, "utf8");
     const symbol = `<symbol id="logo" viewBox="0 0 ${W} ${H}">${svg("currentColor").match(/<g .*<\/g>/s)[0]}</symbol>`;
     writeFileSync(site, html.replace(/<symbol id="logo" [^]*?<\/symbol>/, () => symbol));
@@ -151,7 +151,7 @@ const cell = 2.25;
 const ox = (24 - r.cols * cell) / 2;
 const oy = (24 - r.rows * cell) / 2;
 const dots = r.out.map(([k, i]) => `<rect x="${(ox + k * cell + 0.25).toFixed(2)}" y="${(oy + i * cell + 0.25).toFixed(2)}" width="1.75" height="1.75" rx="0.4"/>`).join("");
-writeFileSync(join(here, "recieve-icon.svg"), `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#0b0d14"/><g fill="${PAPER}">${dots}</g></svg>\n`);
-writeFileSync(join(here, "../apps/recieve-site/public/favicon.svg"), readFileSync(join(here, "recieve-icon.svg")));
-console.log("recieve-icon", `${r.cols}x${r.rows}`);
+writeFileSync(join(here, "recievr-icon.svg"), `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#0b0d14"/><g fill="${PAPER}">${dots}</g></svg>\n`);
+writeFileSync(join(here, "../apps/recievr-site/public/favicon.svg"), readFileSync(join(here, "recievr-icon.svg")));
+console.log("recievr-icon", `${r.cols}x${r.rows}`);
 await browser.close();

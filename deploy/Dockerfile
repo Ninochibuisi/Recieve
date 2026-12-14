@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1
-# One image for every Recieve process. Which one runs is the command:
+# One image for every Recievr process. Which one runs is the command:
 #   api (default)   the API, checkout endpoints, owner dashboard and merchant dashboard listeners
 #   gateway         sends test keys and test checkouts to the sandbox, everything else to live
-#   cli ...         the owner tools (recieve doctor, migrate, backup, revenue report, ...)
-# Build from the repository root:  docker build -f deploy/Dockerfile -t recieve .
+#   cli ...         the owner tools (recievr doctor, migrate, backup, revenue report, ...)
+# Build from the repository root:  docker build -f deploy/Dockerfile -t recievr .
 # Behind a proxy with its own certificate, add: --secret id=extra_ca,src=<ca.pem> (used while building only,
 # never left in the image).
 
@@ -22,12 +22,12 @@ RUN --mount=type=secret,id=extra_ca,required=false \
 # (backups), with Node copied in. No package manager runs here, so nothing is fetched at this stage.
 FROM ${POSTGRES_IMAGE}
 COPY --from=build /usr/local/bin/node /usr/local/bin/node
-RUN useradd --system --create-home --uid 10001 recieve
+RUN useradd --system --create-home --uid 10001 recievr
 WORKDIR /app
 ENV NODE_ENV=production \
-    RECIEVE_PG_BIN=/usr/lib/postgresql/16/bin
-COPY --from=build --chown=recieve:recieve /app /app
-USER recieve
+    RECIEVR_PG_BIN=/usr/lib/postgresql/16/bin
+COPY --from=build --chown=recievr:recievr /app /app
+USER recievr
 EXPOSE 8787 8788 8789 8080
 HEALTHCHECK --interval=15s --timeout=5s --start-period=60s CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||8787)+'/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
 STOPSIGNAL SIGTERM

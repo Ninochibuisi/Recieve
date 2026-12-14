@@ -1,0 +1,116 @@
+import { useId, useState, type ReactNode } from "react";
+
+/* ---------- buttons and fields ---------- */
+
+type Kind = "light" | "ink" | "soft" | "ghost" | "ghost-ink" | "danger";
+
+export function Button({ kind = "soft", busy, children, ...rest }: { kind?: Kind; busy?: boolean } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button type="button" {...rest} className={`btn btn-${kind} ${busy ? "is-busy" : ""} ${rest.className ?? ""}`} disabled={rest.disabled || busy} aria-busy={busy || undefined}>
+      {busy ? <span className="spinner" aria-hidden /> : null}
+      <span>{children}</span>
+    </button>
+  );
+}
+
+export function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: (id: string, describedBy: string | undefined) => ReactNode }) {
+  const id = useId();
+  const d = hint ? `${id}-d` : undefined;
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      {children(id, d)}
+      {hint ? (
+        <p id={d} className="field-hint">
+          {hint}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+export function Problem({ error }: { error: string | null }) {
+  return error ? (
+    <div className="notice tone-bad" role="alert">
+      {error}
+    </div>
+  ) : null;
+}
+
+export function CopyButton({ value, label = "Copy", kind = "soft" }: { value: string; label?: string; kind?: Kind }) {
+  const [state, setState] = useState<"idle" | "done" | "failed">("idle");
+  return (
+    <Button
+      kind={kind}
+      className="btn-sm"
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(value);
+          setState("done");
+        } catch {
+          setState("failed");
+        }
+        setTimeout(() => setState("idle"), 1800);
+      }}
+    >
+      {state === "done" ? "Copied" : state === "failed" ? "Select and copy" : label}
+    </Button>
+  );
+}
+
+/** Recovery codes, shown once: in a grid, to copy or save as a file. */
+export function CodeSheet({ codes }: { codes: string[] }) {
+  const text = `Recievr recovery codes\nEach works once. Keep them away from the devices you sign in with.\n\n${codes.join("\n")}\n`;
+  return (
+    <div className="codesheet">
+      <ol className="codes mono">
+        {codes.map((c) => (
+          <li key={c}>{c}</li>
+        ))}
+      </ol>
+      <div className="row">
+        <CopyButton value={text} label="Copy all" kind="ghost-ink" />
+        <a className="btn btn-ghost-ink btn-sm" download="recievr-recovery-codes.txt" href={`data:text/plain;charset=utf-8,${encodeURIComponent(text)}`}>
+          <span>Save as a file</span>
+        </a>
+      </div>
+    </div>
+  );
+}
+
+/** A secret shown once, with where it goes. */
+export function Secret({ label, value, where }: { label: string; value: string; where: string }) {
+  return (
+    <div className="secret">
+      <div className="row between">
+        <span className="label">{label}</span>
+        <CopyButton value={value} />
+      </div>
+      <code className="secret-v mono">{value}</code>
+      <p className="field-hint">{where}</p>
+    </div>
+  );
+}
+
+export function Dialog({ title, children, onClose }: { title: string; children: ReactNode; onClose?: () => void }) {
+  const id = useId();
+  return (
+    <div className="scrim" onKeyDown={(e) => e.key === "Escape" && onClose?.()}>
+      <div className="dialog" role="dialog" aria-modal="true" aria-labelledby={id}>
+        <div className="row between">
+          <h2 id={id} className="h2">
+            {title}
+          </h2>
+          {onClose ? (
+            <Button kind="ghost" className="btn-sm" onClick={onClose} aria-label="Close">
+              Close
+            </Button>
+          ) : null}
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "never");

@@ -1,0 +1,474 @@
+/**
+ * The Recievr HTTP API.
+ *
+ *   Merchant API (server to server, secret key):  /v1/sessions, /v1/payouts, ...
+ *   Hosted checkout (browser, checkout token):    /v1/checkout, /v1/checkout/quote, /v1/checkout/status
+ *
+ * Hardening: strict schemas (unknown fields rejected, no type coercion),
+ * small bodies, per-IP rate limits on top of per-key limits, security
+ * headers on every response, CORS only for the checkout origin on checkout
+ * routes, secret keys refused from browsers, errors that never leak
+ * internals, credentials redacted from logs.
+ */
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import { CHAINS, FEE_LEVEL, NATIVE, VERIFIED_TOKENS, confirmationsFor, etaSeconds, isCheckoutChain, isSameToken, settlementAsset, take, BoundedMap, clientKeys, type Bucket, type ChainId, type Token } from "@recievr/core";
+import type { LivePrices } from "@recievr/chain";
+import { EngineError, REPORT_CATEGORIES, SIMULATED_OUTCOMES, type CheckoutView, type RecievrEngine, type PayoutService, type ReportCategory, type SandboxSimulator, type Session, type SimulatedOutcome } from "@recievr/engine";
+
+export type ServerDeps = {
+  /** What stops this process taking traffic right now; empty when ready. */
+  ready?: () => Promise<string[]>;
+  engine: RecievrEngine;
+  payouts: PayoutService;
+  prices: Pick<LivePrices, "price">;
+  checkoutOrigin: string;
+  /** Chains where deposits are watched (receiving works end to end). */
+  depositChains: ChainId[];
+  /** Chains with a deployed router (wallet payments). */
+  walletChains: ChainId[];
+  /**
+   * Builds the wallet transaction for a router payment (a fresh exchange
+   * route when the coin needs converting). Absent: wallet payments are off.
+   */
+  walletTx?: (p: Awaited<ReturnType<RecievrEngine["walletPayment"]>>) => Promise<WalletTx>;
+  /**
+   * Symbols that currently have enough agreeing live price sources. Tokens
+   * that can't be priced aren't offered, so a customer never picks one that
+   * would be refused. Undefined offers everything (tests).
+   */
+  priceable?: () => ReadonlySet<string>;
+  slippageBps: number;
+  adminToken: string | null;
+  production: boolean;
+  /** Built checkout (apps/recievr-checkout/dist). When set, the API serves it at /pay. */
+  checkoutDist?: string | null;
+  /** The public site's origin. It alone may frame the demo checkout, which shows made-up data only. */
+  siteOrigin?: string;
+  trustProxy?: boolean;
+  logger?: boolean;
+  /**
+   * The sandbox's payment simulator. Only a sandbox server has one; elsewhere the /v1/test routes
+   * don't exist at all.
+   */
+  sandbox?: SandboxSimulator;
+};
+
+/** What the customer's wallet sends: exact allowances first (never unlimited), then the payment. */
+export type WalletTx = { chainId: number; approvals: { token: string; spender: string; amount: string; data: string }[]; to: string; data: string; value: string };
+
+const STATUS: Record<EngineError["code"], number> = {
+  UNAUTHORIZED: 401,
+  FORBIDDEN: 403,
+  RATE_LIMITED: 429,
+  IDEMPOTENCY_CONFLICT: 409,
+  INVALID_REQUEST: 400,
+  NOT_FOUND: 404,
+  QUOTE_REFUSED: 422,
+  SESSION_CLOSED: 409,
+  BUSY: 503,
+};
+
+const SECURITY_HEADERS = {
+  "strict-transport-security": "max-age=63072000; includeSubDomains; preload",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "referrer-policy": "no-referrer",
+  "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+  "cross-origin-resource-policy": "same-site",
+  "cache-control": "no-store",
+  "permissions-policy": "camera=(), microphone=(), geolocation=()",
+};
+
+/** bigint-safe JSON body. */
+const out = (v: unknown) => JSON.parse(JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x)));
+
+const bearer = (req: FastifyRequest) => {
+  const h = req.headers.authorization;
+  // The main secret key, or a restricted key (which carries the project id, hex, before its own id).
+  const m = typeof h === "string" ? /^Bearer (rcsk_(?:live|test)_[A-Za-z0-9]{12}_[A-Za-z0-9_-]{43}|rcrk_(?:live|test)_[0-9a-f]{2,128}_[A-Za-z0-9]{12}_[A-Za-z0-9_-]{43})$/.exec(h) : null;
+  if (!m) throw new EngineError("UNAUTHORIZED", "invalid API key");
+  return m[1] as string;
+};
+/** The checkout's demo: no token, made-up shop and wallet, nothing real behind it. */
+export const DEMO_SESSION = "sess_demo000001";
+
+const checkoutToken = (req: FastifyRequest) => {
+  const t = req.headers["x-checkout-token"];
+  if (typeof t !== "string" || !/^cs_[A-Za-z0-9_-]{43}$/.test(t)) throw new EngineError("NOT_FOUND", "checkout not found");
+  return t;
+};
+const idemKey = (req: FastifyRequest) => {
+  const k = req.headers["idempotency-key"];
+  if (typeof k !== "string") throw new EngineError("INVALID_REQUEST", "an Idempotency-Key header is required");
+  return k;
+};
+
+/* ---------- what the checkout page sees ---------- */
+
+const optionId = (t: Token) => `${t.chain}:${t.address}`;
+
+export function checkoutOptions(deps: Pick<ServerDeps, "depositChains" | "walletChains" | "priceable">) {
+  const POPULAR = new Set(["USDC", "USDT", "ETH", "BTC"]);
+  const priced = deps.priceable?.();
+  return VERIFIED_TOKENS.filter((t) => {
+    if (!isCheckoutChain(t.chain)) return false;
+    if (priced && t.class !== "usd-stable" && !priced.has(t.symbol)) return false;
+    const deposit = deps.depositChains.includes(t.chain) && t.address !== NATIVE && CHAINS[t.chain].family === "evm";
+    const wallet = deps.walletChains.includes(t.chain);
+    return deposit || wallet;
+  }).map((t) => ({
+    id: optionId(t),
+    chain: t.chain,
+    chainName: CHAINS[t.chain].name,
+    address: t.address,
+    symbol: t.symbol,
+    name: t.name,
+    decimals: t.decimals,
+    stable: t.class === "usd-stable",
+    popular: POPULAR.has(t.symbol),
+    modes: [...(deps.walletChains.includes(t.chain) ? ["wallet"] : []), ...(deps.depositChains.includes(t.chain) && t.address !== NATIVE ? ["deposit"] : [])],
+  }));
+}
+
+function progressOf(v: CheckoutView, s?: Session) {
+  switch (v.state) {
+    case "open":
+    case "awaiting_payment":
+      return { step: "awaiting" };
+    case "confirming":
+      return v.progress ? { step: "confirming", have: v.progress.have, need: v.progress.need, etaSeconds: v.progress.etaSeconds, detectedAt: Date.now() } : { step: "detected", at: Date.now() };
+    case "held":
+      return { step: "review" };
+    case "expired":
+      return { step: "expired" };
+    case "underpaid": {
+      const short = v.short ?? { receivedCents: 0, missingCents: v.amountCents };
+      // A top-up is only offered in dollar stablecoins, where the missing amount is exact.
+      const q = v.quote;
+      const token = q && VERIFIED_TOKENS.find((t) => t.chain === q.chain && t.address.toLowerCase() === q.token.toLowerCase());
+      const topUp = q?.depositAddress && token?.class === "usd-stable" ? { address: q.depositAddress, symbol: q.symbol, chainName: CHAINS[q.chain].name } : undefined;
+      return { step: "underpaid", receivedCents: short.receivedCents, missingCents: short.missingCents, ...(topUp ? { topUp } : {}) };
+    }
+    default:
+      // paid, converting, forwarding, settled: the customer's part is done.
+      return { step: "completed", txHash: v.payment?.txHash ?? "", paidAt: Date.now(), detectedAt: s?.createdAt.getTime() ?? Date.now() };
+  }
+}
+
+/* ---------- server ---------- */
+
+export function buildServer(deps: ServerDeps): FastifyInstance {
+  // The sandbox has no deployed contracts, so it can't offer paying from a wallet.
+  if (deps.sandbox && deps.walletChains.length) throw new Error("a sandbox server takes no wallet payments");
+  const app = Fastify({
+    bodyLimit: 16_384,
+    trustProxy: deps.trustProxy ?? false,
+    logger: deps.logger ? { redact: ["req.headers.authorization", 'req.headers["x-checkout-token"]', 'req.headers["x-approval-key"]', 'req.headers["x-admin-token"]'] } : false,
+    ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false, allErrors: false } },
+    genReqId: () => `req_${Math.random().toString(36).slice(2, 12)}`,
+  });
+
+  // Per client: IPv4 by address, IPv6 by /64 and, more loosely, by /48. Least recently
+  // seen clients are forgotten first, so a flood can neither grow nor wipe the table.
+  const ipBuckets = new BoundedMap<string, Bucket>(100_000);
+  const CLIENT_LIMITS = { ip: { burst: 120, perSecond: 20 }, "v6/64": { burst: 120, perSecond: 20 }, "v6/48": { burst: 480, perSecond: 80 } } as const;
+  const checkoutRoute = (url: string) => url.startsWith("/v1/checkout");
+
+  app.addHook("onRequest", async (req, reply) => {
+    // Per-IP limit across the whole API.
+    const now = Date.now();
+    let r = { allowed: true, retryAfterMs: 0 };
+    for (const k of clientKeys(req.ip)) {
+      const limit = k.scope === "v6/56" ? null : CLIENT_LIMITS[k.scope];
+      if (!limit) continue;
+      const t = take(ipBuckets.get(k.key), limit, now);
+      ipBuckets.set(k.key, t.bucket);
+      if (!t.allowed && t.retryAfterMs > r.retryAfterMs) r = { allowed: false, retryAfterMs: t.retryAfterMs };
+    }
+    if (!r.allowed) {
+      reply.header("retry-after", Math.ceil(r.retryAfterMs / 1000));
+      return reply.code(429).send({ error: { code: "RATE_LIMITED", message: "too many requests" } });
+    }
+    const origin = req.headers.origin;
+    if (checkoutRoute(req.url)) {
+      if (origin === deps.checkoutOrigin) {
+        reply.header("access-control-allow-origin", origin);
+        reply.header("vary", "Origin");
+        reply.header("access-control-allow-headers", "content-type, x-checkout-token");
+        reply.header("access-control-allow-methods", "GET, POST");
+        reply.header("access-control-max-age", "600");
+      }
+      if (req.method === "OPTIONS") return reply.code(origin === deps.checkoutOrigin ? 204 : 403).send();
+    } else if (origin !== undefined && req.url.startsWith("/v1/")) {
+      // Secret keys belong on servers. A browser call means a leaked key or a forged page.
+      return reply.code(403).send({ error: { code: "FORBIDDEN", message: "the merchant API can't be called from a browser; keep secret keys on your server" } });
+    }
+  });
+
+  const isPage = (url: string) => url.startsWith("/pay") || url === "/" || url.startsWith("/?") || url.startsWith("/assets/");
+  app.addHook("onSend", async (req, reply, payload) => {
+    for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
+      // The checkout page sets its own policy (frame-ancestors per merchant) and caching.
+      if (isPage(req.url) && (k === "x-frame-options" || (["content-security-policy", "cache-control", "cross-origin-resource-policy"].includes(k) && reply.getHeader(k)))) continue;
+      reply.header(k, v);
+    }
+    return payload;
+  });
+
+  app.setErrorHandler((err, req, reply) => {
+    if (err instanceof EngineError) {
+      if (err.code === "RATE_LIMITED") reply.header("retry-after", Math.max(1, Math.ceil(err.retryAfterMs / 1000)));
+      return reply.code(STATUS[err.code]).send({ error: { code: err.code, message: err.message } });
+    }
+    const e = err as { validation?: unknown; statusCode?: number; code?: string };
+    if (e.validation || e.code === "FST_ERR_CTP_INVALID_MEDIA_TYPE" || e.code === "FST_ERR_CTP_EMPTY_JSON_BODY" || (e.statusCode && e.statusCode < 500)) {
+      return reply.code(e.statusCode && e.statusCode < 500 ? e.statusCode : 400).send({ error: { code: "INVALID_REQUEST", message: "the request is not valid" } });
+    }
+    req.log?.error?.(err);
+    return reply.code(500).send({ error: { code: "INTERNAL", message: "something went wrong", request_id: req.id } });
+  });
+  app.setNotFoundHandler((_req, reply) => reply.code(404).send({ error: { code: "NOT_FOUND", message: "not found" } }));
+
+  const S = {
+    id: { type: "string", pattern: "^[A-Za-z0-9_-]{8,64}$" },
+    chain: { type: "string", enum: Object.keys(CHAINS) },
+    obj: (props: Record<string, unknown>, required: string[]) => ({ type: "object", additionalProperties: false, properties: props, required }),
+  };
+
+  app.get("/healthz", async () => ({ ok: true }));
+  // For the load balancer: 503 while this process can't serve. Says what is wrong in words only, no internals.
+  app.get("/readyz", async (_req, reply) => {
+    const problems = deps.ready ? await deps.ready().catch(() => ["not ready"]) : [];
+    return problems.length ? reply.code(503).send({ ok: false, problems }) : { ok: true };
+  });
+
+  /* ----- merchant onboarding (admin; off unless RECIEVR_ALLOW_ONBOARDING=1) ----- */
+  if (deps.adminToken) app.post(
+    "/v1/merchants",
+    {
+      schema: {
+        body: S.obj(
+          {
+            name: { type: "string", minLength: 1, maxLength: 80 },
+            domain: { type: "string", minLength: 3, maxLength: 253, pattern: "^[a-z0-9.-]+$" },
+            webhook_url: { type: "string", maxLength: 2048 },
+            allowed_origins: { type: "array", maxItems: 10, items: { type: "string", maxLength: 255 } },
+            settlement: S.obj({ chain: S.chain, symbol: { type: "string", enum: ["USDC", "USDT"] }, address: { type: "string", maxLength: 100 } }, ["chain", "symbol", "address"]),
+            settlement_xpub: { type: "string", minLength: 100, maxLength: 120, pattern: "^xpub[1-9A-HJ-NP-Za-km-z]+$" },
+            referral_code: { type: "string", pattern: "^[A-Za-z2-9]{8}$" },
+            single_address: { type: "boolean" },
+          },
+          ["name", "domain", "webhook_url", "allowed_origins", "settlement"],
+        ),
+      },
+    },
+    async (req, reply) => {
+      const t = req.headers["x-admin-token"];
+      if (!deps.adminToken || typeof t !== "string" || t.length !== deps.adminToken.length || !timingEq(t, deps.adminToken)) throw new EngineError("UNAUTHORIZED", "admin only");
+      const b = req.body as { name: string; domain: string; webhook_url: string; allowed_origins: string[]; settlement: { chain: ChainId; symbol: string; address: string }; settlement_xpub?: string; referral_code?: string; single_address?: boolean };
+      const r = await deps.engine.registerMerchant({ name: b.name, domain: b.domain, webhookUrl: b.webhook_url, allowedOrigins: b.allowed_origins, settlement: b.settlement, ...(b.settlement_xpub ? { settlementXpub: b.settlement_xpub } : {}), ...(b.referral_code ? { referralCode: b.referral_code } : {}), ...(b.single_address ? { singleAddress: true } : {}) });
+      return reply.code(201).send({ id: r.merchant.id, api_key: r.apiKey, webhook_secret: r.webhookSecret, note: "Shown once. Store them in your server's secret manager." });
+    },
+  );
+
+  /* ----- receiving: sessions ----- */
+  app.post("/v1/sessions", { schema: { body: S.obj({ amount_cents: { type: "integer", minimum: 100, maximum: 100_000_000 }, reference: { type: "string", minLength: 1, maxLength: 100 } }, ["amount_cents", "reference"]) } }, async (req, reply) => {
+    const r = await deps.engine.createSession(bearer(req), req.body as { amount_cents: number; reference: string }, idemKey(req));
+    return reply.code(201).send(r);
+  });
+
+  const sessionOut = (s: Session) =>
+    out({ id: s.id, state: s.state, amount_cents: s.amountCents, reference: s.reference, created_at: s.createdAt, expires_at: s.expiresAt, payment: s.payment ?? null, paid_with: s.quote ? { chain: s.quote.token.chain, symbol: s.quote.token.symbol, amount: s.quote.payAmount } : null, forwarder: deps.engine.forwarderOf(s) });
+  app.get("/v1/sessions/:id", { schema: { params: S.obj({ id: S.id }, ["id"]) } }, async (req) => sessionOut(await deps.engine.getSession(bearer(req), (req.params as { id: string }).id)));
+
+  /* ----- sandbox only: simulated payments. Not registered anywhere else, so live answers 404. ----- */
+  const sim = deps.sandbox;
+  if (sim) {
+    app.post(
+      "/v1/test/sessions/:id/simulate",
+      { schema: { params: S.obj({ id: S.id }, ["id"]), body: S.obj({ outcome: { type: "string", enum: [...SIMULATED_OUTCOMES] } }, ["outcome"]) } },
+      async (req) => {
+        const key = bearer(req);
+        if (!key.startsWith("rcsk_test_") && !key.startsWith("rcrk_test_")) throw new EngineError("UNAUTHORIZED", "simulations take a test key");
+        return sessionOut(await sim.simulate(key, (req.params as { id: string }).id, (req.body as { outcome: SimulatedOutcome }).outcome));
+      },
+    );
+  }
+
+  /* ----- sending: payouts ----- */
+  app.post("/v1/payout-destinations", { schema: { body: S.obj({ chain: S.chain, symbol: { type: "string", enum: ["USDC", "USDT"] }, address: { type: "string", maxLength: 100 }, label: { type: "string", maxLength: 60 } }, ["chain", "symbol", "address"]) } }, async (req, reply) => {
+    const b = req.body as { chain: ChainId; symbol: string; address: string; label?: string };
+    return reply.code(201).send(out(await deps.payouts.addDestination(bearer(req), b)));
+  });
+  app.get("/v1/payout-destinations", async (req) => out({ data: await deps.payouts.listDestinations(bearer(req)) }));
+  app.post("/v1/top-up-addresses", { schema: { body: S.obj({ chain: S.chain }, ["chain"]) } }, async (req, reply) => reply.code(201).send(await deps.payouts.topUpAddress(bearer(req), (req.body as { chain: ChainId }).chain)));
+  app.get("/v1/balance", async (req) => out({ data: await deps.payouts.balance(bearer(req)) }));
+  app.post("/v1/approval-key", async (req, reply) => reply.code(201).send({ approval_key: await deps.payouts.issueApprovalKey(bearer(req)), note: "Shown once. Keep it apart from your API key." }));
+  app.post("/v1/payouts", { schema: { body: S.obj({ destination_id: S.id, amount: { type: "string", maxLength: 20 }, reference: { type: "string", minLength: 1, maxLength: 100 } }, ["destination_id", "amount", "reference"]) } }, async (req, reply) => {
+    return reply.code(201).send(out(await deps.payouts.createPayout(bearer(req), req.body as { destination_id: string; amount: string; reference: string }, idemKey(req))));
+  });
+  app.get("/v1/payouts/:id", { schema: { params: S.obj({ id: S.id }, ["id"]) } }, async (req) => out(await deps.payouts.getPayout(bearer(req), (req.params as { id: string }).id)));
+  app.post("/v1/payouts/:id/approve", { schema: { params: S.obj({ id: S.id }, ["id"]) } }, async (req) => {
+    const k = req.headers["x-approval-key"];
+    return out(await deps.payouts.approvePayout(bearer(req), typeof k === "string" ? k : "", (req.params as { id: string }).id));
+  });
+  app.post("/v1/payouts/:id/cancel", { schema: { params: S.obj({ id: S.id }, ["id"]) } }, async (req) => out(await deps.payouts.cancelPayout(bearer(req), (req.params as { id: string }).id)));
+
+  /* ----- hosted checkout ----- */
+  let cached = { at: 0, options: checkoutOptions(deps) };
+  const currentOptions = () => {
+    if (Date.now() - cached.at > 60_000) cached = { at: Date.now(), options: checkoutOptions(deps) };
+    return cached.options;
+  };
+
+  app.get("/v1/checkout", async (req) => {
+    const v = await deps.engine.checkout(checkoutToken(req));
+    const options = currentOptions();
+    const networks = [...new Set(options.map((o) => o.chain))].map((id) => ({ id, name: CHAINS[id].name, walletMode: deps.walletChains.includes(id), fee: FEE_LEVEL[id], etaSeconds: etaSeconds(id, confirmationsFor(id, v.amountCents)) }));
+    return {
+      id: v.id,
+      merchantName: v.merchant.name,
+      merchantDomain: v.merchant.domain,
+      reference: v.reference,
+      amountCents: v.amountCents,
+      settlement: { symbol: v.settlement.symbol, chainName: CHAINS[v.settlement.chain].name },
+      networks,
+      options,
+      returnUrl: `https://${v.merchant.domain}/`,
+      // Anything not live is a test checkout. The page says so; no real money can be sent to it.
+      ...(deps.engine.livemode ? {} : { testMode: true }),
+      ...(v.poweredBy ? { poweredBy: v.poweredBy } : {}),
+      ...(v.poweredBy && v.receiptInvite ? { receiptInvite: true } : {}),
+    };
+  });
+
+  app.post("/v1/checkout/quote", { schema: { body: S.obj({ option_id: { type: "string", maxLength: 120 }, mode: { type: "string", enum: ["wallet", "deposit"] } }, ["option_id", "mode"]) } }, async (req) => {
+    const token = checkoutToken(req);
+    const { option_id, mode } = req.body as { option_id: string; mode: "wallet" | "deposit" };
+    const opt = currentOptions().find((o) => o.id === option_id);
+    if (!opt || !opt.modes.includes(mode)) throw new EngineError("QUOTE_REFUSED", "That token isn't available this way. Try another.");
+    const v = await deps.engine.quote(token, { chain: opt.chain, token: opt.address, mode });
+    const q = v.quote!;
+    const price = await deps.prices.price(opt.symbol);
+    const settlement = settlementAsset(v.settlement.chain, v.settlement.symbol);
+    const direct = isSameToken({ chain: opt.chain, address: opt.address }, settlement);
+    return {
+      id: `${v.id}:${q.expiresAt}`,
+      option: opt,
+      mode,
+      payAmount: q.payAmount,
+      unitPriceMicroUsd: price.ok ? price.microUsd.toString() : opt.stable ? "1000000" : "0",
+      direct,
+      bufferBps: direct || (mode === "deposit" && opt.stable) ? 0 : deps.slippageBps,
+      expiresAt: new Date(q.expiresAt).getTime(),
+      ...(q.depositAddress ? { depositAddress: q.depositAddress, uri: q.uri ?? null, addressExpiresAt: q.addressExpiresAt ? new Date(q.addressExpiresAt).getTime() : null } : {}),
+    };
+  });
+
+  app.post("/v1/checkout/pay-tx", async (req) => {
+    const token = checkoutToken(req);
+    if (!deps.walletTx) throw new EngineError("QUOTE_REFUSED", "Paying from a connected wallet isn't available yet. Send to an address instead.");
+    return deps.walletTx(await deps.engine.walletPayment(token));
+  });
+
+  app.get("/v1/checkout/status", async (req) => {
+    const token = checkoutToken(req);
+    const v = await deps.engine.checkout(token);
+    return { state: v.state, progress: progressOf(v) };
+  });
+
+  /* ----- the customer's voice: reports and a rating ----- */
+  app.post(
+    "/v1/checkout/report",
+    {
+      schema: {
+        body: S.obj(
+          {
+            category: { type: "string", enum: [...REPORT_CATEGORIES] },
+            tx_hash: { type: "string", minLength: 10, maxLength: 100, pattern: "^[0-9A-Za-z]+$" },
+            chain: S.chain,
+            message: { type: "string", maxLength: 600 },
+            contact: { type: "string", maxLength: 120 },
+            ask_person: { type: "boolean" },
+          },
+          ["category"],
+        ),
+      },
+    },
+    async (req) => {
+      const b = req.body as { category: ReportCategory; tx_hash?: string; chain?: ChainId; message?: string; contact?: string; ask_person?: boolean };
+      return deps.engine.reportIssue(checkoutToken(req), {
+        category: b.category,
+        ...(b.tx_hash ? { txHash: b.tx_hash } : {}),
+        ...(b.chain ? { chain: b.chain } : {}),
+        ...(b.message ? { message: b.message } : {}),
+        ...(b.contact ? { contact: b.contact } : {}),
+        ...(b.ask_person ? { askPerson: true } : {}),
+      });
+    },
+  );
+  app.post("/v1/checkout/feedback", { schema: { body: S.obj({ rating: { type: "integer", minimum: 1, maximum: 5 }, comment: { type: "string", maxLength: 500 } }, ["rating"]) } }, async (req) => {
+    const b = req.body as { rating: number; comment?: string };
+    return deps.engine.leaveFeedback(checkoutToken(req), { rating: b.rating, ...(b.comment ? { comment: b.comment } : {}) });
+  });
+
+  /* ----- the checkout page itself ----- */
+  if (deps.checkoutDist) {
+    const dist = deps.checkoutDist;
+    // Checkout links are <checkout origin>/?session=…, and on a shared host that is this server's root, so both paths serve the page.
+    const checkoutPage = async (req: FastifyRequest, reply: FastifyReply) => {
+      const q = req.query as { session?: unknown };
+      const demo = q.session === DEMO_SESSION && deps.siteOrigin;
+      const origins = demo ? [deps.siteOrigin as string] : typeof q.session === "string" ? await deps.engine.embedOrigins(q.session) : [];
+      const html = await readFile(join(dist, "index.html"), "utf8").catch(() => null);
+      if (!html) return reply.code(503).send({ error: { code: "UNAVAILABLE", message: "checkout not built" } });
+      reply
+        .header(
+          "content-security-policy",
+          [
+            "default-src 'self'",
+            "script-src 'self'",
+            "style-src 'self'",
+            "font-src 'self'",
+            "img-src 'self' data:",
+            "connect-src 'self'",
+            "base-uri 'none'",
+            "form-action 'none'",
+            "object-src 'none'",
+            // Only this merchant's own pages may embed its checkout: no clickjacking.
+            `frame-ancestors ${origins.length ? origins.join(" ") : "'none'"}`,
+          ].join("; "),
+        )
+        .header("cache-control", "no-store")
+        .header("cross-origin-resource-policy", "same-origin")
+        .header("referrer-policy", "strict-origin")
+        .type("text/html; charset=utf-8");
+      // Older browsers without frame-ancestors: deny framing unless a merchant origin is registered.
+      if (!origins.length) reply.header("x-frame-options", "DENY");
+      return html;
+    };
+    app.get("/pay", checkoutPage);
+    app.get("/", checkoutPage);
+    app.get("/assets/:file", async (req, reply) => {
+      const file = (req.params as { file: string }).file;
+      // Only flat, built file names: no traversal, no hidden files.
+      if (!/^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.(js|css|woff2|svg|png)$/.test(file)) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "not found" } });
+      const body = await readFile(join(dist, "assets", file)).catch(() => null);
+      if (!body) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "not found" } });
+      const type = { js: "text/javascript", css: "text/css", woff2: "font/woff2", svg: "image/svg+xml", png: "image/png" }[file.split(".").pop() as string] as string;
+      return reply.header("cache-control", "public, max-age=31536000, immutable").header("content-security-policy", "default-src 'none'").header("cross-origin-resource-policy", "same-origin").type(type).send(body);
+    });
+  }
+
+  return app;
+}
+
+function timingEq(a: string, b: string) {
+  let r = 0;
+  for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return r === 0;
+}
+
+export type { FastifyReply };

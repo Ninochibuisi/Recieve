@@ -1,0 +1,14 @@
+{
+  "name": "@recievr/js",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Drop-in Recievr checkout for any website",
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@recievr/core": "workspace:*"
+  }
+}

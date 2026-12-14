@@ -1,0 +1,149 @@
+/** The dashboard's only way to the server: same origin, cookie session, its own header on every change. */
+import { browserSupportsWebAuthn, startAuthentication, startRegistration, type PublicKeyCredentialCreationOptionsJSON, type PublicKeyCredentialRequestOptionsJSON } from "@simplewebauthn/browser";
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export type Role = "owner" | "admin" | "developer" | "finance" | "viewer";
+export type OrgRef = { id: string; name: string; mode: "test"; role: Role };
+export type Me = {
+  email: string;
+  session: "full" | "recovery";
+  passkeys: { id: string; name: string; createdAt: string; lastUsedAt: string | null; backedUp: boolean }[];
+  addSecondPasskey: boolean;
+  recoveryCodesLeft: number;
+  recoveryContact: string | null;
+  recovery: { readyAt: string; startedAt: string } | null;
+  orgs: OrgRef[];
+};
+export type Project = {
+  id: string;
+  name: string;
+  domain: string;
+  webhookUrl: string;
+  allowedOrigins: string[];
+  keyId: string;
+  restrictedKeys: { keyId: string; label: string; scopes: string[]; revoked: boolean }[];
+  settlement: { chain: string; chainName: string; symbol: string; address: string };
+  paused: boolean;
+  createdAt: string | null;
+};
+export type ProjectDetail = {
+  project: Project;
+  sessions: { id: string; reference: string; amountCents: number; state: string; createdAt: string }[];
+  balances: { chain: string; chainName: string; symbol: string; decimals: number | null; available: string; reserved: string }[];
+  payouts: { id: string; status: string; chain: string; symbol: string; to: string; amountCents: number | null; reference: string; createdAt: string }[];
+};
+export type Member = { id: string; email: string; role: Role; addedAt: string };
+export type NewProject = { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: string; symbol: string; address: string; referralCode?: string };
+
+let onSignedOut: () => void = () => {};
+export const whenSignedOut = (fn: () => void) => (onSignedOut = fn);
+
+async function call<T>(method: "GET" | "POST", path: string, body?: unknown, work?: string): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`/app/api${path}`, {
+      method,
+      credentials: "same-origin",
+      headers: method === "POST" ? { "content-type": "application/json", "x-recievr-app": "1", ...(work ? { "x-recievr-work": work } : {}) } : {},
+      body: body === undefined ? (method === "POST" ? "{}" : null) : JSON.stringify(body),
+    });
+  } catch {
+    throw new ApiError(0, "OFFLINE", "Can't reach Recievr. Check your connection and try again.");
+  }
+  const data = (await res.json().catch(() => null)) as { error?: { code: string; message: string; challenge?: string; bits?: number } } | null;
+  // The server wants a moment of work from this browser first: do it once, then ask again.
+  if (res.status === 428 && !work && data?.error?.challenge && typeof data.error.bits === "number" && data.error.bits <= 24) {
+    const { solveWork } = await import("./work");
+    const challenge = data.error.challenge;
+    return call<T>(method, path, body, `${challenge}:${await solveWork(challenge, data.error.bits)}`);
+  }
+  if (!res.ok) {
+    if (res.status === 401 && path !== "/me" && !path.startsWith("/signup") && !path.startsWith("/login") && !path.startsWith("/recover")) onSignedOut();
+    throw new ApiError(res.status, data?.error?.code ?? "ERROR", data?.error?.message ?? "Something went wrong. Try again.");
+  }
+  return data as T;
+}
+
+type Flow<O> = { flow: string; options: O };
+
+/** Did the person close the passkey prompt? Then say nothing alarming. */
+export const cancelled = (e: unknown) => e instanceof Error && (e.name === "NotAllowedError" || e.name === "AbortError");
+export const passkeysWork = () => browserSupportsWebAuthn();
+
+export function deviceName(): string {
+  const ua = navigator.userAgent;
+  if (/iPhone/.test(ua)) return "iPhone";
+  if (/iPad/.test(ua)) return "iPad";
+  if (/Android/.test(ua)) return "Android phone";
+  if (/Mac/.test(ua)) return "Mac";
+  if (/Windows/.test(ua)) return "Windows PC";
+  return "Passkey";
+}
+
+export const api = {
+  me: () => call<Me>("GET", "/me"),
+
+  /* sign-up */
+  signupStart: (email: string) => call<{ sent: string }>("POST", "/signup/start", { email }),
+  signupVerify: (email: string, code: string) => call<{ ticket: string }>("POST", "/signup/verify", { email, code }),
+  async signupPasskey(ticket: string, orgName: string) {
+    const o = await call<Flow<PublicKeyCredentialCreationOptionsJSON>>("POST", "/signup/passkey/options", { ticket, ...(orgName ? { orgName } : {}) });
+    const response = await startRegistration({ optionsJSON: o.options });
+    return call<{ email: string; org: { id: string; name: string; mode: "test" }; recoveryCodes: string[] }>("POST", "/signup/passkey/finish", { ticket, flow: o.flow, response, name: deviceName() });
+  },
+
+  /* sign-in */
+  async signIn(email: string) {
+    const o = await call<Flow<PublicKeyCredentialRequestOptionsJSON>>("POST", "/login/options", { email });
+    const response = await startAuthentication({ optionsJSON: o.options });
+    return call<{ email: string; addSecondPasskey: boolean }>("POST", "/login/finish", { flow: o.flow, response });
+  },
+  signOut: () => call<{ ok: true }>("POST", "/logout"),
+  signOutEverywhere: () => call<{ ok: true }>("POST", "/logout-everywhere"),
+
+  /** A fresh passkey touch, good for one change within two minutes. */
+  async proof(): Promise<string> {
+    const o = await call<Flow<PublicKeyCredentialRequestOptionsJSON>>("POST", "/step-up/options");
+    const response = await startAuthentication({ optionsJSON: o.options });
+    return (await call<{ proof: string }>("POST", "/step-up/finish", { flow: o.flow, response })).proof;
+  },
+
+  /* security */
+  async addPasskey(proof?: string) {
+    const o = await call<Flow<PublicKeyCredentialCreationOptionsJSON>>("POST", "/security/passkeys/options", proof ? { proof } : {});
+    const response = await startRegistration({ optionsJSON: o.options });
+    return call<{ passkey: { id: string; name: string }; signInAgain: boolean }>("POST", "/security/passkeys/finish", { flow: o.flow, response, name: deviceName() });
+  },
+  removePasskey: (id: string, proof: string) => call<{ ok: true }>("POST", "/security/passkeys/remove", { id, proof }),
+  newRecoveryCodes: (proof: string) => call<{ codes: string[] }>("POST", "/security/recovery-codes", { proof }),
+  setRecoveryContact: (email: string | null, proof: string) => call<{ ok: true }>("POST", "/security/recovery-contact", { email, proof }),
+  cancelMyRecovery: () => call<{ ok: true }>("POST", "/security/recovery/cancel"),
+
+  /* recovery */
+  recoverCode: (email: string) => call<{ sent: string }>("POST", "/recover/code", { email }),
+  recoverStart: (email: string, code: string, recoveryCode: string) => call<{ resume: string; readyAt: string }>("POST", "/recover/start", { email, code, recoveryCode }),
+  recoverFinish: (resume: string) => call<{ session: "recovery" }>("POST", "/recover/finish", { resume }),
+  recoverCancel: (cancel: string) => call<{ ok: true }>("POST", "/recover/cancel", { cancel }),
+
+  options: () => call<{ publicUrl: string | null; settlement: { chain: string; chainName: string; symbol: string }[] }>("GET", "/options"),
+
+  /* organisations */
+  acceptInvite: (token: string) => call<{ org: { id: string; name: string }; role: Role }>("POST", "/invites/accept", { token }),
+  members: (org: string) => call<{ members: Member[]; invites: { email: string; role: Role; expiresAt: string }[] }>("GET", `/orgs/${org}/members`),
+  invite: (org: string, email: string, role: Role, proof: string) => call<{ invited: string }>("POST", `/orgs/${org}/invites`, { email, role, proof }),
+  setRole: (org: string, id: string, role: Role, proof: string) => call<{ ok: true }>("POST", `/orgs/${org}/members/${id}/role`, { role, proof }),
+  removeMember: (org: string, id: string, proof: string) => call<{ ok: true }>("POST", `/orgs/${org}/members/${id}/remove`, { proof }),
+  projects: (org: string) => call<Project[]>("GET", `/orgs/${org}/projects`),
+  project: (org: string, id: string) => call<ProjectDetail>("GET", `/orgs/${org}/projects/${id}`),
+  createProject: (org: string, p: NewProject, proof: string) => call<{ project: Project; apiKey: string; webhookSecret: string }>("POST", `/orgs/${org}/projects`, { ...p, proof }),
+  rotateKey: (org: string, id: string, proof: string) => call<{ apiKey: string }>("POST", `/orgs/${org}/projects/${id}/rotate-key`, { proof }),
+};
