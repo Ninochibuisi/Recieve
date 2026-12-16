@@ -27,6 +27,6 @@ pnpm build
 pnpm recievr owner add --email you@example.com
 ```
 
-Configuration: `services/recievr-api/.env.example`. Integration, payment rules and the dashboard: `docs/recievr-integrate.md`. Security: `docs/recievr-security.md`.
+Developer guide (API, webhooks, settings, the signer): `docs/recievr-developers.md`. Configuration: `services/recievr-api/.env.example`. Integration, payment rules and the dashboard: `docs/recievr-integrate.md`. Security: `docs/recievr-security.md`.
 
 Funds only ever move through the signer service. Recievr holds no keys of its own.
