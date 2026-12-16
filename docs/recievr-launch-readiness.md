@@ -41,17 +41,17 @@ A public chain shows every transfer. What Recievr controls is how much of a busi
 
 What others charge (public pricing, 2026; vendor-reported, check before quoting): Coinbase Commerce 1%, BitPay 1% to 2% plus 25 cents, NOWPayments 0.5% to 1%, Cryptomus and Heleket from 0.4%, BTCPay Server free but self-hosted, Crypto.com Pay 0% plus payout charges.
 
-Recievr takes **0.5%**, fixed in the contracts. Costs per payment are small: on Arbitrum a forwarder push costs the relayer cents in network fees, and wallet payments cost Recievr nothing (the customer pays the network fee).
+Recievr takes **1%**, at least 25 cents a payment, the percentage fixed in the contracts. Costs per payment are small: on Arbitrum a forwarder push costs the relayer cents in network fees, and wallet payments cost Recievr nothing (the customer pays the network fee).
 
-| Monthly volume | Fee income at 0.5% | Network fees (about 3 cents per address payment, $100 average) | Before staff and hosting |
+| Monthly volume | Fee income at 1% | Network fees (about 3 cents per address payment, $100 average) | Before staff and hosting |
 | --- | --- | --- | --- |
-| $100,000 | $500 | $30 | $470 |
-| $1,000,000 | $5,000 | $300 | $4,700 |
-| $10,000,000 | $50,000 | $3,000 | $47,000 |
+| $100,000 | $1,000 | $30 | $970 |
+| $1,000,000 | $10,000 | $300 | $9,700 |
+| $10,000,000 | $100,000 | $3,000 | $97,000 |
 
-Referrals pay 20% of the fee on referred merchants for 12 months, so a referred merchant earns 0.4% in its first year.
+Referrals pay 20% of the fee on referred merchants for 12 months, so a referred merchant pays Recievr 0.8% net in its first year.
 
-**Recommendation:** keep 0.5% as the public price. It is at the low end of the market, simple to explain, and enough to be profitable at a few million a month. Do not race to zero. Offer lower rates only by contract to merchants above a volume threshold. Add a small minimum fee (for example 5 cents) on address payments when payments under about $10 become common, so tiny payments don't cost more in network fees than they earn. Card payments later carry a different cost structure (card network fees around 2.9% plus 30 cents through processors) and need their own price.
+**Decision (2026-12-16):** 1% with a 25-cent minimum. Earlier recommendation, kept for the record: keep 0.5% as the public price. It is at the low end of the market, simple to explain, and enough to be profitable at a few million a month. Do not race to zero. Offer lower rates only by contract to merchants above a volume threshold. Add a small minimum fee (for example 5 cents) on address payments when payments under about $10 become common, so tiny payments don't cost more in network fees than they earn. Card payments later carry a different cost structure (card network fees around 2.9% plus 30 cents through processors) and need their own price.
 
 ## Growth: getting merchants from the people who pay
 

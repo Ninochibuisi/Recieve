@@ -20,6 +20,7 @@ import { buildAppServer } from "./app-server.js";
 import { Accounts, AccountStore } from "./accounts.js";
 import { NO_ALERTS, OwnerAuth } from "./owner.js";
 import { smtpNotifier } from "./alerts.js";
+import { smtpReceipts } from "./receipt-mail.js";
 import { engineSettings, loadConfig, parseAnchor, witnessProblems } from "./config.js";
 import { buildServer } from "./server.js";
 
@@ -161,6 +162,7 @@ async function main() {
     checkXpub,
     ...(vaults ? { vaults } : {}),
     ...(Object.keys(cfg.tunnels).length ? { tunnel } : {}),
+    ...(cfg.receipts ? { receipts: smtpReceipts(cfg.receipts.smtpUrl, cfg.receipts.from) } : {}),
     // A customer's reported transaction, read from our own nodes. Networks we can't read go to a person.
     txLookup: async (chain: ChainId, hash: string) => {
       return rpcs[chain] && CHAINS[chain].family === "evm" ? readOurTx(chain, hash) : null;

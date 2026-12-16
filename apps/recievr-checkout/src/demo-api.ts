@@ -83,6 +83,7 @@ export function demoApi(sessionId: string, opts: { testMode?: boolean } = {}): C
     returnUrl: "/demo-store.html",
     poweredBy: "https://recievr.example/?ref=DEMO2345",
     receiptInvite: true,
+    receipts: { consent: "Recievr uses this email only to send you the receipt for this payment. No marketing and no newsletters. It is deleted once the receipt is sent." },
     ...(opts.testMode ? { testMode: true } : {}),
   };
   const quotes = new Map<string, QuoteView>();
@@ -188,6 +189,12 @@ export function demoApi(sessionId: string, opts: { testMode?: boolean } = {}): C
         return { id, outcome: "needs_person", escalated: true, title: "A person will look at this", body: `We've passed it to our team. They check it against the network and work it out with ${session.merchantName}.` };
       if (r.txHash) return { id, outcome: "not_yet_visible", escalated: false, title: "We can't see that transaction yet", body: "If you just sent it, give it a minute and check again. Make sure it was sent on the network you chose." };
       return { id, outcome: "status", escalated: false, title: "We're still waiting for your payment", body: "Nothing has arrived at this checkout's address yet. If you've sent it, add the transaction ID so we can check it now." };
+    },
+
+    async emailReceipt(email) {
+      await sleep(500);
+      const at = email.lastIndexOf("@");
+      return { to: `${email[0]}•••${email.slice(at)}`, status: paid ? "sent" : "waiting" };
     },
 
     async feedback() {

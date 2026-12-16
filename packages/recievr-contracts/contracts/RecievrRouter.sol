@@ -6,7 +6,7 @@ import {IWETH, ISwapRouter02, OneAtATime, RecievrFee, SafeToken} from "./Common.
 /// Paying from a connected wallet, in one transaction.
 ///
 /// The customer's own transaction takes their coin, converts it if needed and
-/// pays the merchant directly, with Recievr's 0.5% fee split off in the same
+/// pays the merchant directly, with Recievr's 1% fee split off in the same
 /// step. If any part fails, the whole payment reverts and the customer keeps
 /// their coin. This contract never holds anything between transactions and
 /// has no owner, no upgrade and no way to withdraw.

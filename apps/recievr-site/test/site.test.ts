@@ -48,9 +48,9 @@ test("the fee and the worked example agree with the contract's rounding", () => 
   assert.ok(visible.includes(`${FEE_BPS / 100}%`), "fee not shown");
   // $120.00 in a 6-decimal dollar coin, fee rounded down as the contract does.
   const { merchant, fee } = splitFee(centsToUnits(12_000, 6), FEE_BPS);
-  assert.equal(fee * 200n, centsToUnits(12_000, 6), "example chosen so nothing rounds");
+  assert.equal(fee * 100n, centsToUnits(12_000, 6), "example chosen so nothing rounds");
   const shown = (Number(merchant) / 1e6).toFixed(2);
-  assert.equal(shown, "119.40");
+  assert.equal(shown, "118.80");
   assert.ok(visible.includes(`$120.00 payment pays you ${shown} USDC`));
   assert.ok(visible.includes(`+${shown} USDC`));
 });

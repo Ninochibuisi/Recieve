@@ -216,7 +216,7 @@ A static site in a new `apps/recievr-site`. Same fonts, colours and route mark a
 | Hero | "Take crypto. Get paid in the dollar coin you choose." An email box and one button: Start in test mode. Beside the button, one line on safety: "We never hold the keys to your payments." A live route animation: many coins merging into one payout |
 | How it works | Three steps: add a few lines of code, the customer pays with what they hold, you receive one asset |
 | Try it | A real checkout running in test mode, which anyone can complete with a simulated payment |
-| Pricing | 0.5% flat, fixed in the contracts. No monthly fee. A short comparison of what goes where |
+| Pricing | 1% a payment, at least 25 cents, fixed in the contracts. No monthly fee. A short comparison of what goes where |
 | Developers | A code sample for each server language, the MCP server, a link to the sandbox |
 | Security | Plain words: we never hold the keys to your payments, every payment is checked on the network itself, addresses wait 24 hours before they can receive money |
 | Footer | Terms, privacy, status page, contact. Accepts `?ref=` and keeps it through sign-up for the referral programme |

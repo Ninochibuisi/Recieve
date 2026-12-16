@@ -57,7 +57,7 @@ test("paid in the merchant's own token: pushed straight to the merchant, settled
   assert.equal(w.flushCalls[0]!.minOut, c.payAmount, "no conversion: the whole amount goes on");
   assert.equal(w.convertCalls.length + w.forwardCalls.length, 0, "Recievr's own wallets are never used");
 
-  const net = (c.payAmount * 9_950n) / 10_000n;
+  const net = (c.payAmount * 9_900n) / 10_000n;
   const fee = c.payAmount - net;
   // A look-alike transfer in someone else's transaction, or one short, settles nothing.
   await w.engine.ingestTunnelTransfer(c.id, move("0xother", c.address, MERCHANT_ADDR, net));
@@ -75,7 +75,7 @@ test("paid in the merchant's own token: pushed straight to the merchant, settled
     { amount: settled.data.amount, fee: settled.data.fee, to: settled.data.to, direct: settled.data.direct, tx: settled.data.tx_hash },
     { amount: net.toString(), fee: fee.toString(), to: MERCHANT_ADDR, direct: true, tx: "0xflush1" },
   );
-  assert.equal(BigInt(settled.data.fee) * 10_000n / c.payAmount, 50n, "the fee is 0.5%");
+  assert.equal(BigInt(settled.data.fee) * 10_000n / c.payAmount, 100n, "the fee is 1%");
 });
 
 test("a transfer that didn't come out of this checkout's forwarder, or failed, settles nothing", async () => {
@@ -84,7 +84,7 @@ test("a transfer that didn't come out of this checkout's forwarder, or failed, s
   const c = await checkout(w);
   await w.engine.ingestDeposit("arbitrum", c.address, deposit({ txHash: "0xpay1", token: usdcArb.address, amount: c.payAmount, senders: [PAYER], depth: 300, seenAt: w.now() }));
   await w.engine.tick();
-  const net = (c.payAmount * 9_950n) / 10_000n;
+  const net = (c.payAmount * 9_900n) / 10_000n;
   await w.engine.ingestTunnelTransfer(c.id, move("0xflush1", PAYER, MERCHANT_ADDR, net));
   await w.engine.ingestTunnelTransfer(c.id, move("0xflush1", c.address, MERCHANT_ADDR, net, 300, { succeeded: false, logIndex: 5 }));
   await w.engine.ingestTunnelTransfer(c.id, move("0xflush1", c.address, MERCHANT_ADDR, net, 300, { canonical: false, logIndex: 6 }));

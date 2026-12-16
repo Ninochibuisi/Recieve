@@ -13,7 +13,7 @@ struct Intent {
 
 /// One payment address, for one checkout (send from an exchange or any wallet).
 ///
-/// Whatever arrives here can only go to the merchant, less Recievr's 0.5%
+/// Whatever arrives here can only go to the merchant, less Recievr's 1%
 /// fee. Nobody holds a key to it: not Recievr, not the merchant. Recievr's
 /// relayer only pays the network fee to push the money on. A conversion it
 /// sends can never pay the merchant more than 2% below the on-chain market

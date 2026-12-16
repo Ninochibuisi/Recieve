@@ -7,7 +7,7 @@
  * screenshots. Every request sends it in a header; nothing else identifies
  * the session.
  */
-import type { CheckoutApi, Mode, Progress, QuoteView, ReportAnswer, SessionView } from "./api";
+import type { CheckoutApi, Mode, Progress, QuoteView, ReceiptStatus, ReportAnswer, SessionView } from "./api";
 
 const TOKEN_RE = /^cs_[A-Za-z0-9_-]{43}$/;
 
@@ -63,6 +63,11 @@ export function httpApi(token: string, base = ""): CheckoutApi {
           ...(r.askPerson ? { ask_person: true } : {}),
         }),
       }),
+    emailReceipt: async (email, consent) => {
+      const r = await call<{ receipt: ReceiptStatus | null }>("/v1/checkout/receipt", { method: "POST", body: JSON.stringify({ email, consent }) });
+      if (!r.receipt) throw new ApiError("Something went wrong. Try again.");
+      return r.receipt;
+    },
     feedback: async (rating, comment) => {
       await call("/v1/checkout/feedback", { method: "POST", body: JSON.stringify({ rating, ...(comment ? { comment } : {}) }) });
     },

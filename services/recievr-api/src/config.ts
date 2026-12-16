@@ -114,6 +114,15 @@ export type Config = {
    * Sign-up codes go out by email through `mailUrl` (SMTP) from `mailFrom`.
    */
   app: { port: number; host: string; origin: string | null; rpID: string | null; mailUrl: string | null; mailFrom: string | null };
+  /**
+   * Emailed receipts for customers who ask for one at checkout. Off unless an
+   * SMTP address and a sender are set: RECIEVR_RECEIPT_SMTP_URL (or the
+   * server's other SMTP setting) and RECIEVR_RECEIPT_FROM, e.g.
+   * "receipts@recievr.com". Each receipt shows the shop's name as the sender.
+   */
+  receipts: { smtpUrl: string; from: string } | null;
+  /** Smallest fee per payment Recievr pays out itself, in cents. RECIEVR_FEE_MIN_CENTS; default 25. */
+  feeMinCents: number | null;
 };
 
 /** RECIEVR_DATA_KEY="k2:<base64 32 bytes>,k1:<base64 32 bytes>": newest first; older keys only read. */
@@ -296,6 +305,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         mailFrom: env.RECIEVR_APP_MAIL_FROM || null,
       };
     })(),
+    receipts: (() => {
+      const smtpUrl = env.RECIEVR_RECEIPT_SMTP_URL || env.RECIEVR_SMTP_URL || env.RECIEVR_APP_SMTP_URL || "";
+      const from = (env.RECIEVR_RECEIPT_FROM ?? "").trim();
+      if (!smtpUrl || !from) return null;
+      if (!/^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]{2,}$/.test(from)) throw new Error("RECIEVR_RECEIPT_FROM must be a plain email address, e.g. receipts@recievr.com");
+      return { smtpUrl, from };
+    })(),
+    feeMinCents: (() => {
+      const v = env.RECIEVR_FEE_MIN_CENTS;
+      if (v === undefined || v === "") return null;
+      if (!/^\d{1,4}$/.test(v)) throw new Error("RECIEVR_FEE_MIN_CENTS must be whole cents, 0 to 9999");
+      return Number(v);
+    })(),
   };
 }
 
@@ -343,6 +365,7 @@ export function engineSettings(cfg: Config): Pick<EngineConfig, "pepper" | "chec
     sandbox: cfg.sandbox,
     ...cfg.limits,
     ...(cfg.siteUrl ? { siteUrl: cfg.siteUrl } : {}),
+    ...(cfg.feeMinCents !== null ? { feeMinCents: cfg.feeMinCents } : {}),
     ...(cfg.sandbox ? { forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0 } : cfg.forwardDelaySeconds ? { forwardDelayMinSeconds: cfg.forwardDelaySeconds[0], forwardDelayMaxSeconds: cfg.forwardDelaySeconds[1] } : {}),
   };
 }

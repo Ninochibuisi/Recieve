@@ -231,7 +231,7 @@ A checkout paid through the tunnel has its own one-time payment address, made by
   "payout_address": "0x...", "token": "0x..." }
 ```
 
-From your payout wallet, call `rescue((ref, payout_address, token), coin)` on `factory`. The coin goes to your payout address, less the 0.5% fee. Nobody else can call it. Checkouts paid without the tunnel have `"forwarder": null`.
+From your payout wallet, call `rescue((ref, payout_address, token), coin)` on `factory`. The coin goes to your payout address, less the 1% fee. Nobody else can call it. Checkouts paid without the tunnel have `"forwarder": null`.
 
 ### Wallet payments and a new payout address
 

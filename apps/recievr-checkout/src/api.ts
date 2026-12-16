@@ -48,7 +48,12 @@ export type SessionView = {
   receiptInvite?: boolean;
   /** A test checkout: payments are made up and no real money can be sent to it. */
   testMode?: boolean;
+  /** This checkout can email a receipt, on the customer's agreement to `consent`, shown word for word. */
+  receipts?: { consent: string; requested?: ReceiptStatus };
 };
+
+/** Where the customer's receipt goes (masked) and how far it got. */
+export type ReceiptStatus = { to: string; status: "waiting" | "queued" | "sent" | "failed" };
 
 export type QuoteView = {
   id: string;
@@ -105,6 +110,8 @@ export interface CheckoutApi {
   watch(quoteId: string, onProgress: (p: Progress) => void): () => void;
   /** The customer reports a problem; the server checks the chain and answers in plain words. */
   report(input: ReportInput): Promise<ReportAnswer>;
+  /** Asks for an emailed receipt. `consent` must be true: the customer ticked the box. */
+  emailReceipt(email: string, consent: true): Promise<ReceiptStatus>;
   /** One rating, after paying. */
   feedback(rating: number, comment?: string): Promise<void>;
   /** Wallet mode: any token, by contract address. */

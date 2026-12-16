@@ -4,6 +4,7 @@ import type { CheckoutApi, QuoteView, SessionView } from "../api";
 import { BRAND } from "../brand";
 import { useToast } from "../ui/feedback";
 import { CheckIcon, CopyChip, PayButton, ReportLink, TokenGlyph, useCopy } from "../ui/primitives";
+import { EmailReceipt } from "./EmailReceipt";
 import { displayPay, rateLine } from "./Review";
 
 const short = (h: string) => `${h.slice(0, 8)}...${h.slice(-6)}`;
@@ -79,6 +80,7 @@ export function Receipt({ session, quote, txHash, paidAt, embedded, onDone, api,
         </PayButton>
       </div>
 
+      <EmailReceipt session={session} api={api} />
       <Rate api={api} />
       <ReportLink onReport={onReport} label="Something not right with this payment? Tell us" />
 

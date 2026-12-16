@@ -1,6 +1,6 @@
 /**
  * The tunnel contracts on a local chain: money goes from the customer to the
- * merchant, 0.5% to Recievr, and nothing can send it anywhere else.
+ * merchant, 1% to Recievr, and nothing can send it anywhere else.
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -60,9 +60,9 @@ async function world() {
 
 const path = (a: string, b: string) => `0x${a.slice(2)}0001f4${b.slice(2)}` as `0x${string}`;
 
-test("the fee is 0.5% in the contracts' code and matches the server", async () => {
+test("the fee is 1% in the contracts' code and matches the server", async () => {
   const w = await world();
-  assert.equal(FEE_BPS, 50);
+  assert.equal(FEE_BPS, 100);
   assert.equal(await w.c.read<bigint>(Router, w.router, "FEE_BPS"), BigInt(FEE_BPS));
   const impl = await w.c.read<string>(Factory, w.factory, "implementation");
   assert.equal(await w.c.read<bigint>(Forwarder, impl, "FEE_BPS"), BigInt(FEE_BPS));
@@ -76,7 +76,7 @@ test("every contract says who runs it, on chain", async () => {
 
 /* ---------- paying from a wallet ---------- */
 
-test("wallet payment in the merchant's token: 99.5% to the merchant, 0.5% to Recievr, once", async () => {
+test("wallet payment in the merchant's token: 99% to the merchant, 1% to Recievr, once", async () => {
   const w = await world();
   await w.c.must(Token, w.usdc, "mint", [CUSTOMER, USDC(500)], CUSTOMER);
   await w.c.must(Token, w.usdc, "approve", [w.router, USDC(129)], CUSTOMER);
@@ -85,20 +85,20 @@ test("wallet payment in the merchant's token: 99.5% to the merchant, 0.5% to Rec
   assert.equal(data, encodeFunctionData({ abi: Router.abi, functionName: "pay", args: [{ ...p, deadline: BigInt(p.deadline) }] }), "our encoding matches the contract");
   const r = await w.c.raw(CUSTOMER, w.router, data as `0x${string}`);
   assert.ok(r.ok, r.error);
-  assert.equal(await w.bal(w.usdc, MERCHANT), USDC(128.355));
-  assert.equal(await w.bal(w.usdc, TREASURY), USDC(0.645));
+  assert.equal(await w.bal(w.usdc, MERCHANT), USDC(127.71));
+  assert.equal(await w.bal(w.usdc, TREASURY), USDC(1.29));
   assert.equal(await w.bal(w.usdc, w.router), 0n, "the router keeps nothing");
   const ev = events(Router, r.logs).find((e) => e.eventName === "Paid")!;
   assert.equal(ev.args.ref, REF);
-  assert.equal(ev.args.merchantAmount, USDC(128.355));
-  assert.equal(ev.args.feeAmount, USDC(0.645));
+  assert.equal(ev.args.merchantAmount, USDC(127.71));
+  assert.equal(ev.args.feeAmount, USDC(1.29));
   assert.equal(r.logs.find((l) => l.topics[0] === PAID_TOPIC)?.address, w.router.toLowerCase());
   const raw = r.logs.find((l) => l.topics[0] === PAID_TOPIC)!;
   const H = `0x${"ab".repeat(32)}`;
   const parsed = parsePaidLog("arbitrum", { ...raw, blockNumber: "0x10", blockHash: H, transactionHash: `0x${"cd".repeat(32)}`, logIndex: "0x2" }, 0x30, H, true)!;
   assert.deepEqual(
     { ref: parsed.ref, payer: parsed.payer, merchant: parsed.merchant, token: parsed.token, merchantAmount: parsed.merchantAmount, feeAmount: parsed.feeAmount, depth: parsed.depth, canonical: parsed.canonical },
-    { ref: REF, payer: getAddress(CUSTOMER), merchant: getAddress(MERCHANT), token: getAddress(w.usdc), merchantAmount: USDC(128.355), feeAmount: USDC(0.645), depth: 0x20, canonical: true },
+    { ref: REF, payer: getAddress(CUSTOMER), merchant: getAddress(MERCHANT), token: getAddress(w.usdc), merchantAmount: USDC(127.71), feeAmount: USDC(1.29), depth: 0x20, canonical: true },
     "the server reads the router's log exactly",
   );
 
@@ -120,7 +120,7 @@ test("a stranger who copies a checkout's ref can't block the real payment", asyn
   await w.c.must(Token, w.usdc, "approve", [w.router, USDC(129)], CUSTOMER);
   const real = await w.c.raw(CUSTOMER, w.router, encodeRouterPay({ ref: REF, merchant: MERCHANT, token: w.usdc, amount: USDC(129), deadline }) as `0x${string}`);
   assert.ok(real.ok, real.error);
-  assert.equal(await w.bal(w.usdc, MERCHANT), USDC(128.355));
+  assert.equal(await w.bal(w.usdc, MERCHANT), USDC(127.71));
 });
 
 test("wallet payment refuses an expired price and a missing allowance, and moves nothing", async () => {
@@ -153,8 +153,8 @@ test("wallet payment with another coin converts in the same transaction, never b
   assert.equal(data, encodeFunctionData({ abi: Router.abi, functionName: "payWithSwap", args: [{ ...p, deadline: BigInt(p.deadline) }, w.link, 5n * E18, route] }));
   const r = await w.c.raw(CUSTOMER, w.router, data as `0x${string}`);
   assert.ok(r.ok, r.error);
-  assert.equal(await w.bal(w.usdc, MERCHANT), USDC(99.5));
-  assert.equal(await w.bal(w.usdc, TREASURY), USDC(0.5));
+  assert.equal(await w.bal(w.usdc, MERCHANT), USDC(99));
+  assert.equal(await w.bal(w.usdc, TREASURY), USDC(1));
   for (const t of [w.usdc, w.link]) assert.equal(await w.bal(t, w.router), 0n);
   assert.equal(await w.c.read<bigint>(Token, w.link, "allowance", [w.router, w.swap]), 0n, "no allowance is left behind");
 });
@@ -169,7 +169,7 @@ test("wallet payment with the network's own coin", async () => {
   assert.equal((await w.c.raw(CUSTOMER, w.router, data as `0x${string}`, amountIn - 1n)).error, "wrong value");
   const r = await w.c.raw(CUSTOMER, w.router, data as `0x${string}`, amountIn);
   assert.ok(r.ok, r.error);
-  assert.equal(await w.bal(w.usdc, MERCHANT), USDC(128.355));
+  assert.equal(await w.bal(w.usdc, MERCHANT), USDC(127.71));
   assert.equal(await w.c.balance(w.router), 0n);
 });
 
@@ -192,8 +192,8 @@ test("a forwarder address is known before it exists, and only pushes money to it
   assert.equal(data, encodeFunctionData({ abi: Factory.abi, functionName: "flush", args: [intent] }));
   const r = await w.c.raw(STRANGER, w.factory, data as `0x${string}`);
   assert.ok(r.ok, r.error);
-  assert.equal(await w.bal(w.usdc, MERCHANT), USDC(128.355));
-  assert.equal(await w.bal(w.usdc, TREASURY), USDC(0.645));
+  assert.equal(await w.bal(w.usdc, MERCHANT), USDC(127.71));
+  assert.equal(await w.bal(w.usdc, TREASURY), USDC(1.29));
   assert.equal(await w.bal(w.usdc, at), 0n);
   const ev = events(Factory, r.logs).find((e) => e.eventName === "Forwarded")!;
   assert.equal(getAddress(ev.args.forwarder as string), at);
@@ -202,7 +202,7 @@ test("a forwarder address is known before it exists, and only pushes money to it
   // A top-up later goes the same way.
   await w.c.must(Token, w.usdc, "mint", [at, USDC(10)], CUSTOMER);
   assert.ok((await w.c.raw(RELAYER, w.factory, data as `0x${string}`)).ok);
-  assert.equal(await w.bal(w.usdc, MERCHANT), USDC(128.355 + 9.95));
+  assert.equal(await w.bal(w.usdc, MERCHANT), USDC(137.61));
 });
 
 test("nobody can redirect a forwarder: other intents, direct calls and re-initialising all fail", async () => {
@@ -238,8 +238,8 @@ test("another token at a forwarder is converted by the relayer or the merchant, 
 
   const r = await w.c.raw(RELAYER, w.factory, data as `0x${string}`);
   assert.ok(r.ok, r.error);
-  assert.equal(await w.bal(w.usdc, MERCHANT), USDC(99.5));
-  assert.equal(await w.bal(w.usdc, TREASURY), USDC(0.5));
+  assert.equal(await w.bal(w.usdc, MERCHANT), USDC(99));
+  assert.equal(await w.bal(w.usdc, TREASURY), USDC(1));
   assert.equal(await w.bal(w.link, at), 0n);
 });
 
@@ -250,8 +250,8 @@ test("the merchant never depends on Recievr: they can convert, or take a stray t
   await w.c.must(Token, w.link, "mint", [at, 2n * E18], CUSTOMER);
   assert.equal((await w.c.send(Factory, w.factory, "rescue", [intent, w.link], RELAYER)).error, "merchant only");
   await w.c.must(Factory, w.factory, "rescue", [intent, w.link], MERCHANT);
-  assert.equal(await w.bal(w.link, MERCHANT), 2n * E18 - (2n * E18 * 50n) / 10_000n);
-  assert.equal(await w.bal(w.link, TREASURY), (2n * E18 * 50n) / 10_000n);
+  assert.equal(await w.bal(w.link, MERCHANT), 2n * E18 - (2n * E18 * 100n) / 10_000n);
+  assert.equal(await w.bal(w.link, TREASURY), (2n * E18 * 100n) / 10_000n);
 });
 
 test("tokens that return nothing (like USDT) work end to end", async () => {
@@ -260,13 +260,13 @@ test("tokens that return nothing (like USDT) work end to end", async () => {
   const at = forwarderAddress(w.factory, intent);
   await w.c.must(Token, w.usdt, "mint", [at, USDC(129)], CUSTOMER);
   await w.c.must(Factory, w.factory, "flush", [intent], STRANGER);
-  assert.equal(await w.bal(w.usdt, MERCHANT), USDC(128.355));
+  assert.equal(await w.bal(w.usdt, MERCHANT), USDC(127.71));
 
   await w.c.must(Token, w.usdt, "mint", [CUSTOMER, USDC(129)], CUSTOMER);
   await w.c.must(Token, w.usdt, "approve", [w.router, USDC(129)], CUSTOMER);
   const p = { ref: keccak256("0x09"), merchant: MERCHANT, token: w.usdt, amount: USDC(129), deadline: w.c.time() + 60 };
   assert.ok((await w.c.raw(CUSTOMER, w.router, encodeRouterPay(p) as `0x${string}`)).ok);
-  assert.equal(await w.bal(w.usdt, MERCHANT), USDC(128.355 * 2));
+  assert.equal(await w.bal(w.usdt, MERCHANT), USDC(255.42));
 });
 
 test("a stolen relayer key can't sell a customer's coin below the market price", async () => {
@@ -286,7 +286,7 @@ test("a stolen relayer key can't sell a customer's coin below the market price",
   // At a fair price the same relayer call goes through, whatever minimum it names.
   await w.c.must(Swap, w.swap, "setRate", [199n, 10n * 10n ** 12n], CUSTOMER);
   assert.ok((await w.c.raw(RELAYER, w.factory, theft)).ok);
-  assert.equal(await w.bal(w.usdc, MERCHANT), (USDC(99.5) * 9_950n) / 10_000n);
+  assert.equal(await w.bal(w.usdc, MERCHANT), (USDC(99.5) * 9_900n) / 10_000n);
 });
 
 test("the market floor refuses old prices, unknown coins and a network that's down", async () => {

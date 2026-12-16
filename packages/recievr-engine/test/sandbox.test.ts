@@ -28,7 +28,7 @@ test("simulated paid: the same checks, states and webhooks as live, ending with 
   // The money moved on the simulated chain exactly as it would: deposit address emptied, merchant paid less the fee.
   assert.equal(w.chain.balanceOf("arbitrum", usdc.address, s.quote!.depositAddress!), 0n);
   const paid = w.chain.balanceOf("arbitrum", usdc.address, MERCHANT);
-  assert.equal(paid, (s.quote!.payAmount * 9950n) / 10000n);
+  assert.equal(paid, (s.quote!.payAmount * 9900n) / 10000n);
   assert.equal(w.chain.balanceOf("arbitrum", usdc.address, HOT), s.quote!.payAmount - paid, "the fee stays in the wallet");
 });
 

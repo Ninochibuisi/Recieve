@@ -15,7 +15,7 @@ import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { CHAINS, FEE_LEVEL, NATIVE, VERIFIED_TOKENS, confirmationsFor, etaSeconds, isCheckoutChain, isSameToken, settlementAsset, take, BoundedMap, clientKeys, type Bucket, type ChainId, type Token } from "@recievr/core";
 import type { LivePrices } from "@recievr/chain";
-import { EngineError, REPORT_CATEGORIES, SIMULATED_OUTCOMES, type CheckoutView, type RecievrEngine, type PayoutService, type ReportCategory, type SandboxSimulator, type Session, type SimulatedOutcome } from "@recievr/engine";
+import { EngineError, RECEIPT_CONSENT, REPORT_CATEGORIES, SIMULATED_OUTCOMES, type CheckoutView, type RecievrEngine, type PayoutService, type ReportCategory, type SandboxSimulator, type Session, type SimulatedOutcome } from "@recievr/engine";
 
 export type ServerDeps = {
   /** What stops this process taking traffic right now; empty when ready. */
@@ -341,6 +341,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       ...(deps.engine.livemode ? {} : { testMode: true }),
       ...(v.poweredBy ? { poweredBy: v.poweredBy } : {}),
       ...(v.poweredBy && v.receiptInvite ? { receiptInvite: true } : {}),
+      // Emailed receipts: offered with the exact promise the customer agrees to.
+      ...(v.receipts ? { receipts: { consent: RECEIPT_CONSENT, ...(v.receipt ? { requested: v.receipt } : {}) } } : {}),
     };
   });
 
@@ -409,6 +411,11 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       });
     },
   );
+  app.post("/v1/checkout/receipt", { schema: { body: S.obj({ email: { type: "string", minLength: 3, maxLength: 120 }, consent: { type: "boolean", const: true } }, ["email", "consent"]) } }, async (req) => {
+    const b = req.body as { email: string; consent: boolean };
+    const v = await deps.engine.requestReceipt(checkoutToken(req), { email: b.email, consent: b.consent });
+    return { receipt: v.receipt ?? null };
+  });
   app.post("/v1/checkout/feedback", { schema: { body: S.obj({ rating: { type: "integer", minimum: 1, maximum: 5 }, comment: { type: "string", maxLength: 500 } }, ["rating"]) } }, async (req) => {
     const b = req.body as { rating: number; comment?: string };
     return deps.engine.leaveFeedback(checkoutToken(req), { rating: b.rating, ...(b.comment ? { comment: b.comment } : {}) });
