@@ -23,6 +23,7 @@
  *    live in Postgres so every server shares them. Sessions live in memory,
  *    are stored as hashes and end after 30 idle minutes or 12 hours.
  */
+import type { Mail } from "./email.js";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   generateAuthenticationOptions,
@@ -222,7 +223,8 @@ export async function resetBackup(store: OwnerStore, email: string): Promise<{ t
 /* ---------- alerts ---------- */
 
 export interface Notifier {
-  send(to: string[], subject: string, text: string): Promise<void>;
+  /** `mail` sets the HTML layout; without it the layout is built from the subject and text. */
+  send(to: string[], subject: string, text: string, mail?: Mail): Promise<void>;
 }
 export const NO_ALERTS: Notifier = { send: async () => {} };
 
