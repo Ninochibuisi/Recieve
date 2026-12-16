@@ -292,7 +292,7 @@ async function main(argv: string[]): Promise<number> {
     } as Partial<EnginePorts>,
     { get: (t, k) => (k in t ? t[k as keyof typeof t] : deny) },
   ) as EnginePorts;
-  const engine = new RecievrEngine(ports, { pepper: cfg.pepper, checkoutBase: cfg.checkoutOrigin, routers: cfg.routers, hotWallets: cfg.hotWallets, livemode: cfg.production }, rt.store);
+  const engine = new RecievrEngine(ports, { pepper: cfg.pepper, checkoutBase: cfg.checkoutOrigin, routers: cfg.routers, hotWallets: cfg.hotWallets, livemode: cfg.livemode }, rt.store);
   if (!rt.encrypted) console.error("note: records are not encrypted at rest (set RECIEVR_DATA_KEY)");
 
   if (cmd === "add") {
