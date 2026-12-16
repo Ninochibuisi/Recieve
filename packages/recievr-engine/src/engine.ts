@@ -1620,7 +1620,9 @@ export class RecievrEngine {
     const id = this.ports.random.id("fwd");
     let plan: ForwardPlan;
     try {
-      plan = planForward(id, { ...m.settlement, address: first.payTo ?? m.settlement.address }, total, this.cfg.feeBps, now);
+      // Test mode never waits on a new payout address, whichever way the project was added and whenever.
+      const unheld = this.cfg.sandbox && !this.cfg.livemode ? { confirmedAt: new Date(0) } : {};
+      plan = planForward(id, { ...m.settlement, address: first.payTo ?? m.settlement.address, ...unheld }, total, this.cfg.feeBps, now);
     } catch (err) {
       const note = err instanceof SettlementError && (err.code === "ADDRESS_LOCKED" || err.code === "TEST_TRANSFER_NEEDED") ? `forward waiting: ${err.code}` : `forward not planned: ${err instanceof Error ? err.message : String(err)}`;
       for (const s of group) await this.mutate(s.id, (x) => noteOnce(x, note));

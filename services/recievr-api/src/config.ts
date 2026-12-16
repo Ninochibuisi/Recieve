@@ -5,7 +5,11 @@
  */
 import { HDKey } from "@scure/bip32";
 import { mnemonicToSeedSync } from "@scure/bip39";
-import { isValidPayoutAddress, type ChainId } from "@recievr/core";
+import { CHAINS, isValidPayoutAddress, type ChainId } from "@recievr/core";
+import type { EngineConfig } from "@recievr/engine";
+
+/** The shared wallet test mode uses on a network that has none set: a public test address that never holds real money. */
+export const SANDBOX_SHARED_WALLET = "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65";
 
 export type Config = {
   production: boolean;
@@ -163,6 +167,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (env.RECIEVR_DEV_WEBHOOK_SINK || env.RECIEVR_DEV_CLOCK_OFFSET_MS) problems.push("RECIEVR_DEV_WEBHOOK_SINK and RECIEVR_DEV_CLOCK_OFFSET_MS are for rehearsals only; remove them");
   }
   if (problems.length) throw new Error(`refusing to start:\n - ${problems.join("\n - ")}`);
+  if (sandbox) {
+    // Test mode moves nothing real: a network that receives payments but has no shared wallet set uses a
+    // made-up one, so a simulated payout always has a sender. (It is a public test address; nothing is sent.)
+    for (const c of Object.keys(xpubs) as ChainId[]) if (!hotWallets[c] && CHAINS[c].family === "evm") hotWallets = { ...hotWallets, [c]: SANDBOX_SHARED_WALLET };
+  }
   if (!production) {
     if (pepper.length < 32) pepper = "dev-only-pepper-not-secret-0123456789abcdef";
     if (Object.keys(xpubs).length === 0) {
@@ -317,4 +326,23 @@ export function witnessProblems(chains: ChainId[], main: Partial<Record<ChainId,
     if (shared.length) out.push(`${c}: the second provider must be a different company from the main nodes (both use ${shared.join(", ")})`);
   }
   return out;
+}
+
+/**
+ * The engine settings that follow from this server's configuration. The server and the owner's
+ * command-line tool both build their engine from here, so a project added from the command line
+ * gets the same rules as one added over HTTP (in test mode: no wait on a new payout address).
+ */
+export function engineSettings(cfg: Config): Pick<EngineConfig, "pepper" | "checkoutBase" | "routers" | "hotWallets"> & Partial<EngineConfig> {
+  return {
+    pepper: cfg.pepper,
+    checkoutBase: cfg.checkoutOrigin,
+    routers: cfg.routers,
+    hotWallets: cfg.hotWallets,
+    livemode: cfg.livemode,
+    sandbox: cfg.sandbox,
+    ...cfg.limits,
+    ...(cfg.siteUrl ? { siteUrl: cfg.siteUrl } : {}),
+    ...(cfg.sandbox ? { forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0 } : cfg.forwardDelaySeconds ? { forwardDelayMinSeconds: cfg.forwardDelaySeconds[0], forwardDelayMaxSeconds: cfg.forwardDelaySeconds[1] } : {}),
+  };
 }

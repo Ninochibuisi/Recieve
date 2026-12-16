@@ -41,7 +41,7 @@ Recievr itself never holds a private key. Your server never talks to the signer;
 
 ## Quickstart
 
-You need a project on a Recievr server. The server owner creates it in the owner dashboard or with `pnpm recievr projects add` and gives you two values, shown once:
+You need a project on a Recievr server. On recievr.com you can make one yourself: sign up at https://app.recievr.com with your email and a passkey, create a project, and copy its test keys. Nobody has to approve that, and going live comes later, from the same dashboard. On a server you run yourself, the owner creates the project in the owner dashboard or with `pnpm recievr projects add`. Either way you get two values, shown once:
 
 - an **API key** (`rcsk_test_...` for the sandbox, `rcsk_live_...` for real money)
 - a **webhook secret** (`whsec_...`)
@@ -212,7 +212,7 @@ Returns `201`:
 
 | Field | Meaning |
 | --- | --- |
-| `id` | The checkout id, `sess_...` (or `cs_test_...` links in the sandbox) |
+| `id` | The checkout id, `sess_...`, in the sandbox too. (Only the browser token, `client_token`, starts with `cs_test_` in the sandbox and `cs_` live.) |
 | `checkout_url` | Send the customer here |
 | `client_token` | The token the hosted page uses; you don't normally need it |
 | `expires_at` | When the checkout closes (60 minutes) |
@@ -339,6 +339,8 @@ The SDK returns `camelCase` fields and throws `RecievrError` with `code`, `statu
 | --- | --- |
 | `GET /healthz` | The process is up: `{ "ok": true }` |
 | `GET /readyz` | `200` when it can serve, `503 { "ok": false, "problems": [...] }` when it can't. Use it for the load balancer |
+
+On `pay.recievr.com` (and any server behind the gateway) a request without a key, health checks included, goes to the live server. To check the sandbox, ask its own address, not the shared one.
 
 ## Webhooks
 
@@ -468,8 +470,10 @@ const checkout = await recievr.sessions.create({ amountCents: 4900, reference: "
 const s = await recievr.test.simulate(checkout.id, "paid"); // s.state === "settled"
 ```
 
+On recievr.com, send it to `https://pay.recievr.com` with your test key: the gateway passes test keys to the sandbox.
+
 ```bash
-curl -X POST https://sandbox.example.com/v1/test/sessions/$SESSION_ID/simulate \
+curl -X POST https://pay.recievr.com/v1/test/sessions/$SESSION_ID/simulate \
   -H "Authorization: Bearer $RECIEVR_API_KEY" -H "Content-Type: application/json" \
   -d '{"outcome": "underpaid"}'
 ```
@@ -498,12 +502,12 @@ pnpm recievr data-key new --id k1        # put it in RECIEVR_DATA_KEY; keep a co
 pnpm recievr owner add --email you@example.com
 pnpm recievr projects add --name "My shop" --domain shop.example.com \
   --webhook https://shop.example.com/api/recievr --origin https://shop.example.com \
-  --settle arbitrum:USDC:0xYourWallet
+  --settle arbitrum:USDC:0xYourWallet --settle-xpub xpub...
 
 NODE_ENV=production pnpm --filter @recievr/api start
 ```
 
-`projects add` prints the API key and webhook secret once. Other useful commands: `pnpm recievr projects list`, `pnpm recievr projects rotate-key <id>`, `pnpm recievr migrate`, `pnpm recievr backup`, `pnpm recievr ledger head`.
+`projects add` prints the API key and webhook secret once. On a live server each payment goes to a fresh address of the project's by default, so give `--settle-xpub` with the extended public key of the project's wallet. To pay everything to the one address in `--settle` instead, add `--single-address`, knowing that anyone who pays the project once can then see its other payments. A sandbox takes a single address without either. Other useful commands: `pnpm recievr projects list`, `pnpm recievr projects rotate-key <id>`, `pnpm recievr migrate`, `pnpm recievr backup`, `pnpm recievr ledger head`.
 
 The API listens on `PORT` (8787). The owner dashboard listens on `127.0.0.1:8788` behind a reverse proxy on a private subdomain, with passkey sign-in only. Production setup, operations and security are in `docs/recievr-production.md`, `docs/recievr-operations.md` and `docs/recievr-security.md`.
 
@@ -545,7 +549,7 @@ All settings start with `RECIEVR_`. The full annotated list is `services/recievr
 | `RECIEVR_PRIVATE_WATCH` | | `1` (default) keeps Recievr's addresses private from node providers |
 | `RECIEVR_XPUB_<CHAIN>` | Per chain | Public key for deposit addresses. Printed by the signer; a private key is refused |
 | `RECIEVR_VAULT_XPUB_<CHAIN>` | Production, per chain with a hot wallet | Public key of the company-wallet branch. Printed by the signer |
-| `RECIEVR_HOT_<CHAIN>` | | The signer's sending address for balance payouts. Printed by the signer |
+| `RECIEVR_HOT_<CHAIN>` | | The signer's sending address for balance payouts. Printed by the signer. In production it needs `RECIEVR_VAULT_XPUB_<CHAIN>` for the same chain, or the server refuses to start. A sandbox with neither set uses a made-up test address, since it sends nothing |
 | `RECIEVR_ROUTER_<CHAIN>` | | Router contract for wallet payments; empty until the audited router is deployed |
 | `RECIEVR_TUNNEL_FACTORY_<CHAIN>` | | One-time forwarder factory; empty until deployed |
 | `RECIEVR_TREASURY_<CHAIN>` | Live, per chain with a contract | Where Recievr's fees go: a multisig, never the hot wallet |

@@ -106,3 +106,28 @@ test("sandbox stablecoins hold their dollar without live price feeds; other coin
   assert.equal(await t.facts("arbitrum", "native"), null, "ETH goes to the live checks");
   assert.deepEqual(calls, ["native"]);
 });
+
+test("with each project's own company wallet, paid and overpaid still settle, sent from that wallet", async () => {
+  for (const outcome of ["paid", "overpaid"] as const) {
+    const w = await sandboxWorld({ vaults: true });
+    const p = await w.project();
+    const c = await w.checkout(p.apiKey);
+    const s = await w.sim.simulate(p.apiKey, c.id, outcome);
+    assert.equal(s.state, "settled", outcome);
+    assert.deepEqual(w.events(), ["checkout.session.completed", "payout.settled"], outcome);
+    assert.ok(s.forward?.plan?.from && s.forward.plan.from.toLowerCase() !== HOT.toLowerCase(), "sent from the project's own wallet");
+    assert.ok(w.chain.balanceOf("arbitrum", usdc.address, MERCHANT) > 0n);
+  }
+});
+
+test("a project added by a tool whose engine isn't marked as the sandbox still settles in the sandbox", async () => {
+  // Before the fix, the owner's command-line tool registered projects without the sandbox flag, so a new
+  // payout address got the 24-hour hold meant for real money and every test payment sat in forwarding.
+  const w = await sandboxWorld({ vaults: true });
+  const tool = new RecievrEngine(w.ports, { pepper: "p".repeat(40), checkoutBase: "https://pay.sandbox.test", routers: {}, hotWallets: { arbitrum: HOT } }, w.store);
+  const p = await tool.registerMerchant({ name: "Northwind Audio", domain: "northwind.example", webhookUrl: "https://northwind.example/hooks", allowedOrigins: ["https://northwind.example"], settlement: { chain: "arbitrum", symbol: "USDC", address: MERCHANT } });
+  const c = await w.checkout(p.apiKey);
+  const s = await w.sim.simulate(p.apiKey, c.id, "paid");
+  assert.equal(s.state, "settled");
+  assert.ok(w.events().includes("payout.settled"));
+});

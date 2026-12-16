@@ -4,7 +4,7 @@ Recievr is a crypto checkout any business can add to its product. A customer pay
 
 Senfive is the first merchant. Recievr is built as its own product in this repo and depends on nothing Senfive-specific.
 
-**Today it runs in owner mode:** one Recievr server you own, with each of your sites as a project, added on the server with `pnpm recievr projects add`. Nobody can sign up over the internet. How to plug it into a project: [`docs/recievr-integrate.md`](recievr-integrate.md). How tokens are converted: [`docs/recievr-settlement.md`](recievr-settlement.md). What stays private: [`docs/recievr-privacy.md`](recievr-privacy.md). Sandbox, merchant accounts, abuse protection, the landing page and future products: [`docs/recievr-platform-plan.md`](recievr-platform-plan.md), with the research behind it in [`docs/recievr-research.md`](recievr-research.md).
+**Today it runs in owner mode:** one Recievr server you own, with each of your sites as a project, added on the server with `pnpm recievr projects add`. Anyone can also sign up at the merchant dashboard and start in test mode; going live is by invitation. How to plug it into a project: [`docs/recievr-integrate.md`](recievr-integrate.md). How tokens are converted: [`docs/recievr-settlement.md`](recievr-settlement.md). What stays private: [`docs/recievr-privacy.md`](recievr-privacy.md). Sandbox, merchant accounts, abuse protection, the landing page and future products: [`docs/recievr-platform-plan.md`](recievr-platform-plan.md), with the research behind it in [`docs/recievr-research.md`](recievr-research.md).
 
 ## What is built
 

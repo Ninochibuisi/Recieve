@@ -20,7 +20,7 @@ import { buildAppServer } from "./app-server.js";
 import { Accounts, AccountStore } from "./accounts.js";
 import { NO_ALERTS, OwnerAuth } from "./owner.js";
 import { smtpNotifier } from "./alerts.js";
-import { loadConfig, parseAnchor, witnessProblems } from "./config.js";
+import { engineSettings, loadConfig, parseAnchor, witnessProblems } from "./config.js";
 import { buildServer } from "./server.js";
 
 async function main() {
@@ -184,7 +184,8 @@ async function main() {
     decoyKeyIds: cfg.decoyKeyIds,
     onDecoy: (keyId) => void outflows.pause(`a decoy API key (${keyId}) was used: a key has leaked from wherever it was planted`, "decoy key"),
     onEvent: (m, type, data) => alarms.event(m, type, data),
-    pepper: cfg.pepper, checkoutBase: cfg.checkoutOrigin, routers: cfg.routers, hotWallets: cfg.hotWallets, livemode: cfg.livemode, sandbox: cfg.sandbox, ...cfg.limits, ...(cfg.siteUrl ? { siteUrl: cfg.siteUrl } : {}), ...(cfg.sandbox ? { forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0 } : cfg.forwardDelaySeconds ? { forwardDelayMinSeconds: cfg.forwardDelaySeconds[0], forwardDelayMaxSeconds: cfg.forwardDelaySeconds[1] } : {}) }, store);
+    ...engineSettings(cfg),
+  }, store);
   const payouts = new PayoutService(engine, ports, store, payoutStore, { pepper: cfg.pepper, hotWallets: cfg.hotWallets, onEvent: (m, type, data) => alarms.event(m, type, data), onUnusual: (u) => alarms.unusualPayout(u) });
 
   /* ---------- revenue: Recievr's fees, recorded per payment and moved to the treasury ---------- */

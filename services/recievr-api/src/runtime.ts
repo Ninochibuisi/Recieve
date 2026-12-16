@@ -36,12 +36,12 @@ export function pgClient(url: string): SqlClient & { end(): Promise<void> } {
   return { ...wrap(pool), end: () => pool.end() };
 }
 
-export function pgliteClient(db: PGlite): SqlClient {
+export function pgliteClient(db: PGlite): SqlClient & { end(): Promise<void> } {
   const wrap = (q: Pick<PGlite, "query">): SqlClient => ({
     query: (text, params) => q.query(text, params ?? []) as never,
     transaction: (fn) => db.transaction((tx) => fn(wrap(tx as unknown as PGlite))),
   });
-  return wrap(db);
+  return { ...wrap(db), end: () => db.close() };
 }
 
 /** Which kind of server a database belongs to. Recorded on first start; never changes after. */

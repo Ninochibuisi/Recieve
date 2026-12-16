@@ -4,7 +4,7 @@
  *
  *   pnpm recievr projects add --name "Senfive" --domain senfive.com \
  *     --webhook https://senfive.com/api/recievr --origin https://senfive.com \
- *     --settle arbitrum:USDC:0xYourWallet [--settle-xpub xpub...]
+ *     --settle arbitrum:USDC:0xYourWallet [--settle-xpub xpub... | --single-address]
  *   pnpm recievr projects list
  *   pnpm recievr projects rotate-key <project id>
  *   pnpm recievr data-key new
@@ -26,7 +26,7 @@ import { AesGcmSealer, RecievrEngine, RevenueService, SqlPayoutStore, SqlRevenue
 import { RefusingSigner } from "./adapters.js";
 import { doctor } from "./doctor.js";
 import { backup, parseBackupKeys, restore } from "./backup.js";
-import { loadConfig, parseAnchor } from "./config.js";
+import { engineSettings, loadConfig, parseAnchor } from "./config.js";
 import { AccountStore } from "./accounts.js";
 import { openRuntime, pgClient, withMigrationLock } from "./runtime.js";
 import { addOwner, newEnrollLink, resetBackup } from "./owner.js";
@@ -34,7 +34,7 @@ import { addOwner, newEnrollLink, resetBackup } from "./owner.js";
 const USAGE = `usage:
   recievr doctor                               checks every production setting against the database and chains
   recievr projects add --name <name> --domain <domain> --webhook <https url> --origin <https origin> [--origin ...]
-                       --settle <chain>:<USDC|USDT>:<address> [--settle-xpub <xpub>]
+                       --settle <chain>:<USDC|USDT>:<address> [--settle-xpub <xpub> | --single-address]
   recievr projects list
   recievr projects rotate-key <project id>
   recievr data-key new [--id k2]
@@ -279,6 +279,7 @@ async function main(argv: string[]): Promise<number> {
 
   const cfg = loadConfig();
   const rt = await openRuntime(cfg);
+  const OPTIONAL_PORTS = new Set<PropertyKey>(["payTo", "checkXpub", "vaults", "tunnel", "txLookup"]);
   const deny = () => {
     throw new Error("not available in the owner tool");
   };
@@ -290,9 +291,10 @@ async function main(argv: string[]): Promise<number> {
       checkXpub: rt.checkXpub,
       ...(rt.vaults ? { vaults: rt.vaults } : {}),
     } as Partial<EnginePorts>,
-    { get: (t, k) => (k in t ? t[k as keyof typeof t] : deny) },
+    // An optional port the tool doesn't have is absent, as the engine expects; any other refuses when used.
+    { get: (t, k) => (k in t ? t[k as keyof typeof t] : OPTIONAL_PORTS.has(k) ? undefined : deny) },
   ) as EnginePorts;
-  const engine = new RecievrEngine(ports, { pepper: cfg.pepper, checkoutBase: cfg.checkoutOrigin, routers: cfg.routers, hotWallets: cfg.hotWallets, livemode: cfg.livemode }, rt.store);
+  const engine = new RecievrEngine(ports, engineSettings(cfg), rt.store);
   if (!rt.encrypted) console.error("note: records are not encrypted at rest (set RECIEVR_DATA_KEY)");
 
   if (cmd === "add") {
@@ -305,6 +307,7 @@ async function main(argv: string[]): Promise<number> {
         origin: { type: "string", multiple: true },
         settle: { type: "string" },
         "settle-xpub": { type: "string" },
+        "single-address": { type: "boolean" },
       },
     });
     const [chain, symbol, address] = (values.settle ?? "").split(":");
@@ -319,6 +322,7 @@ async function main(argv: string[]): Promise<number> {
       allowedOrigins: values.origin,
       settlement: { chain: chain as ChainId, symbol, address },
       ...(values["settle-xpub"] ? { settlementXpub: values["settle-xpub"] } : {}),
+      ...(values["single-address"] ? { singleAddress: true } : {}),
     });
     console.log(`project   ${r.merchant.id}  ${r.merchant.name} (${r.merchant.domain})`);
     console.log(`settles   ${symbol} on ${chain} to ${r.merchant.settlementXpub ? "a fresh address of yours for every payment" : r.merchant.settlement.address}`);
