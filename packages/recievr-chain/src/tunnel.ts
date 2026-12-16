@@ -1,6 +1,6 @@
 /**
  * Talking to the tunnel contracts (packages/recievr-contracts): payments go
- * straight from the customer to the merchant, with Recievr's fixed 0.5% fee
+ * straight from the customer to the merchant, with Recievr's fixed 1% fee
  * split off on chain. Recievr never holds the money.
  *
  *  - Wallet payments: the customer's own transaction calls the router.
