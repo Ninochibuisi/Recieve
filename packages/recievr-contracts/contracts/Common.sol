@@ -51,9 +51,9 @@ library SafeToken {
     }
 }
 
-/// Recievr's fee: 0.5%, fixed in the code. Nobody, Recievr included, can raise it.
+/// Recievr's fee: 1%, fixed in the code. Nobody, Recievr included, can raise it.
 abstract contract RecievrFee {
-    uint256 public constant FEE_BPS = 50;
+    uint256 public constant FEE_BPS = 100;
     /// Who runs this, readable by anyone on the network. A label only: nothing checks it.
     string public constant site = "https://recievr.com";
 

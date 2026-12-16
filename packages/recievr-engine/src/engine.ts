@@ -65,6 +65,10 @@ import {
   transition,
   verifyApiKey,
   FEE_BPS,
+  FEE_MIN_CENTS,
+  formatUnits,
+  feeCents,
+  minFeeUnits,
   LIMITS,
   type AddressScreeningPort,
   type Bucket,
@@ -91,6 +95,7 @@ import {
   isSignerPending,
 } from "@recievr/core";
 import { ConflictError, MemoryStore, encode, type EngineStore, type Outbox } from "./store.js";
+import { RECEIPT_CONSENT_VERSION, RECEIPT_LIMITS, maskEmail, type ReceiptMail, type ReceiptPort, type SessionReceipt } from "./receipts.js";
 import { REPORT_LIMITS, cleanText, isEmail, isTxId, normalizeTx, reportAnswer, type Feedback, type LookedUp, type Report, type ReportCategory, type ReportOutcome } from "./reports.js";
 
 /* ------------------------------------------------------------------ */
@@ -157,6 +162,8 @@ export type EnginePorts = {
    * the nodes can't be reached.
    */
   txLookup?: (chain: ChainId, txHash: string) => Promise<LookedUp[] | null>;
+  /** Emailed receipts. Without it the checkout doesn't offer them. See receipts.ts. */
+  receipts?: ReceiptPort;
 };
 
 export type EngineConfig = {
@@ -180,6 +187,8 @@ export type EngineConfig = {
   /** Recievr hot wallet per chain (deposit mode sweeps and forwards). */
   hotWallets: Partial<Record<ChainId, string>>;
   feeBps: number;
+  /** Smallest fee, in cents, on a payment Recievr pays out itself. Contract payments pay the flat percentage. */
+  feeMinCents: number;
   slippageBps: number;
   /**
    * An address payment in a different dollar stablecoin than the merchant receives (USDT for USDC) is valued
@@ -242,6 +251,7 @@ const dollars = (cents: number) => `$${(cents / 100).toLocaleString("en-US", { m
 
 export const DEFAULT_CONFIG: Omit<EngineConfig, "pepper" | "checkoutBase" | "routers" | "hotWallets"> = Object.freeze({
   feeBps: FEE_BPS,
+  feeMinCents: FEE_MIN_CENTS,
   referralShareBps: 2_000,
   referralMonths: 12,
   slippageBps: 50,
@@ -353,6 +363,8 @@ export type Session = {
   reports?: Report[];
   /** How the customer rated paying, once, after it's done. */
   feedback?: Feedback;
+  /** The customer asked for an emailed receipt. The address is kept only until it is sent. */
+  receipt?: SessionReceipt;
 };
 
 /** A report a person still has to look at. */
@@ -394,6 +406,10 @@ export type CheckoutView = {
   payment?: { txHash: string; chain: ChainId };
   /** Set while the session is short: what has arrived and what is still missing. */
   short?: { receivedCents: number; missingCents: number };
+  /** This server can email a receipt. */
+  receipts?: boolean;
+  /** The customer asked for one: where it goes (masked) and how far it got. */
+  receipt?: { to: string; status: "waiting" | "queued" | "sent" | "failed" };
 };
 
 /* ------------------------------------------------------------------ */
@@ -505,8 +521,8 @@ export class RecievrEngine {
       until?.setUTCMonth(until.getUTCMonth() + this.cfg.referralMonths);
       const settled = (await this.store.sessionsFor(r.id, 10_000)).filter((s) => s.state === "settled" && (!until || s.createdAt < until));
       const settledCents = settled.reduce((a, s) => a + s.amountCents, 0);
-      const feeCents = Math.floor((settledCents * this.cfg.feeBps) / 10_000);
-      projects.push({ id: r.id, name: r.name, joined: joined?.toISOString() ?? null, settledCents, feeCents, earnedCents: Math.floor((feeCents * this.cfg.referralShareBps) / 10_000) });
+      const fees = settled.reduce((a, s) => a + feeCents(s.amountCents, this.cfg.feeBps, this.cfg.feeMinCents), 0);
+      projects.push({ id: r.id, name: r.name, joined: joined?.toISOString() ?? null, settledCents, feeCents: fees, earnedCents: Math.floor((fees * this.cfg.referralShareBps) / 10_000) });
     }
     return { code: this.referralCode(m), shareBps: this.cfg.referralShareBps, projects, earnedCents: projects.reduce((a, p) => a + p.earnedCents, 0) };
   }
@@ -631,12 +647,12 @@ export class RecievrEngine {
   }
 
   async webhookDeliveries(merchantId: string): Promise<Outbox[]> {
-    return (await this.store.outboxFor(merchantId)).sort((a, b) => b.event.created - a.event.created).slice(0, 100);
+    return (await this.store.outboxFor(merchantId)).filter((o) => !o.receipt).sort((a, b) => b.event.created - a.event.created).slice(0, 100);
   }
 
   /** Sends a failed or delivered event again, now. */
   async redeliver(merchantId: string, eventId: string): Promise<void> {
-    const o = (await this.store.outboxFor(merchantId)).find((x) => x.id === eventId);
+    const o = (await this.store.outboxFor(merchantId)).find((x) => x.id === eventId && !x.receipt);
     if (!o) throw new EngineError("NOT_FOUND", "no such event");
     await this.store.updateOutbox({ ...o, status: "pending", nextAt: this.ports.clock.now() });
   }
@@ -840,6 +856,8 @@ export class RecievrEngine {
       const received = s.receivedCents ?? 0;
       view.short = { receivedCents: received, missingCents: Math.max(0, s.amountCents - received) };
     }
+    if (this.ports.receipts) view.receipts = true;
+    if (s.receipt) view.receipt = { to: s.receipt.masked, status: s.receipt.sentAt ? "sent" : s.receipt.failedAt ? "failed" : s.receipt.queuedAt ? "queued" : "waiting" };
     return view;
   }
 
@@ -1079,6 +1097,100 @@ export class RecievrEngine {
     });
     if (!s) throw new EngineError("NOT_FOUND", "checkout not found");
     return { ok: true };
+  }
+
+  /**
+   * The customer asks for an emailed receipt and agrees to RECEIPT_CONSENT.
+   * Before the payment is final the address waits in the session; once it is
+   * final (or straight away, if it already is) the receipt is queued.
+   */
+  async requestReceipt(clientToken: string, input: { email: string; consent: boolean }): Promise<CheckoutView> {
+    const id = await this.sessionIdByToken(clientToken);
+    if (!this.ports.receipts) throw new EngineError("INVALID_REQUEST", "Emailed receipts aren't available for this payment.");
+    if (input.consent !== true) throw new EngineError("INVALID_REQUEST", "Please agree to how we use your email first.");
+    const email = (input.email ?? "").trim();
+    if (!isEmail(email)) throw new EngineError("INVALID_REQUEST", "That email address doesn't look right.");
+    this.limit(`receipt:${id}`, RECEIPT_LIMITS);
+    const s = await this.mutate(id, (s) => {
+      if (s.receipt?.queuedAt) throw new EngineError("SESSION_CLOSED", "Your receipt is already on its way.");
+      if (s.state === "refunded" || s.state === "failed" || s.state === "held") throw new EngineError("SESSION_CLOSED", "A receipt isn't available for this payment.");
+      s.receipt = { email, masked: maskEmail(email), consentAt: this.ports.clock.now(), consentVersion: RECEIPT_CONSENT_VERSION };
+      if (DONE_STATES.has(s.state)) this.queueReceipt(s);
+    });
+    if (!s) throw new EngineError("NOT_FOUND", "checkout not found");
+    return this.view(s);
+  }
+
+  /** Moves the address out of the session into one outbox entry. Only while the session is being changed. */
+  private queueReceipt(s: Session): void {
+    const r = s.receipt;
+    if (!r?.email || r.queuedAt) return;
+    const out = this.pending.get(s);
+    if (!out) throw new Error("a receipt can only be queued while a session is being changed");
+    const now = this.ports.clock.now();
+    const id = this.ports.random.id("rcpt");
+    out.push({
+      id,
+      merchantId: s.merchantId,
+      event: { id, type: "checkout.session.completed", created: Math.floor(now.getTime() / 1000), livemode: this.cfg.livemode, data: { session_id: s.id } },
+      receipt: { to: r.email },
+      attempts: 0,
+      nextAt: now,
+      status: "pending",
+    });
+    delete r.email;
+    r.queuedAt = now;
+  }
+
+  /** Sends one queued receipt; the address is wiped from the entry whether it was sent or given up. */
+  private async deliverReceipt(o: Outbox, now: Date): Promise<void> {
+    const to = o.receipt?.to;
+    const sid = String(o.event.data.session_id ?? "");
+    const s = sid ? (await this.store.getSession(sid))?.value : undefined;
+    const m = s ? await this.store.getMerchant(s.merchantId) : null;
+    let sent = false;
+    if (!to || !s || !m || !this.ports.receipts) o.lastError = "nothing to send";
+    else {
+      sent = await this.ports.receipts.send(this.receiptMail(to, s, m)).catch(() => false);
+      if (!sent) o.lastError = "mail server refused or unreachable";
+    }
+    o.attempts++;
+    if (sent) {
+      o.status = "delivered";
+      delete o.lastError;
+    } else {
+      const next = to && s && m ? nextWebhookAttempt(o.attempts, now, this.ports.random.float()) : null;
+      if (next) o.nextAt = next;
+      else o.status = "dead";
+    }
+    if (o.status !== "pending") o.receipt = { to: "" };
+    await this.store.updateOutbox(o);
+    if (s && o.status !== "pending") {
+      await this.mutate(s.id, (x) => {
+        if (!x.receipt) return false;
+        if (sent) x.receipt.sentAt = now;
+        else x.receipt.failedAt = now;
+      });
+    }
+  }
+
+  private receiptMail(to: string, s: Session, m: Merchant): ReceiptMail {
+    const paidAt = [...s.history].reverse().find((h) => DONE_STATES.has(h.state))?.at ?? this.ports.clock.now();
+    const chain = s.payment?.chain ?? s.quote?.token.chain;
+    return {
+      to,
+      receiptId: s.id.replace(/^sess_/, "").toUpperCase(),
+      merchantName: m.name,
+      merchantDomain: m.domain,
+      reference: s.reference,
+      amountCents: s.amountCents,
+      paidAt: new Date(paidAt),
+      ...(s.quote ? { paidWith: { amount: formatUnits(s.quote.payAmount, s.quote.token.decimals, 6), symbol: s.quote.token.symbol, chainName: CHAINS[s.quote.token.chain].name } } : {}),
+      ...(s.payment?.txHash ? { txHash: s.payment.txHash } : {}),
+      ...(chain ? { chain } : {}),
+      testMode: !this.cfg.livemode,
+      ...(this.cfg.siteUrl && m.receiptInvite !== false ? { invite: `${this.cfg.siteUrl.replace(/\/+$/, "")}/?ref=${this.referralCode(m)}` } : {}),
+    };
   }
 
   /** Staff: reports a person still has to look at, newest first. */
@@ -1536,6 +1648,11 @@ export class RecievrEngine {
     return shared ? { address: shared } : null;
   }
 
+  /** The fee on a payment Recievr pays out itself: the percentage, or the minimum when that is more. */
+  private payoutSplit(s: Session, gross: bigint) {
+    return splitFee(gross, this.cfg.feeBps, minFeeUnits(s.settlementToken, this.cfg.feeMinCents));
+  }
+
   private forwardDelayMs(): number {
     const lo = this.cfg.forwardDelayMinSeconds;
     const hi = Math.max(lo, this.cfg.forwardDelayMaxSeconds);
@@ -1615,7 +1732,7 @@ export class RecievrEngine {
 
   private async formBatch(m: Merchant, group: Session[], now: Date): Promise<void> {
     const first = group[0] as Session;
-    const parts = group.map((s) => splitFee(s.conversion?.realizedOut as bigint, this.cfg.feeBps));
+    const parts = group.map((s) => this.payoutSplit(s, s.conversion?.realizedOut as bigint));
     const total = group.reduce((sum, s) => sum + (s.conversion?.realizedOut as bigint), 0n);
     const id = this.ports.random.id("fwd");
     let plan: ForwardPlan;
@@ -1668,7 +1785,7 @@ export class RecievrEngine {
         continue;
       }
       // Recorded before a restart cut the batch short: finish recording it.
-      const share = splitFee(x.conversion.realizedOut, this.cfg.feeBps);
+      const share = this.payoutSplit(x, x.conversion.realizedOut);
       await this.mutate(id, (y) => {
         if (y.state !== "forwarding" || !y.forward || y.forward.plan) return false;
         y.forward.plan = plan;
@@ -1755,11 +1872,17 @@ export class RecievrEngine {
     const out = this.pending.get(s);
     if (!out) throw new Error("events can only be raised while a session is being changed");
     out.push({ id: event.id, merchantId: s.merchantId, event, attempts: 0, nextAt: now, status: "pending" });
+    // The payment is final: the customer's receipt goes out with the merchant's webhook.
+    if (type === "checkout.session.completed") this.queueReceipt(s);
   }
 
   private async deliverWebhooks(): Promise<void> {
     const now = this.ports.clock.now();
     for (const o of await this.store.claimOutbox(now, 200, 60_000)) {
+      if (o.receipt) {
+        await this.deliverReceipt(o, now);
+        continue;
+      }
       const m = await this.store.getMerchant(o.merchantId);
       if (!m) continue;
       const body = JSON.stringify(o.event);
@@ -1799,8 +1922,8 @@ export class RecievrEngine {
   }
 
   /** Events for a merchant, newest last. For the merchant dashboard and tests. */
-  webhookLog(merchantId: string): Promise<Outbox[]> {
-    return this.store.outboxFor(merchantId);
+  async webhookLog(merchantId: string): Promise<Outbox[]> {
+    return (await this.store.outboxFor(merchantId)).filter((o) => !o.receipt);
   }
 
   /** Origins a session's merchant registered: the only pages allowed to embed its checkout. */

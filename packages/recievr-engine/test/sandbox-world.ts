@@ -1,11 +1,11 @@
 /** A sandbox engine with the simulated chain and signer, as the hosted sandbox runs it. */
 import { findVerified, type TokenFacts } from "@recievr/core";
-import { MemoryStore, RecievrEngine, SandboxChain, SandboxSimulator, sandboxScreening, type EnginePorts } from "../src/index.js";
+import { MemoryStore, RecievrEngine, SandboxChain, SandboxSimulator, sandboxScreening, type EnginePorts, type ReceiptMail } from "../src/index.js";
 
 export const HOT = "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65";
 export const MERCHANT = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8";
 
-export async function sandboxWorld(opts: { sandbox?: boolean; vaults?: boolean } = {}) {
+export async function sandboxWorld(opts: { sandbox?: boolean; vaults?: boolean; receipts?: { sent: ReceiptMail[]; fail?: () => boolean }; siteUrl?: string } = {}) {
   let t = new Date("2026-12-06T12:00:00Z").getTime();
   let n = 0;
   let idx = 0;
@@ -31,10 +31,11 @@ export async function sandboxWorld(opts: { sandbox?: boolean; vaults?: boolean }
     resolver: { resolve: async () => ["93.184.215.14"] },
     webhooks: { post: async (url, _ip, _headers, body) => (sent.push({ url: url.toString(), body }), 200) },
     // Each project's own company wallet, as a server with RECIEVR_VAULT_XPUB_<CHAIN> set gives it.
+    ...(opts.receipts ? { receipts: { send: async (m: ReceiptMail) => (opts.receipts!.fail?.() ? false : (opts.receipts!.sent.push(m), true)) } } : {}),
     ...(opts.vaults ? { vaults: { address: (_c: string, i: number) => `0x${(0xc0ffee000 + i).toString(16).padStart(40, "0")}`, next: async () => ++vaultN } } : {}),
   };
   const store = new MemoryStore();
-  const engine = new RecievrEngine(ports, { pepper: "p".repeat(40), checkoutBase: "https://pay.sandbox.test", routers: {}, hotWallets: { arbitrum: HOT }, sandbox: opts.sandbox ?? true, forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0 }, store);
+  const engine = new RecievrEngine(ports, { pepper: "p".repeat(40), checkoutBase: "https://pay.sandbox.test", routers: {}, hotWallets: { arbitrum: HOT }, sandbox: opts.sandbox ?? true, forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0, ...(opts.siteUrl ? { siteUrl: opts.siteUrl } : {}) }, store);
   const sim = new SandboxSimulator(engine, chain, () => new Date(t));
   const project = async (name = "Northwind Audio") =>
     engine.registerMerchant({ name, domain: "northwind.example", webhookUrl: "https://northwind.example/hooks", allowedOrigins: ["https://northwind.example"], settlement: { chain: "arbitrum", symbol: "USDC", address: MERCHANT } });

@@ -3,6 +3,7 @@
  * the pieces that keep money safe; development fills in clearly marked
  * stand-ins (in-process database, public test keys, a refusing signer).
  */
+import { existsSync } from "node:fs";
 import { HDKey } from "@scure/bip32";
 import { mnemonicToSeedSync } from "@scure/bip39";
 import { CHAINS, isValidPayoutAddress, type ChainId } from "@recievr/core";
@@ -92,6 +93,13 @@ export type Config = {
   dev: { webhookSink: string | null; clockOffsetMs: number };
   signerUrl: string | null;
   signerKey: string | null;
+  /**
+   * Files for mutual TLS with the signer: this server's client certificate
+   * and key, and the authority that signed the signer's certificate
+   * (RECIEVR_SIGNER_CLIENT_CERT, RECIEVR_SIGNER_CLIENT_KEY, RECIEVR_SIGNER_CA).
+   * Required for real money; the signer refuses callers without one.
+   */
+  signerTls: { cert: string; key: string; ca: string } | null;
   blocklistFile: string | null;
   trustProxy: boolean;
   /** Local database folder (single-server mode, no Postgres). */
@@ -107,13 +115,23 @@ export type Config = {
    * subdomain in production, https only); passkeys are bound to its host name.
    * The listener stays on this machine; a reverse proxy serves the origin.
    */
-  admin: { port: number; host: string; origin: string; rpID: string; allowIps: string[]; smtpUrl: string | null; alertFrom: string | null };
+  /** `alertPushUrl` (RECIEVR_ALERT_PUSH_URL): an ntfy topic, Telegram bot or chat webhook that gets every owner alert too. */
+  admin: { port: number; host: string; origin: string; rpID: string; allowIps: string[]; smtpUrl: string | null; alertFrom: string | null; alertPushUrl: string | null };
   /**
    * Merchant dashboard (sign-up and sign-in). Off unless RECIEVR_APP_ORIGIN is
    * set, and only on the sandbox server: new accounts open in test mode.
    * Sign-up codes go out by email through `mailUrl` (SMTP) from `mailFrom`.
    */
   app: { port: number; host: string; origin: string | null; rpID: string | null; mailUrl: string | null; mailFrom: string | null };
+  /**
+   * Emailed receipts for customers who ask for one at checkout. Off unless an
+   * SMTP address and a sender are set: RECIEVR_RECEIPT_SMTP_URL (or the
+   * server's other SMTP setting) and RECIEVR_RECEIPT_FROM, e.g.
+   * "receipts@recievr.com". Each receipt shows the shop's name as the sender.
+   */
+  receipts: { smtpUrl: string; from: string } | null;
+  /** Smallest fee per payment Recievr pays out itself, in cents. RECIEVR_FEE_MIN_CENTS; default 25. */
+  feeMinCents: number | null;
 };
 
 /** RECIEVR_DATA_KEY="k2:<base64 32 bytes>,k1:<base64 32 bytes>": newest first; older keys only read. */
@@ -149,7 +167,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 
   if (sandbox) {
     // The sandbox must never be able to reach real money: no signer, no live contracts.
-    if (env.RECIEVR_SIGNER_URL || env.RECIEVR_SIGNER_KEY) problems.push("the sandbox never talks to a signer: remove RECIEVR_SIGNER_URL and RECIEVR_SIGNER_KEY");
+    if (env.RECIEVR_SIGNER_URL || env.RECIEVR_SIGNER_KEY || env.RECIEVR_SIGNER_CLIENT_CERT) problems.push("the sandbox never talks to a signer: remove RECIEVR_SIGNER_URL, RECIEVR_SIGNER_KEY and the RECIEVR_SIGNER_ certificate files");
     if (Object.keys(per("RECIEVR_ROUTER")).length || Object.keys(per("RECIEVR_TUNNEL_FACTORY")).length) problems.push("the sandbox uses no live contracts: remove RECIEVR_ROUTER_* and RECIEVR_TUNNEL_FACTORY_*");
     if (env.RECIEVR_SANDBOX_CONFIRM !== "no-real-money") problems.push('set RECIEVR_SANDBOX_CONFIRM=no-real-money to confirm this server is the sandbox');
   }
@@ -160,6 +178,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (Object.keys(xpubs).length === 0) problems.push("at least one RECIEVR_XPUB_<CHAIN> is required");
     for (const c of Object.keys(hotWallets)) if (!vaultXpubs[c as ChainId]) problems.push(`RECIEVR_VAULT_XPUB_${c.toUpperCase()} is required so each company has its own wallet on ${c}`);
     if (!sandbox && (!env.RECIEVR_SIGNER_URL || !env.RECIEVR_SIGNER_KEY)) problems.push("RECIEVR_SIGNER_URL and RECIEVR_SIGNER_KEY are required");
+    if (!sandbox) {
+      const files = ["RECIEVR_SIGNER_CLIENT_CERT", "RECIEVR_SIGNER_CLIENT_KEY", "RECIEVR_SIGNER_CA"] as const;
+      const missing = files.filter((k) => !env[k]);
+      if (missing.length) problems.push(`${missing.join(", ")} required: the signer only answers callers with a client certificate`);
+      else for (const k of files) if (!existsSync(env[k]!)) problems.push(`${k}: no file at ${env[k]}`);
+    }
     if (!sandbox && !env.RECIEVR_BLOCKLIST_FILE) problems.push("RECIEVR_BLOCKLIST_FILE is required: a sanctions list of addresses, refreshed at least daily");
     if (!/^https:\/\//.test(env.RECIEVR_CHECKOUT_ORIGIN ?? "")) problems.push("RECIEVR_CHECKOUT_ORIGIN must be an https origin");
     if (!/^https:\/\/[a-z0-9.-]+$/.test(env.RECIEVR_DASHBOARD_ORIGIN ?? "")) problems.push("RECIEVR_DASHBOARD_ORIGIN must be the dashboard's https origin, e.g. https://desk-7k2.recievr.com");
@@ -266,6 +290,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     tunnels: per("RECIEVR_TUNNEL_FACTORY"),
     signerUrl: env.RECIEVR_SIGNER_URL || null,
     signerKey: env.RECIEVR_SIGNER_KEY || null,
+    signerTls:
+      env.RECIEVR_SIGNER_CLIENT_CERT && env.RECIEVR_SIGNER_CLIENT_KEY && env.RECIEVR_SIGNER_CA
+        ? { cert: env.RECIEVR_SIGNER_CLIENT_CERT, key: env.RECIEVR_SIGNER_CLIENT_KEY, ca: env.RECIEVR_SIGNER_CA }
+        : null,
     blocklistFile: env.RECIEVR_BLOCKLIST_FILE || null,
     trustProxy: env.RECIEVR_TRUST_PROXY === "1",
     dataDir: env.RECIEVR_DATA_DIR || null,
@@ -283,6 +311,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         allowIps: (env.RECIEVR_ADMIN_ALLOW_IPS ?? "").split(",").map((x) => x.trim()).filter(Boolean),
         smtpUrl: env.RECIEVR_SMTP_URL || null,
         alertFrom: env.RECIEVR_ALERT_FROM || null,
+        alertPushUrl: env.RECIEVR_ALERT_PUSH_URL?.trim() || null,
       };
     })(),
     app: (() => {
@@ -295,6 +324,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         mailUrl: env.RECIEVR_APP_SMTP_URL || env.RECIEVR_SMTP_URL || null,
         mailFrom: env.RECIEVR_APP_MAIL_FROM || null,
       };
+    })(),
+    receipts: (() => {
+      const smtpUrl = env.RECIEVR_RECEIPT_SMTP_URL || env.RECIEVR_SMTP_URL || env.RECIEVR_APP_SMTP_URL || "";
+      const from = (env.RECIEVR_RECEIPT_FROM ?? "").trim();
+      if (!smtpUrl || !from) return null;
+      if (!/^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]{2,}$/.test(from)) throw new Error("RECIEVR_RECEIPT_FROM must be a plain email address, e.g. receipts@recievr.com");
+      return { smtpUrl, from };
+    })(),
+    feeMinCents: (() => {
+      const v = env.RECIEVR_FEE_MIN_CENTS;
+      if (v === undefined || v === "") return null;
+      if (!/^\d{1,4}$/.test(v)) throw new Error("RECIEVR_FEE_MIN_CENTS must be whole cents, 0 to 9999");
+      return Number(v);
     })(),
   };
 }
@@ -343,6 +385,7 @@ export function engineSettings(cfg: Config): Pick<EngineConfig, "pepper" | "chec
     sandbox: cfg.sandbox,
     ...cfg.limits,
     ...(cfg.siteUrl ? { siteUrl: cfg.siteUrl } : {}),
+    ...(cfg.feeMinCents !== null ? { feeMinCents: cfg.feeMinCents } : {}),
     ...(cfg.sandbox ? { forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0 } : cfg.forwardDelaySeconds ? { forwardDelayMinSeconds: cfg.forwardDelaySeconds[0], forwardDelayMaxSeconds: cfg.forwardDelaySeconds[1] } : {}),
   };
 }

@@ -146,7 +146,7 @@ test("deposit mode: USDT on Tron arrives, is converted, forwarded to the merchan
   assert.ok((await w.engine.session(s.id))!.notes.includes("forward waiting: ADDRESS_LOCKED"));
   w.advance(25 * 3600_000);
   await w.engine.tick();
-  assert.match(w.signerCalls[1] as string, new RegExp(`^forward:forward:fwd_\\d+:${MERCHANT_ADDR}:128305250$`));
+  assert.match(w.signerCalls[1] as string, new RegExp(`^forward:forward:fwd_\\d+:${MERCHANT_ADDR}:127660500$`));
 
   // the merchant gets paid only when the chain shows our own transfer at depth
   await w.engine.ingestForwardTransfer(s.id, { chain: "arbitrum", txHash: "0xfwd1", logIndex: 0, token: usdcArb.address, from: HOT_ARB, to: MERCHANT_ADDR, amount: 128_305_250n, depth: 10, canonical: true, succeeded: true });

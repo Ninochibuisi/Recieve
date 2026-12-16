@@ -24,6 +24,8 @@ export type Outbox = {
   nextAt: Date;
   status: "pending" | "delivered" | "dead";
   lastError?: string;
+  /** A customer's emailed receipt, not a webhook: never shown to the merchant. The address is wiped once it's sent or given up. */
+  receipt?: { to: string };
 };
 
 export type Stored<T> = { value: T; version: number };

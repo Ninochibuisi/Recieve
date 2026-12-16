@@ -556,6 +556,7 @@ All settings start with `RECIEVR_`. The full annotated list is `services/recievr
 | `RECIEVR_REVENUE_MIN_DOLLARS` | | Move fees to the treasury once a wallet holds this much (default 100) |
 | `RECIEVR_SIGNER_URL` | Live | The signer's `https://` address on the private network |
 | `RECIEVR_SIGNER_KEY` | Live | Shared HMAC key for signer requests, at least 32 characters. Must equal the signer's client key file |
+| `RECIEVR_SIGNER_CLIENT_CERT`, `RECIEVR_SIGNER_CLIENT_KEY`, `RECIEVR_SIGNER_CA` | Live | Files for mutual TLS: the API's client certificate and key (signed by the signer's `clientCa`), and the authority that signed the signer's own certificate |
 | `RECIEVR_BLOCKLIST_FILE` | | JSON array of sanctioned addresses |
 | `RECIEVR_DECOY_KEY_IDS` | | Decoy API key ids; any use pauses money going out |
 | `RECIEVR_LEDGER_ANCHOR` | | The ledger checkpoint kept off the machine (`<row>:<hash>`) |
@@ -569,6 +570,7 @@ All settings start with `RECIEVR_`. The full annotated list is `services/recievr
 | `RECIEVR_ADMIN_ALLOW_IPS` | Optional allow list for the dashboard |
 | `RECIEVR_ADMIN_DIST` | Where the built dashboard lives |
 | `RECIEVR_SMTP_URL`, `RECIEVR_ALERT_FROM` | Sign-in and change alerts by email |
+| `RECIEVR_ALERT_PUSH_URL` | Every owner alert to your phone too: `https://ntfy.sh/<topic>` (or `ntfy+https://<your server>/<topic>`), `https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>`, or a chat webhook |
 | `RECIEVR_APP_ORIGIN`, `RECIEVR_APP_PORT`, `RECIEVR_APP_SMTP_URL`, `RECIEVR_APP_MAIL_FROM` | Merchant sign-up dashboard (sandbox server only) |
 
 ### Recievr server: sandbox, gateway and backups
@@ -692,6 +694,7 @@ Copy them into the API's settings and into the signer's `expect*` config fields;
    ```
 
 3. Set `RECIEVR_SIGNER_URL` to the signer's private `https://` address (port 8443). Allow inbound 8443 only from the API's private addresses.
+4. Give the API a client certificate signed by the authority in the signer's `clientCa`, and set `RECIEVR_SIGNER_CLIENT_CERT`, `RECIEVR_SIGNER_CLIENT_KEY` and `RECIEVR_SIGNER_CA` (the authority that signed the signer's certificate). In production the signer refuses callers without one, and the API refuses to start without the three files.
 
 The signer's other settings (chains, providers, quorum, fee caps, payout policy, passkey approvers, alerts) live in its JSON config, with secrets in separate files. `deploy/config.example.json` is a complete example, and `services/signer/README.md` explains each.
 

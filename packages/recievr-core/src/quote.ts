@@ -83,16 +83,41 @@ export function buildQuote(req: QuoteRequest): QuoteResult {
 export type FeeSplit = { gross: bigint; fee: bigint; merchant: bigint };
 
 /**
- * Recievr's fee: 0.5% of what the merchant receives. The same number is fixed
+ * Recievr's fee: 1% of what the merchant receives. The same percentage is fixed
  * in the payment contracts' code (FEE_BPS), so it can't drift: a test checks
  * the two match.
  */
-export const FEE_BPS = 50;
+export const FEE_BPS = 100;
 
-/** Recievr's fee is taken from the settlement amount, rounded down. */
-export function splitFee(gross: bigint, feeBps: number): FeeSplit {
+/**
+ * The smallest fee on a payment Recievr pays out itself: 25 cents. Payments
+ * under $25 pay this instead of 1%. Payments the contracts pay out (a wallet
+ * payment through the router, a one-time forwarder) pay the contract's flat 1%.
+ */
+export const FEE_MIN_CENTS = 25;
+
+/** The minimum fee in a settlement token's base units: dollar stablecoins only, nothing for any other token. */
+export function minFeeUnits(token: Pick<Token, "class" | "decimals">, cents: number = FEE_MIN_CENTS): bigint {
+  if (token.class !== "usd-stable" || cents <= 0) return 0n;
+  return centsToUnits(cents, token.decimals);
+}
+
+/** Recievr's fee for a dollar price in cents: the percentage or the minimum, whichever is more, never more than the price. */
+export function feeCents(amountCents: number, feeBps: number, minCents = 0): number {
+  return Math.min(amountCents, Math.max(Math.floor((amountCents * feeBps) / 10_000), minCents));
+}
+
+/**
+ * Recievr's fee is taken from the settlement amount, rounded down: the
+ * percentage, or `minFee` (base units) when that is more, and never more than
+ * the whole amount.
+ */
+export function splitFee(gross: bigint, feeBps: number, minFee = 0n): FeeSplit {
   if (gross < 0n) throw new RangeError("negative amount");
-  const fee = mulBpsFloor(gross, feeBps);
+  if (minFee < 0n) throw new RangeError("negative minimum fee");
+  let fee = mulBpsFloor(gross, feeBps);
+  if (fee < minFee) fee = minFee;
+  if (fee > gross) fee = gross;
   return { gross, fee, merchant: gross - fee };
 }
 

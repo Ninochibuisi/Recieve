@@ -151,7 +151,7 @@ The merchant fulfils an order **only** from the signed webhook, or by looking th
 
 ## The tunnel: Recievr never holds the money
 
-Two small contracts per EVM chain, in `packages/recievr-contracts`. Neither has an owner, an upgrade path, a pause switch or any way to withdraw. The fee is a constant in the bytecode: **0.5%** (`FEE_BPS = 50`), rounded down, taken in the same step that pays the merchant. The same constant is `FEE_BPS` in `@recievr/core`, so the quote, the contract and the books always agree.
+Two small contracts per EVM chain, in `packages/recievr-contracts`. Neither has an owner, an upgrade path, a pause switch or any way to withdraw. The fee is a constant in the bytecode: **1%** (`FEE_BPS = 100`), rounded down, taken in the same step that pays the merchant. The same constant is `FEE_BPS` in `@recievr/core`, so the quote, the contract and the books always agree.
 
 ### Wallet payments: `RecievrRouter`
 
@@ -263,7 +263,7 @@ Set `RECIEVR_SITE_URL` (https only, production `https://recievr.com`) and every 
 
 
 - **Licensing for deposit mode.** It depends on where Recievr is incorporated. Deposit mode stays off in production until this is settled.
-- **Fee.** Set: 0.5% of the settlement amount, fixed in the contracts and in `FEE_BPS`. In deposit mode it also covers stablecoin-to-stablecoin conversion, since customers are quoted at par.
+- **Fee.** Set: 1% of the settlement amount, fixed in the contracts and in `FEE_BPS`. A payment Recievr pays out itself (deposit mode) pays at least 25 cents (`FEE_MIN_CENTS`, `RECIEVR_FEE_MIN_CENTS`); contract payments pay the flat 1%. In deposit mode it also covers stablecoin-to-stablecoin conversion, since customers are quoted at par.
 - **Conversion venues** for the router allowlist and the signer.
 - **Who absorbs conversion loss** in deposit mode when a volatile token arrives after its quote expires. Today it is converted at market and the session is decided on the result (`pending_conversion`).
 - **Separate repo.** Recievr lives here for now. Move it out if it gets its own team or release cycle.

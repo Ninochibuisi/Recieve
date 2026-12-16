@@ -220,7 +220,7 @@ Your money leaves your own Recievr wallet after a random wait of 30 minutes to 6
   "tx_hash": "0x...", "batch_id": "fwd_...", "batch_size": 3, "batch_amount": "512004100" } }
 ```
 
-Where Recievr runs the tunnel on your chain, the money doesn't wait: it goes from the customer's payment address straight to your wallet in one transfer, with no batch. Those events carry `"direct": true` and no batch fields. The fee is 0.5% either way.
+Where Recievr runs the tunnel on your chain, the money doesn't wait: it goes from the customer's payment address straight to your wallet in one transfer, with no batch. Those events carry `"direct": true` and no batch fields. The fee is 1% either way.
 
 ### A coin sent to the wrong place
 
@@ -231,7 +231,7 @@ A checkout paid through the tunnel has its own one-time payment address, made by
   "payout_address": "0x...", "token": "0x..." }
 ```
 
-From your payout wallet, call `rescue((ref, payout_address, token), coin)` on `factory`. The coin goes to your payout address, less the 0.5% fee. Nobody else can call it. Checkouts paid without the tunnel have `"forwarder": null`.
+From your payout wallet, call `rescue((ref, payout_address, token), coin)` on `factory`. The coin goes to your payout address, less the 1% fee. Nobody else can call it. Checkouts paid without the tunnel have `"forwarder": null`.
 
 ### Wallet payments and a new payout address
 

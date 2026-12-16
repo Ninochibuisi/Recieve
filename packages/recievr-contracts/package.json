@@ -2,7 +2,7 @@
   "name": "@recievr/contracts",
   "version": "0.1.0",
   "private": true,
-  "description": "Recievr tunnel contracts: payments go straight to the merchant, a fixed 0.5% fee to Recievr, nothing held",
+  "description": "Recievr tunnel contracts: payments go straight to the merchant, a fixed 1% fee to Recievr, nothing held",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"

@@ -33,7 +33,7 @@ test("each settled payment's fee is recorded once, and the report says where it 
   const b = await pay();
   assert.equal(await svc.sync(), 2);
   assert.equal(await svc.sync(), 0, "running again adds nothing");
-  const fees = [a, b].map((s) => s.quote!.payAmount - (s.quote!.payAmount * 9950n) / 10000n);
+  const fees = [a, b].map((s) => s.quote!.payAmount - (s.quote!.payAmount * 9900n) / 10000n);
   const r = await svc.report(new Date(0));
   assert.equal(r.payments, 2);
   assert.deepEqual(r.totals, [{ chain: "arbitrum", symbol: "USDC", decimals: 6, inTreasury: 0n, heldInWallets: fees[0]! + fees[1]!, moving: 0n }]);

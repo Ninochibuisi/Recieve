@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
+import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -111,6 +112,11 @@ test("on a live server, projects add takes one payout address only when asked wi
   const box = await sandboxEnv({ vaults: true, live: true });
   // The owner tool reads the live server's own settings, which must be complete.
   Object.assign(box.env, { RECIEVR_SIGNER_URL: "https://signer.invalid", RECIEVR_SIGNER_KEY: "k".repeat(40), RECIEVR_BLOCKLIST_FILE: join(box.dir, "blocklist.txt") });
+  // Placeholders: this command never calls the signer, it only needs a complete live configuration.
+  for (const [k, f] of [["RECIEVR_SIGNER_CLIENT_CERT", "client.crt"], ["RECIEVR_SIGNER_CLIENT_KEY", "client.key"], ["RECIEVR_SIGNER_CA", "signer-ca.crt"]] as const) {
+    writeFileSync(join(box.dir, f), "placeholder");
+    box.env[k] = join(box.dir, f);
+  }
   try {
     await assert.rejects(addProject(box.env), (e: { stderr?: string }) => /extended public key|single payout address/.test(e.stderr ?? ""));
     const { stdout } = await addProject(box.env, ["--single-address"]);

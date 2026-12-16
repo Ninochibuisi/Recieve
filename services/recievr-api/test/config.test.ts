@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { HDKey } from "@scure/bip32";
 import { loadConfig } from "../src/config.js";
+
+const tlsDir = mkdtempSync(join(tmpdir(), "recievr-signer-tls-"));
+const tlsFile = (name: string) => {
+  const p = join(tlsDir, name);
+  writeFileSync(p, "placeholder");
+  return p;
+};
 
 const root = HDKey.fromMasterSeed(new Uint8Array(32).fill(7));
 const prod = {
@@ -13,6 +23,9 @@ const prod = {
   RECIEVR_HOT_ARBITRUM: "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
   RECIEVR_SIGNER_URL: "https://signer.internal",
   RECIEVR_SIGNER_KEY: "s".repeat(40),
+  RECIEVR_SIGNER_CLIENT_CERT: tlsFile("client.crt"),
+  RECIEVR_SIGNER_CLIENT_KEY: tlsFile("client.key"),
+  RECIEVR_SIGNER_CA: tlsFile("signer-ca.crt"),
   RECIEVR_BLOCKLIST_FILE: "/etc/recievr/sanctions.json",
   RECIEVR_CHECKOUT_ORIGIN: "https://pay.example.com",
   RECIEVR_DASHBOARD_ORIGIN: "https://desk.example.com",
@@ -43,6 +56,9 @@ const sandboxEnv = (() => {
   const env: Record<string, string | undefined> = { ...prod, RECIEVR_SANDBOX: "1", RECIEVR_SANDBOX_CONFIRM: "no-real-money", RECIEVR_VAULT_XPUB_ARBITRUM: root.derive("m/44'/60'/0'/2").publicExtendedKey };
   delete env.RECIEVR_SIGNER_URL;
   delete env.RECIEVR_SIGNER_KEY;
+  delete env.RECIEVR_SIGNER_CLIENT_CERT;
+  delete env.RECIEVR_SIGNER_CLIENT_KEY;
+  delete env.RECIEVR_SIGNER_CA;
   delete env.RECIEVR_BLOCKLIST_FILE;
   return env as NodeJS.ProcessEnv;
 })();
@@ -112,4 +128,14 @@ test("the treasury: required with live contracts, a valid address, never the hot
   assert.throws(() => loadConfig({ ...live, RECIEVR_TREASURY_ARBITRUM: "0x976ea74026E726554dB657fA54763abd0C3a0aa9" }), /isn't a valid arbitrum address/);
   assert.throws(() => loadConfig({ ...live, RECIEVR_TREASURY_ARBITRUM: prod.RECIEVR_HOT_ARBITRUM }), /can't be the hot wallet/);
   assert.equal(loadConfig({}).revenueMinimumDollars, 100);
+});
+
+test("real money needs a client certificate for the signer, and the files must be there", () => {
+  const live = { ...prod, RECIEVR_VAULT_XPUB_ARBITRUM: root.derive("m/44'/60'/0'/2").publicExtendedKey };
+  assert.deepEqual(loadConfig(live).signerTls, { cert: prod.RECIEVR_SIGNER_CLIENT_CERT, key: prod.RECIEVR_SIGNER_CLIENT_KEY, ca: prod.RECIEVR_SIGNER_CA });
+  const env = { ...live } as Record<string, string | undefined>;
+  delete env.RECIEVR_SIGNER_CA;
+  assert.throws(() => loadConfig(env as NodeJS.ProcessEnv), /RECIEVR_SIGNER_CA required: the signer only answers callers with a client certificate/);
+  assert.throws(() => loadConfig({ ...live, RECIEVR_SIGNER_CLIENT_KEY: join(tlsDir, "missing.key") }), /RECIEVR_SIGNER_CLIENT_KEY: no file/);
+  assert.throws(() => loadConfig({ ...sandboxEnv, RECIEVR_SIGNER_CLIENT_CERT: prod.RECIEVR_SIGNER_CLIENT_CERT }), /never talks to a signer/);
 });

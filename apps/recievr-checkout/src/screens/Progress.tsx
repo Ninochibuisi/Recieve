@@ -1,14 +1,15 @@
 import { formatUsd } from "@recievr/core/amounts";
-import type { Progress, QuoteView, SessionView } from "../api";
+import type { CheckoutApi, Progress, QuoteView, SessionView } from "../api";
 import { CopyField } from "../ui/clipboard";
 import { AddressBlock, PayButton, ReportLink, humanEta } from "../ui/primitives";
 import { Breakdown } from "../ui/sheet";
 import { Orb, Timeline, type OrbPhase, type Stage } from "../ui/orb";
+import { EmailReceipt } from "./EmailReceipt";
 import { displayPay } from "./Review";
 
 const capitalize = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 
-export function ProgressView({ session, quote, progress, onReport }: { session: SessionView; quote: QuoteView; progress: Progress; onReport: () => void }) {
+export function ProgressView({ session, quote, progress, onReport, api }: { session: SessionView; quote: QuoteView; progress: Progress; onReport: () => void; api?: CheckoutApi }) {
   const signing = progress.step === "signing";
   const review = progress.step === "review";
   const confirming = progress.step === "confirming";
@@ -67,6 +68,7 @@ export function ProgressView({ session, quote, progress, onReport }: { session: 
         ]}
       />
 
+      {!signing && !review && api && <EmailReceipt session={session} api={api} />}
       {!signing && !confirmed && <p className="foot-note">You can close this page. It finishes on its own and {session.merchantName} is told automatically.</p>}
       {!signing && !confirmed && <ReportLink onReport={onReport} />}
     </section>

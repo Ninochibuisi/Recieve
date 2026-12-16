@@ -301,7 +301,7 @@ try {
     return "merchant key still works; webhook address not readable in the database files";
   });
 
-  await scenario("wallet: pays in USDC, merchant paid directly, 0.5% fee, signed webhook", async () => {
+  await scenario("wallet: pays in USDC, merchant paid directly, 1% fee, signed webhook", async () => {
     const c = await checkout(12_900, "Order B1");
     const q = await quote(c, T.USDC, "wallet");
     const [m0, t0] = [await fork.balance(T.USDC, MERCHANT), await fork.balance(T.USDC, TREASURY)];
@@ -309,7 +309,7 @@ try {
     expect(p.ok, "the payment reverted");
     const [m, t] = [(await fork.balance(T.USDC, MERCHANT)) - m0, (await fork.balance(T.USDC, TREASURY)) - t0];
     expect(m + t === BigInt(q.payAmount), `paid ${q.payAmount}, split ${m}+${t}`);
-    expect(t * 1000n / (m + t) === 5n, `fee is not 0.5%: ${t}`);
+    expect(t * 1000n / (m + t) === 10n, `fee is not 1%: ${t}`);
     const s = await settle(c, ["settled", "paid"]);
     return `customer paid ${fmt(BigInt(q.payAmount))} USDC; merchant got ${fmt(m)}, fee ${fmt(t)}; checkout ${s}`;
   });

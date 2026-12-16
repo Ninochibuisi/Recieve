@@ -10,7 +10,7 @@ import { newestBackup } from "./backup-schedule.js";
 import { statSync } from "node:fs";
 import { CHAINS, type ChainId } from "@recievr/core";
 import { DEFAULT_ENDPOINTS, JsonRpc, defaultRpcs, treasuryProblems } from "@recievr/chain";
-import { BlocklistScreening, HttpSigner } from "./adapters.js";
+import { BlocklistScreening, HttpSigner, signerFetch } from "./adapters.js";
 import { loadConfig, witnessProblems, type Config } from "./config.js";
 import { openRuntime } from "./runtime.js";
 
@@ -53,7 +53,7 @@ export async function doctor(env: NodeJS.ProcessEnv = process.env, now = Date.no
   /* money going out */
   if (cfg.livemode) {
     if (cfg.signerUrl && cfg.signerKey) {
-      const signer = new HttpSigner(cfg.signerUrl, cfg.signerKey, fetch);
+      const signer = new HttpSigner(cfg.signerUrl, cfg.signerKey, cfg.signerTls ? signerFetch(cfg.signerTls) : fetch);
       await signer.approvals().then(
         () => ok("the signer answers"),
         (err: Error) => fix(`the signer doesn't answer: ${err.message.slice(0, 120)}`),

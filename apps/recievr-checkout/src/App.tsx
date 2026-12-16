@@ -272,7 +272,7 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
             <Problem session={session} progress={screen.progress} onReport={() => setReporting(true)} />
           )}
           {session && screen.name === "progress" && !["expired", "underpaid"].includes(screen.progress.step) && !(screen.progress.step === "completed" && receiptReady) && (
-            <ProgressView session={session} quote={screen.quote} progress={screen.progress} onReport={() => setReporting(true)} />
+            <ProgressView session={session} quote={screen.quote} progress={screen.progress} onReport={() => setReporting(true)} api={api} />
           )}
         </div>
 
