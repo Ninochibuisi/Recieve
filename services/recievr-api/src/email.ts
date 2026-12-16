@@ -127,6 +127,10 @@ function receiptRows(r: ReceiptMail): [string, string][] {
   ];
 }
 
+/** The inbox preview line. A shop reference that already says "Order" isn't prefixed again. */
+const preheader = (r: ReceiptMail) =>
+  `${usd(r.amountCents)} paid to ${r.merchantName}. ${/^order\b/i.test(r.reference.trim()) ? r.reference.trim() : `Order ${r.reference}`}.`.slice(0, 140);
+
 export function receiptSubject(r: ReceiptMail): string {
   return `${r.testMode ? "[Test] " : ""}Your receipt from ${r.merchantName}: ${usd(r.amountCents)}`;
 }
@@ -183,7 +187,7 @@ export function receiptHtml(r: ReceiptMail): string {
 <title>${esc(subject)}</title>
 </head>
 <body style="margin:0;padding:0;background:#ffffff;-webkit-text-size-adjust:100%">
-<div style="display:none;max-height:0;overflow:hidden;opacity:0">${esc(`${usd(r.amountCents)} paid to ${r.merchantName}. Order ${r.reference}.`).slice(0, 140)}</div>
+<div style="display:none;max-height:0;overflow:hidden;opacity:0">${esc(preheader(r))}</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#ffffff">
 <tr><td align="center" style="padding:48px 24px 48px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:460px">
