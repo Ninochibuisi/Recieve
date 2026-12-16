@@ -10,7 +10,7 @@ import { randomBytes } from "node:crypto";
 import { CHAINS, FailureGuard, FallbackFailureStore, NATIVE, SIGN_IN_RULES, VERIFIED_TOKENS, type ChainId, type Token } from "@recievr/core";
 import { CatalogScreening, JsonRpc, tokenHoldings, DEFAULT_ENDPOINTS, LivePrices, OnChainRoutes, ChainWatcher, RouterWatcher, XpubAddresses, buildFlushTx, buildSwap, buildWalletTx, defaultRpcs, forwarderAddress, quoteExactIn, transfersInTx, treasuryProblems, WitnessGate, witnessedTransfersInTx } from "@recievr/chain";
 import { Outflows, PayoutService, Reconciler, RecievrEngine, RevenueService, SqlRevenueStore, SandboxChain, SandboxSimulator, confirmOutgoing as confirmSession, sandboxScreening, sandboxTokens, guardSigner, type TransactionReader } from "@recievr/engine";
-import { BlocklistScreening, HttpSigner, RefusingSigner, dnsResolver, httpsWebhooks } from "./adapters.js";
+import { BlocklistScreening, HttpSigner, RefusingSigner, dnsResolver, httpsWebhooks, signerFetch } from "./adapters.js";
 import { openRuntime, withMigrationLock } from "./runtime.js";
 import { SHIELD, Shield } from "./shield.js";
 import { Alarms, observeSigner } from "./alarms.js";
@@ -19,7 +19,7 @@ import { buildAdminServer } from "./admin-server.js";
 import { buildAppServer } from "./app-server.js";
 import { Accounts, AccountStore } from "./accounts.js";
 import { NO_ALERTS, OwnerAuth } from "./owner.js";
-import { smtpNotifier } from "./alerts.js";
+import { pushAlerts, smtpNotifier } from "./alerts.js";
 import { smtpReceipts } from "./receipt-mail.js";
 import { engineSettings, loadConfig, parseAnchor, witnessProblems } from "./config.js";
 import { buildServer } from "./server.js";
@@ -81,9 +81,10 @@ async function main() {
     if (!rpc || !factory) throw new Error(`no node or tunnel on ${r.chain}`);
     return buildFlushTx(rpc, factory, r);
   };
-  const rawSigner = sandboxChain ? sandboxChain.signer : cfg.signerUrl && cfg.signerKey ? new HttpSigner(cfg.signerUrl, cfg.signerKey, fetch, prepareSwap, prepareFlush) : new RefusingSigner();
+  const rawSigner = sandboxChain ? sandboxChain.signer : cfg.signerUrl && cfg.signerKey ? new HttpSigner(cfg.signerUrl, cfg.signerKey, cfg.signerTls ? signerFetch(cfg.signerTls) : fetch, prepareSwap, prepareFlush) : new RefusingSigner();
   // Owners hear about anything that touches money going out, by email when it's set up and always in the log.
-  const ownerMail = cfg.admin.smtpUrl && cfg.admin.alertFrom ? smtpNotifier(cfg.admin.smtpUrl, cfg.admin.alertFrom) : NO_ALERTS;
+  // Every owner alert by email, and to the owner's phone when RECIEVR_ALERT_PUSH_URL is set.
+  const ownerMail = pushAlerts(cfg.admin.smtpUrl && cfg.admin.alertFrom ? smtpNotifier(cfg.admin.smtpUrl, cfg.admin.alertFrom) : NO_ALERTS, cfg.admin.alertPushUrl);
   const alertOwners = (subject: string, text: string) => {
     console.error(`[recievr] ALERT: ${subject}\n${text}`);
     void owner
@@ -363,7 +364,7 @@ async function main() {
   let admin: Awaited<ReturnType<typeof buildAdminServer>> | null = null;
   if ((await owner.list()).length) {
     const alerts = ownerMail;
-    if (alerts === NO_ALERTS) console.log("[recievr] sign-in alerts by email are off (set RECIEVR_SMTP_URL and RECIEVR_ALERT_FROM)");
+    if (alerts === NO_ALERTS) console.log("[recievr] sign-in alerts are off (set RECIEVR_SMTP_URL and RECIEVR_ALERT_FROM, or RECIEVR_ALERT_PUSH_URL)");
     admin = buildAdminServer({
       engine,
       payouts,

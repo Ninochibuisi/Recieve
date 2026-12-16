@@ -11,7 +11,7 @@ import type { Resolver, SqlClient, WebhookTransport } from "@recievr/engine";
 /**
  * Client for the signer service: the only thing that moves funds. Requests
  * are HMAC-signed with a timestamp; the signer checks them against its own
- * policy and may refuse. Run it on a private network with mutual TLS.
+ * policy and may refuse. On a private network, over mutual TLS (signerFetch).
  */
 export type PreparedSwap = { to: string; data: string; value: bigint; approvals: { token: string; spender: string; amount: bigint; data: string }[]; minOut: bigint; deadline: number };
 
@@ -21,6 +21,56 @@ export type SignerApprovals = {
   rpId: string;
 };
 export type SignerAssertion = { credentialId: string; authenticatorData: string; clientDataJSON: string; signature: string };
+
+/**
+ * A fetch for the signer over mutual TLS: presents this server's client
+ * certificate, trusts only the signer's own authority, TLS 1.3 only, never
+ * follows a redirect, reads at most 1 MB of the reply.
+ */
+export function signerFetch(files: { cert: string; key: string; ca: string }): typeof fetch {
+  const cert = readFileSync(files.cert);
+  const key = readFileSync(files.key);
+  const ca = readFileSync(files.ca);
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+    if (url.protocol !== "https:") throw new Error("signer URL must be https");
+    const body = typeof init?.body === "string" ? init.body : "";
+    const headers = Object.fromEntries(new Headers(init?.headers).entries());
+    return new Promise<Response>((resolve, reject) => {
+      const req = request(
+        {
+          host: url.hostname,
+          port: url.port || 443,
+          path: `${url.pathname}${url.search}`,
+          method: init?.method ?? "GET",
+          headers: { ...headers, ...(body ? { "content-length": Buffer.byteLength(body) } : {}) },
+          cert,
+          key,
+          ca,
+          minVersion: "TLSv1.3",
+          rejectUnauthorized: true,
+          agent: false,
+          timeout: 15_000,
+          ...(init?.signal ? { signal: init.signal } : {}),
+        },
+        (res) => {
+          const parts: Buffer[] = [];
+          let seen = 0;
+          res.on("data", (c: Buffer) => {
+            seen += c.length;
+            if (seen > 1_048_576) return res.destroy(new Error("signer reply too large"));
+            parts.push(c);
+          });
+          res.on("end", () => resolve(new Response(Buffer.concat(parts), { status: res.statusCode ?? 502 })));
+          res.on("error", reject);
+        },
+      );
+      req.on("timeout", () => req.destroy(new Error("signer timed out")));
+      req.on("error", reject);
+      req.end(body || undefined);
+    });
+  }) as typeof fetch;
+}
 
 export class HttpSigner implements SignerPort {
   constructor(
