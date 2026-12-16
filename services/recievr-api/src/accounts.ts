@@ -35,6 +35,7 @@ import {
 type Transports = NonNullable<NonNullable<Parameters<typeof generateAuthenticationOptions>[0]["allowCredentials"]>[number]["transports"]>;
 import { FailureGuard, MemoryFailureStore, SIGN_IN_RULES } from "@recievr/core";
 import type { Sealer, SqlClient } from "@recievr/engine";
+import type { Mail } from "./email.js";
 import { cleanRecoveryCode, normalizeEmail, recoveryCodes, sha, validEmail, waitWords, type Notifier, type Passkey, type RelyingParty } from "./owner.js";
 
 /* ---------- roles ---------- */
@@ -332,6 +333,8 @@ export function cleanOrgName(raw: unknown): string | null {
   return name;
 }
 
+const IF_NOT_YOU = "If this wasn't you, sign in with your passkey, remove anything you don't recognise and sign out everywhere.";
+
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 export const LIMITS = Object.freeze({
@@ -413,12 +416,12 @@ export class Accounts {
     return wait > 0 ? no(`Too many tries from here. Try again in ${waitWords(wait)}.`, 429, "RATE_LIMITED", wait) : null;
   }
 
-  private send(to: (string | null)[], subject: string, text: string) {
+  private send(to: (string | null)[], subject: string, text: string, mail?: Mail) {
     const list = [...new Set(to.filter((x): x is string => !!x))];
-    if (list.length) void this.mail.send(list, subject, text).catch(() => {});
+    if (list.length) void this.mail.send(list, subject, text, mail).catch(() => {});
   }
-  private tell(a: Account, subject: string, text: string, extra: (string | null)[] = []) {
-    this.send([a.email, a.recoveryContact, ...extra], subject, `${text}\n\nIf this wasn't you, sign in with your passkey, remove anything you don't recognise and sign out everywhere.`);
+  private tell(a: Account, subject: string, text: string, extra: (string | null)[] = [], mail?: Mail) {
+    this.send([a.email, a.recoveryContact, ...extra], subject, `${text}\n\n${IF_NOT_YOU}`, mail && { ...mail, footnote: mail.footnote ?? IF_NOT_YOU });
   }
 
   /* ----- email codes ----- */
@@ -435,7 +438,12 @@ export class Accounts {
     const code = sixDigits();
     await this.store.kvPut(`code:${purpose}:${this.store.tag(email)}`, { hash: this.store.tag(`code:${purpose}:${email}:${code}`), tries: 0, expires: now + LIMITS.codeMs } satisfies Code, now + LIMITS.codeMs);
     const what = purpose === "signup" ? "Your Recievr sign-up code" : "Your Recievr recovery code";
-    this.send([email], `${what} is ${code}`, `${what} is ${code}. It works for 10 minutes. Nobody from Recievr will ever ask you for it.`);
+    this.send([email], `${what} is ${code}`, `${what} is ${code}. It works for 10 minutes. Nobody from Recievr will ever ask you for it.`, {
+      heading: purpose === "signup" ? "Your sign-up code" : "Your recovery code",
+      body: [purpose === "signup" ? "Enter the code below to **finish creating your account**. It expires in 10 minutes." : "Enter the code below with a recovery code to **start recovering your account**. It expires in 10 minutes."],
+      code,
+      footnote: "Nobody from Recievr will ever ask you for this code. If you didn't request it, you can ignore this email and nothing will change.",
+    });
   }
 
   /** True once for the right code; a wrong one uses up a try, and the fifth wrong one ends the code. */
@@ -463,7 +471,12 @@ export class Accounts {
       // No code: a code can't do anything for an account that exists. Say so to the owner of the inbox.
       const now = this.now();
       const n = await this.store.count(`n:email:${this.store.tag(email)}`, HOUR, now);
-      if (n <= LIMITS.codesPerEmailPerHour) this.send([email], "Someone tried to sign up with your address", "Someone tried to start a new Recievr account with this address, which already has one. Nothing changed. To get in, sign in with your passkey.");
+      if (n <= LIMITS.codesPerEmailPerHour) this.send([email], "Someone tried to sign up with your address", "Someone tried to start a new Recievr account with this address, which already has one. Nothing changed. To get in, sign in with your passkey.", {
+          heading: "Someone tried to sign up",
+          body: ["Someone tried to start a new Recievr account with this address, which **already has one**. Nothing changed."],
+          action: { label: "Sign in with your passkey", url: `${this.rp.origin}/` },
+          footnote: "If this was you, just sign in. If it wasn't, you don't need to do anything.",
+        });
       return { sent: SENT };
     }
     await this.sendCode(ip, email, "signup");
@@ -540,7 +553,11 @@ export class Accounts {
     await this.store.putOrg(org);
     await this.store.putMember({ orgId: org.id, accountId: account.id, role: "owner", addedAt: this.iso(), addedBy: null });
     await this.store.audit({ at: this.iso(), action: "account opened", by: account.id, org: org.id, ip });
-    this.send([account.email], "Welcome to Recievr", "Your account is open in test mode. Add a second passkey on another device, and keep your recovery codes somewhere safe and offline.");
+    this.send([account.email], "Welcome to Recievr", "Your account is open in test mode. Add a second passkey on another device, and keep your recovery codes somewhere safe and offline.", {
+      heading: "Welcome to Recievr",
+      body: ["Your account is open in **test mode**.", "Add a second passkey on another device, and keep your recovery codes somewhere safe and offline."],
+      action: { label: "Open your dashboard", url: `${this.rp.origin}/` },
+    });
     return { token: await this.startSession(account, "full"), account, org, recoveryCodes: codes.shown };
   }
 
@@ -879,6 +896,16 @@ export class Accounts {
       a,
       "Someone started recovering your Recievr account",
       `Someone used a recovery code and an email code for ${a.email} from ${ip}. In 72 hours (${new Date(readyAt).toUTCString()}) they can add a passkey to the account. Until then keys, addresses and payouts are locked.\n\nIf this wasn't you, cancel it now: ${this.rp.origin}/recover/cancel#${cancel}`,
+      [],
+      {
+        heading: "Account recovery started",
+        body: [
+          `Someone used a recovery code and an email code for **${a.email}** from ${ip}.`,
+          `In 72 hours (${new Date(readyAt).toUTCString()}) they can add a passkey to the account. Until then keys, addresses and payouts are locked.`,
+        ],
+        action: { label: "Cancel this recovery", url: `${this.rp.origin}/recover/cancel#${cancel}` },
+        footnote: "If this wasn't you, cancel it now with the button above. If it was you, there's nothing to do but wait.",
+      },
     );
     return { resume, readyAt };
   }
@@ -949,7 +976,12 @@ export class Accounts {
     const expiresAt = new Date(this.now() + LIMITS.inviteMs).toISOString();
     await this.store.putInvite({ id: `inv_${randomBytes(8).toString("hex")}`, orgId, email, role: role as Role, tokenHash: this.store.tag(`invite:${t2}`), expiresAt, by: ok.account.id });
     await this.store.audit({ at: this.iso(), action: "member invited", by: ok.account.id, org: orgId, detail: `${email} as ${role}`, ip });
-    this.send([email], `You're invited to join a team on Recievr`, `${ok.account.email} invited you to the team "${ok.org.name}" on Recievr as ${role}. Sign in or sign up with this address, then open this link within 7 days:\n\n${this.rp.origin}/invite#${t2}`);
+    this.send([email], `You're invited to join a team on Recievr`, `${ok.account.email} invited you to the team "${ok.org.name}" on Recievr as ${role}. Sign in or sign up with this address, then open this link within 7 days:\n\n${this.rp.origin}/invite#${t2}`, {
+      heading: "You're invited to a team",
+      body: [`**${ok.account.email}** invited you to join **${ok.org.name}** on Recievr as ${role}.`, "Sign in or sign up with this address, then accept within 7 days."],
+      action: { label: "Accept invitation", url: `${this.rp.origin}/invite#${t2}` },
+      footnote: "If you weren't expecting this, you can ignore this email.",
+    });
     return { invited: email, expiresAt };
   }
 
