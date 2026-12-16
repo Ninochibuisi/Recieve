@@ -55,7 +55,7 @@ for (const cut of CUTS) {
     // The i is drawn by hand, stem and dot, with a clear gap between them that survives sampling.
     const L = m.actualBoundingBoxLeft;
     x.fillText("Rec", L, top);
-    x.fillText("eve", L + x.measureText("Reci").width, top);
+    x.fillText("evr", L + x.measureText("Reci").width, top);
     const cell = h / rows;
     const i = x.measureText("i");
     const ix = L + x.measureText("Rec").width - i.actualBoundingBoxLeft;
