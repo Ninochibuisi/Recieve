@@ -1,7 +1,7 @@
 /**
  * How every Recievr email looks: one quiet, centered column on white. The
  * mark at the top, a large heading, a short grey lead, then either a code in
- * wide monospace or a single black button, and a small footnote.
+ * large spaced digits or a single black button, and a small footnote.
  *
  * The plain-text part is always sent too, so the HTML is only presentation.
  * Fonts are the system's own (San Francisco on Apple devices, Segoe UI on
@@ -26,7 +26,6 @@ export const LOGO_CID = "mark@recievr";
 export const logoAttachment = () => ({ filename: "recievr.png", content: Buffer.from(MAIL_LOGO_PNG, "base64"), contentType: "image/png", cid: LOGO_CID, contentDisposition: "inline" as const });
 
 const SANS = `-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Helvetica,Arial,sans-serif`;
-const MONO = `ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,'Liberation Mono',monospace`;
 const INK = "#111111";
 const MUTED = "#8a8a8f";
 
@@ -69,7 +68,7 @@ export function mailText(m: Mail): string {
 export function mailHtml(m: Mail, subject = m.heading): string {
   const p = (s: string, extra = "") => `<p style="margin:0 0 16px;font-family:${SANS};font-size:16px;line-height:28px;letter-spacing:0.2px;color:${MUTED};${extra}">${rich(s)}</p>`;
   const code = m.code
-    ? `<tr><td align="center" style="padding:28px 0 8px"><div style="font-family:${MONO};font-size:40px;line-height:48px;font-weight:500;letter-spacing:14px;color:${INK};padding-left:14px">${esc(m.code)}</div></td></tr>`
+    ? `<tr><td align="center" style="padding:28px 0 8px"><div style="font-family:${SANS};font-size:42px;line-height:52px;font-weight:600;letter-spacing:12px;font-variant-numeric:tabular-nums;color:${INK};padding-left:12px">${esc(m.code)}</div></td></tr>`
     : "";
   const action = m.action
     ? `<tr><td align="center" style="padding:24px 0 8px"><a href="${esc(m.action.url)}" style="display:inline-block;background:${INK};color:#ffffff;font-family:${SANS};font-size:15px;font-weight:500;line-height:20px;text-decoration:none;padding:14px 28px;border-radius:12px">${esc(m.action.label)}</a></td></tr>`
