@@ -194,6 +194,22 @@ try {
     assert.equal(saved?.customerPaysFee, true);
     assert.ok(saved?.networks && saved.networks.length > 0, "one network unticked, the rest kept");
     await shot(page, "8d-checkout-settings");
+    // a payment link and an invoice
+    await page.getByRole("button", { name: "New link" }).click();
+    await page.getByLabel("What they're paying for").fill("Studio tote bag");
+    await page.getByLabel("Amount, dollars").fill("25");
+    await page.getByRole("button", { name: "Make link" }).click();
+    await page.getByText("Studio tote bag").waitFor();
+    await page.getByRole("button", { name: "New link" }).click();
+    await page.getByRole("radio", { name: "Invoice" }).click();
+    await page.getByLabel("What it's for").fill("Mixing, March");
+    await page.getByLabel("Amount, dollars").fill("1,200");
+    await page.getByLabel("Invoice number").fill("inv-2026-014");
+    await page.getByRole("button", { name: "Make invoice" }).click();
+    await page.getByText("Mixing, March").waitFor();
+    const made = await h.engine.links((await h.engine.merchants())[0]!.id);
+    assert.deepEqual(made.map((l) => [l.label, l.amountCents, l.once]), [["Mixing, March", 120_000, true], ["Studio tote bag", 2_500, false]]);
+    await shot(page, "8e-payment-links");
     await page.setViewportSize({ width: 320, height: 800 });
     await noSideScroll(page, "project page");
     await page.setViewportSize({ width: 1360, height: 900 });

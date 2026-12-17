@@ -138,6 +138,36 @@ test("customer pays the fee: the checkout asks for price plus fee, and the busin
   assert.equal(plain.fee_cents, undefined);
 });
 
+test("payment links: each visit its own checkout; an invoice reopens one checkout until it's paid; visitors are paced", async () => {
+  const w = await world();
+  const id = w.reg.merchant.id;
+  await assert.rejects(w.engine.createLink(id, { amountCents: 50, label: "Tiny" }), /from 100/);
+  await assert.rejects(w.engine.createLink(id, { amountCents: 2_500, label: "  " }), /name/);
+  const link = await w.engine.createLink(id, { amountCents: 2_500, label: "Studio tote bag" });
+  const a = await w.engine.openLink(link.id, "1.1.1.1");
+  const b = await w.engine.openLink(link.id, "1.1.1.2");
+  assert.notEqual(a.checkout_url, b.checkout_url, "a reusable link makes a checkout per visit");
+  const va = await w.engine.checkout(a.checkout_url.split("#")[1] as string);
+  assert.equal(va.amountCents, 2_500);
+  assert.equal(va.reference, "Studio tote bag");
+
+  const inv = await w.engine.createLink(id, { amountCents: 120_000, label: "Invoice 2026-014", reference: "inv-2026-014", once: true });
+  const first = await w.engine.openLink(inv.id, "2.2.2.2");
+  assert.equal((await w.engine.openLink(inv.id, "2.2.2.3")).checkout_url, first.checkout_url, "an invoice reopens its checkout");
+  w.advance(3 * 3600_000);
+  const later = await w.engine.openLink(inv.id, "2.2.2.4");
+  assert.notEqual(later.checkout_url, first.checkout_url, "once it runs out, a fresh one");
+
+  // turned off, unknown, or opened too often from one address
+  await w.engine.setLinkActive(id, link.id, false);
+  await assert.rejects(w.engine.openLink(link.id, "1.1.1.1"), /no longer active/);
+  await assert.rejects(w.engine.openLink("plink_doesnotexist", "1.1.1.1"), /doesn't exist/);
+  await w.engine.setLinkActive(id, link.id, true);
+  const tries = await Promise.allSettled(Array.from({ length: 15 }, () => w.engine.openLink(link.id, "9.9.9.9")));
+  assert.equal(tries.filter((t) => t.status === "fulfilled").length, 10);
+  assert.ok(!("open" in ((await w.engine.links(id)).find((l) => l.id === inv.id) as object)), "an invoice's checkout token is never listed");
+});
+
 /* ---------- wallet mode, end to end ---------- */
 
 test("wallet mode: quote, payment confirms on the real router, merchant notified with a signed webhook", async () => {

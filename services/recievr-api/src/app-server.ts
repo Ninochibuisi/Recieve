@@ -68,7 +68,7 @@ export type LinkRequest = { at: number; email: string; live: string; orgName: st
 export const linkSignature = (secret: string, m: LinkRequest) =>
   createHmac("sha256", secret).update(`recievr link v2\n${m.at}\n${m.email}\n${m.live}\n${m.orgName}\n${m.method}\n${m.path}\n${JSON.stringify(m.body ?? null)}`).digest("hex");
 /** What test mode reaches: who you are there, the options, and an organisation's projects. Never team, security or business details. */
-const TEST_PATHS = /^(me|options|orgs\/org_[a-f0-9]{18}\/projects(\/[A-Za-z0-9_-]{1,64}(\/[a-z-]{1,30}(\/[a-z-]{1,30})?)?)?)$/;
+const TEST_PATHS = /^(me|options|orgs\/org_[a-f0-9]{18}\/projects(\/[A-Za-z0-9_-]{1,64}(\/[a-z-]{1,30}(\/([a-z-]{1,30}|plinkt_[A-Za-z0-9_-]{6,64}\/active))?)?)?)$/;
 
 const HEADERS: Record<string, string> = {
   "strict-transport-security": "max-age=63072000; includeSubDomains",
@@ -627,6 +627,33 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     const g = await project(req, "projects.develop");
     const m = await deps.engine.updateMerchant(g.merchant.id, { useCase: (req.body as { useCase: UseCase }).useCase });
     return { project: projectView(m) };
+  });
+
+  /* ----- payment links and invoices ----- */
+  const linkView = (l: { id: string; amountCents: number; label: string; reference: string; once: boolean; active: boolean; createdAt: Date; opened: number }) => ({
+    ...l,
+    url: `${(deps.publicUrl ?? "").replace(/\/+$/, "")}/l/${l.id}`,
+  });
+  app.get("/app/api/orgs/:org/projects/:id/links", { schema: projParams }, async (req) => {
+    const g = await project(req, "view");
+    return { links: (await deps.engine.links(g.merchant.id)).map(linkView) };
+  });
+  app.post(
+    "/app/api/orgs/:org/projects/:id/links",
+    { schema: { ...projParams, body: obj({ amountCents: { type: "integer", minimum: 100, maximum: 100_000_000 }, label: { type: "string", minLength: 1, maxLength: 120 }, reference: { type: "string", maxLength: 100 }, once: { type: "boolean" } }, ["amountCents", "label"]) } },
+    async (req, reply) => {
+      const g = await project(req, "projects.develop");
+      const b = req.body as { amountCents: number; label: string; reference?: string; once?: boolean };
+      const l = await deps.engine.createLink(g.merchant.id, { amountCents: b.amountCents, label: b.label, ...(b.reference ? { reference: b.reference } : {}), ...(b.once ? { once: true } : {}) });
+      await audit(req, g.account.id, g.org.id, b.once ? "invoice made" : "payment link made", `${g.merchant.id} ${l.id}`);
+      return reply.code(201).send({ link: linkView(l) });
+    },
+  );
+  app.post("/app/api/orgs/:org/projects/:id/links/:link/active", { schema: { params: obj({ org: ID, id: ID, link: { type: "string", maxLength: 80 } }, ["org", "id", "link"]), body: obj({ active: { type: "boolean" } }, ["active"]) } }, async (req) => {
+    const g = await project(req, "projects.develop");
+    const l = await deps.engine.setLinkActive(g.merchant.id, (req.params as { link: string }).link, (req.body as { active: boolean }).active);
+    await audit(req, g.account.id, g.org.id, l.active ? "payment link turned on" : "payment link turned off", `${g.merchant.id} ${l.id}`);
+    return { link: linkView(l) };
   });
 
   // Checkout settings: what customers see and can pay with. Changes nothing about where money goes.

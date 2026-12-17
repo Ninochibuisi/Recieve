@@ -982,3 +982,31 @@ test("levels: approval starts a business at basic, every live project shares its
   assert.equal((await t.get(`${url}/limits`, owner.cookie)).json().level.monthlyCents, 5_000_000);
   assert.ok(t.mail.some((m) => m.subject === "Your limits have changed" && /\$10,000 in one payment/.test(m.text)));
 });
+
+/* ---------- payment links and invoices ---------- */
+
+test("payment links: made from the dashboard, opened from the public address, turned off; a developer can't see another business's", async () => {
+  const t = await setup();
+  const owner = await t.signup("ada@northwind.example");
+  const p = await t.newProject(owner);
+  const url = `/app/api/orgs/${owner.org}/projects/${p.project.id}/links`;
+  const made = await t.post(url, { amountCents: 2_500, label: "Studio tote bag" }, owner.cookie);
+  assert.equal(made.statusCode, 201, made.body);
+  const link = made.json().link as { id: string; url: string; active: boolean };
+  assert.match(link.id, /^plinkt_/, "a test link says so, so the gateway sends it to the sandbox");
+  assert.equal((await t.get(url, owner.cookie)).json().links.length, 1);
+
+  const open = await t.h.app.inject({ method: "GET", url: `/l/${link.id}`, remoteAddress: "10.1.1.1" });
+  assert.equal(open.statusCode, 303);
+  assert.match(String(open.headers.location), /\?session=sess_[^#]+#cs_test_/);
+
+  const off = await t.post(`${url}/${link.id}/active`, { active: false }, owner.cookie);
+  assert.equal(off.json().link.active, false);
+  const closed = await t.h.app.inject({ method: "GET", url: `/l/${link.id}`, remoteAddress: "10.1.1.1" });
+  assert.equal(closed.statusCode, 404);
+  assert.match(closed.body, /isn't active/);
+
+  // another business can't reach it through its own project path
+  const other = await t.signup("eve@other.example");
+  assert.equal((await t.get(`/app/api/orgs/${other.org}/projects/${p.project.id}/links`, other.cookie)).statusCode, 404);
+});

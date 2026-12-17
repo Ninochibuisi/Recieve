@@ -332,6 +332,17 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     return cached.options;
   };
 
+  // A payment link or invoice: straight to its checkout. Anything wrong is a short page in plain words.
+  app.get("/l/:id", { schema: { params: S.obj({ id: { type: "string", maxLength: 80 } }, ["id"]) } }, async (req, reply) => {
+    try {
+      const r = await deps.engine.openLink((req.params as { id: string }).id, req.ip);
+      return reply.code(303).header("cache-control", "no-store").redirect(r.checkout_url, 303);
+    } catch (e) {
+      const msg = e instanceof EngineError && e.code === "SESSION_CLOSED" ? "This invoice is already paid." : e instanceof EngineError && e.code === "RATE_LIMITED" ? "Too many tries. Wait a little and open the link again." : "This payment link isn't active. Ask the shop for a new one.";
+      return reply.code(e instanceof EngineError && e.code === "RATE_LIMITED" ? 429 : 404).header("cache-control", "no-store").type("text/html; charset=utf-8").send(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Payment link</title><p>${msg}</p>`);
+    }
+  });
+
   app.get("/v1/checkout", async (req) => {
     const v = await deps.engine.checkout(checkoutToken(req));
     const allowed = v.merchant.networks;

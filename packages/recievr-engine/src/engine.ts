@@ -328,7 +328,28 @@ export type Merchant = {
   limits?: BusinessLimits;
   /** The project's checkout settings. Unset fields keep the defaults. */
   settings?: CheckoutSettings;
+  /** Payment links and invoices, newest first. */
+  links?: PaymentLink[];
 };
+
+export type PaymentLink = {
+  id: string;
+  amountCents: number;
+  /** What the customer is paying for, shown on the checkout. */
+  label: string;
+  /** Comes back on every checkout and webhook from this link. */
+  reference: string;
+  /** An invoice: one payment, and the same checkout until it's paid or runs out. */
+  once: boolean;
+  active: boolean;
+  createdAt: Date;
+  /** How many checkouts the link has made. */
+  opened: number;
+  /** An invoice's current checkout, so a second visit reopens it. Stored sealed with the project, never shown. */
+  open?: { sessionId: string; token: string };
+};
+export const LINK_LIMITS = { perProject: 100, kept: 500, perLink: { burst: 30, perSecond: 30 / 3600 }, perVisitor: { burst: 10, perSecond: 10 / 3600 } };
+const cleanLabel = (x: unknown) => (typeof x === "string" ? x.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) : "");
 
 /**
  * What a business can choose for its checkout: the networks customers may pay on (all when unset), how long a
@@ -370,6 +391,8 @@ export type Session = {
   amountCents: number;
   /** When the customer pays Recievr's fee: the business's own price. amountCents is this plus the fee. */
   baseCents?: number;
+  /** The payment link or invoice this checkout was opened from. */
+  linkId?: string;
   settlementToken: Token;
   state: SessionState;
   createdAt: Date;
@@ -889,11 +912,24 @@ export class RecievrEngine {
     if (prior.kind === "conflict") throw new EngineError("IDEMPOTENCY_CONFLICT", "this idempotency key was used for a different request");
     if (!Number.isSafeInteger(body.amount_cents) || body.amount_cents < 100 || body.amount_cents > 100_000_000) throw new EngineError("INVALID_REQUEST", "amount_cents must be a whole number from 100 to 100000000");
     checkReference(body.reference);
+    const { s, tok } = await this.startSession(m, body.amount_cents, body.reference);
+    const response = this.sessionReply(s, tok.token);
+    await this.store.putIdempotency(idemKey, { fingerprint: fp, response });
+    return response;
+  }
+
+  private sessionReply(s: Session, token: string): { id: string; checkout_url: string; client_token: string; expires_at: string; amount_cents: number; fee_cents?: number } {
+    return { id: s.id, checkout_url: `${this.cfg.checkoutBase}/?session=${s.id}#${token}`, client_token: token, expires_at: s.expiresAt.toISOString(), amount_cents: s.amountCents, ...(s.baseCents !== undefined ? { fee_cents: s.amountCents - s.baseCents } : {}) };
+  }
+
+  /** Makes and saves a checkout for a project, within its limits. The caller has checked the amount and reference. */
+  private async startSession(m: Merchant, amountCents: number, reference: string, extra: Partial<Session> = {}): Promise<{ s: Session; tok: { token: string; hash: string } }> {
+    const body = { amount_cents: amountCents, reference };
     // The day's limit is checked and the checkout saved one at a time per project in this process. Across
     // servers, each checkout is counted again after it is saved and withdrawn if the day is over: the last
     // checkout to count always sees every one that stayed, so together they never pass the limit.
     const total = this.limitsFor(m).total;
-    const { s, tok } = await this.oneAtATime(total ? `limit:${total.ids.slice().sort()[0]}` : null, async () => {
+    return this.oneAtATime(total ? `limit:${total.ids.slice().sort()[0]}` : null, async () => {
     // When the customer pays the fee, the checkout asks for the price plus the fee; the business still receives its price.
     const charged = m.settings?.customerPaysFee ? withFee(body.amount_cents, this.cfg.feeBps, this.cfg.feeMinCents) : body.amount_cents;
     await this.checkLaunchLimits(m, charged);
@@ -926,6 +962,7 @@ export class RecievrEngine {
       duplicates: [],
       notes: [],
       history: [{ at: now, event: "created", state: "open" }],
+      ...extra,
     };
     const version = await this.store.saveSession(s, null, []);
     if (total && ((await this.usedIn(total.ids, total.windowMs)) ?? Infinity) > total.cents) {
@@ -935,10 +972,68 @@ export class RecievrEngine {
     }
     return { s, tok };
     });
-    const id = s.id;
-    const response = { id, checkout_url: `${this.cfg.checkoutBase}/?session=${id}#${tok.token}`, client_token: tok.token, expires_at: s.expiresAt.toISOString(), amount_cents: s.amountCents, ...(s.baseCents !== undefined ? { fee_cents: s.amountCents - s.baseCents } : {}) };
-    await this.store.putIdempotency(idemKey, { fingerprint: fp, response });
-    return response;
+  }
+
+  /* ---------- payment links and invoices ---------- */
+
+  /**
+   * A payment link: a fixed amount anyone with the link can pay, each visit its own checkout. An invoice is a
+   * link for one payment: every visit opens the same checkout until it is paid or runs out, then a fresh one
+   * until one is paid.
+   */
+  async createLink(merchantId: string, input: { amountCents: number; label: string; reference?: string; once?: boolean }): Promise<PaymentLink> {
+    const m = await this.merchant(merchantId);
+    if (!Number.isSafeInteger(input.amountCents) || input.amountCents < 100 || input.amountCents > 100_000_000) throw new EngineError("INVALID_REQUEST", "the amount is whole cents, from 100 to 100000000");
+    const label = cleanLabel(input.label);
+    if (!label) throw new EngineError("INVALID_REQUEST", "give the link a name customers will recognise");
+    const reference = input.reference?.trim() || label.slice(0, 100);
+    checkReference(reference);
+    const live = (m.links ?? []).filter((l) => l.active);
+    if (live.length >= LINK_LIMITS.perProject) throw new EngineError("INVALID_REQUEST", `a project can have up to ${LINK_LIMITS.perProject} active links`);
+    const link: PaymentLink = { id: this.ports.random.id(this.cfg.livemode ? "plink" : "plinkt"), amountCents: input.amountCents, label, reference, once: !!input.once, active: true, createdAt: this.ports.clock.now(), opened: 0 };
+    await this.store.putMerchant({ ...m, links: [link, ...(m.links ?? [])].slice(0, LINK_LIMITS.kept) });
+    await this.store.putIdempotency(`link:${link.id}`, { fingerprint: m.id, response: null });
+    return link;
+  }
+
+  async links(merchantId: string): Promise<PaymentLink[]> {
+    return ((await this.merchant(merchantId)).links ?? []).map(({ open: _open, ...l }) => l);
+  }
+
+  async setLinkActive(merchantId: string, linkId: string, active: boolean): Promise<PaymentLink> {
+    const m = await this.merchant(merchantId);
+    const link = (m.links ?? []).find((l) => l.id === linkId);
+    if (!link) throw new EngineError("NOT_FOUND", "no such link");
+    const next = { ...link, active };
+    await this.store.putMerchant({ ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? next : l)) });
+    const { open: _open, ...shown } = next;
+    return shown;
+  }
+
+  /** Someone opened a link: the checkout to send them to. `visitor` is the address they came from, for pacing. */
+  async openLink(linkId: string, visitor: string): Promise<{ checkout_url: string }> {
+    if (typeof linkId !== "string" || !/^plinkt?_[A-Za-z0-9_-]{6,64}$/.test(linkId)) throw new EngineError("NOT_FOUND", "this link doesn't exist");
+    const owner = await this.store.getIdempotency(`link:${linkId}`);
+    if (!owner) throw new EngineError("NOT_FOUND", "this link doesn't exist");
+    this.limit(`link-visitor:${visitor}`, LINK_LIMITS.perVisitor);
+    let m = await this.merchant(owner.fingerprint);
+    const link = (m.links ?? []).find((l) => l.id === linkId);
+    if (!link || !link.active || m.pausedAt) throw new EngineError("NOT_FOUND", "this link is no longer active");
+    return this.oneAtATime(`link:${linkId}`, async () => {
+      m = await this.merchant(m.id);
+      const cur = (m.links ?? []).find((l) => l.id === linkId) as PaymentLink;
+      // An invoice reopens the checkout already made for it while that one can still be paid.
+      if (cur.once && cur.open) {
+        const prev = await this.store.getSession(cur.open.sessionId);
+        if (prev && ["paid", "converting", "forwarding", "settled", "held"].includes(prev.value.state)) throw new EngineError("SESSION_CLOSED", "this invoice is already paid");
+        if (prev && prev.value.state !== "expired" && prev.value.expiresAt > this.ports.clock.now()) return { checkout_url: this.sessionReply(prev.value, cur.open.token).checkout_url };
+      }
+      this.limit(`link:${linkId}`, LINK_LIMITS.perLink);
+      const { s, tok } = await this.startSession(m, cur.amountCents, cur.reference, { linkId });
+      const next: PaymentLink = { ...cur, opened: cur.opened + 1, ...(cur.once ? { open: { sessionId: s.id, token: tok.token } } : {}) };
+      await this.store.putMerchant({ ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? next : l)) });
+      return { checkout_url: this.sessionReply(s, tok.token).checkout_url };
+    });
   }
 
   private symbolOf(a: SettlementAddress): string {
@@ -2034,7 +2129,7 @@ export class RecievrEngine {
       type,
       created: Math.floor(now.getTime() / 1000),
       livemode: this.cfg.livemode,
-      data: { session_id: s.id, reference: s.reference, amount_cents: s.amountCents, ...(s.baseCents !== undefined ? { price_cents: s.baseCents, customer_fee_cents: s.amountCents - s.baseCents } : {}), ...(s.tunnel ? { forwarder: this.forwarderOf(s) } : {}), ...data },
+      data: { session_id: s.id, reference: s.reference, amount_cents: s.amountCents, ...(s.baseCents !== undefined ? { price_cents: s.baseCents, customer_fee_cents: s.amountCents - s.baseCents } : {}), ...(s.linkId ? { payment_link_id: s.linkId } : {}), ...(s.tunnel ? { forwarder: this.forwarderOf(s) } : {}), ...data },
     };
     const out = this.pending.get(s);
     if (!out) throw new Error("events can only be raised while a session is being changed");

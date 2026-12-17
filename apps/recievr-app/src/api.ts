@@ -45,6 +45,7 @@ export type Project = {
   createdAt: string | null;
   settings: { networks: string[] | null; checkoutMinutes: number | null; color: string | null; customerPaysFee: boolean };
 };
+export type PayLink = { id: string; url: string; amountCents: number; label: string; reference: string; once: boolean; active: boolean; createdAt: string; opened: number };
 export type UseCase = "store" | "invoices" | "subscriptions" | "donations" | "platform" | "custom";
 export type ProjectDetail = {
   project: Project;
@@ -188,6 +189,9 @@ export const api = {
   recoverCancel: (cancel: string) => call<{ ok: true }>("POST", "/recover/cancel", { cancel }),
 
   options: () => call<{ mode: "test" | "live"; otherDashboard: string | null; testMode?: boolean; volumes: string[]; publicUrl: string | null; settlement: { chain: string; chainName: string; symbol: string }[]; networks: { id: string; name: string }[] }>("GET", "/options"),
+  links: (org: string, id: string) => call<{ links: PayLink[] }>("GET", `/orgs/${org}/projects/${id}/links`),
+  makeLink: (org: string, id: string, l: { amountCents: number; label: string; reference?: string; once?: boolean }) => call<{ link: PayLink }>("POST", `/orgs/${org}/projects/${id}/links`, l),
+  setLinkActive: (org: string, id: string, link: string, active: boolean) => call<{ link: PayLink }>("POST", `/orgs/${org}/projects/${id}/links/${link}/active`, { active }),
   saveSettings: (org: string, id: string, s: { networks?: string[]; checkoutMinutes?: number; color?: string; customerPaysFee?: boolean }) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/settings`, s),
 
   /* organisations */
