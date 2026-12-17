@@ -180,3 +180,18 @@ test("no dead links: every in-page link has its section, no paths to pages that 
     else assert.match(href, /^%VITE_SIGN(IN|UP)_URL%$/, `${href}: unexpected destination`);
   }
 });
+
+test("the static server sends every _headers rule, and assets keep the site-wide headers too", async () => {
+  const { nginxConf, parseHeaders } = await import("../deploy/nginx-conf.js");
+  const text = readFileSync(new URL("../public/_headers", import.meta.url), "utf8");
+  const conf = nginxConf(text);
+  const site = parseHeaders(text).find((r) => r.path === "/*")?.headers ?? [];
+  for (const name of ["Content-Security-Policy", "Strict-Transport-Security", "X-Content-Type-Options", "X-Frame-Options"]) assert.ok(site.some(([k]) => k === name), name);
+  const blocks = conf.split(/\n  location /).slice(1);
+  assert.ok(blocks.length >= 2);
+  // nginx forgets server-level add_header inside a location with its own, so every location that adds any must add all.
+  for (const b of blocks.filter((x) => x.includes("add_header"))) for (const [k] of site) assert.ok(b.includes(`add_header ${k} `), `${k} missing in location ${b.split("\n")[0]}`);
+  assert.match(conf, /location \^~ \/assets\/ \{[^}]*Cache-Control "public, max-age=31536000, immutable"/);
+  assert.match(conf, /location = \/_headers \{ return 404; \}/);
+  assert.throws(() => nginxConf('/*\n  X-Test: a"b\n'));
+});
