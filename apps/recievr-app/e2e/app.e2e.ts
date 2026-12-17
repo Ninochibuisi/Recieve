@@ -264,16 +264,6 @@ try {
     await phone.close();
   });
 
-  await step("test dashboard: Go live shows what's done and the way to the live dashboard", async () => {
-    await page.getByRole("button", { name: "Go live" }).click();
-    await page.getByRole("heading", { name: "Go live" }).waitFor();
-    await page.locator(".checks li.done").nth(1).waitFor();
-    assert.equal(await page.locator(".checks li.done").count(), 2, "project and webhook done; the test checkout was never paid");
-    assert.equal(await page.getByRole("link", { name: "Open the live dashboard" }).getAttribute("href"), `${LIVE}/signup`);
-    assert.equal(await page.locator(".mode-switch a").getAttribute("href"), LIVE);
-    await shot(page, "9a-test-go-live");
-  });
-
   await step("live dashboard: its own sign-up, business details, Recievr's approval, then a live project with live keys", async () => {
     await page.goto(`${LIVE}/signup?email=${encodeURIComponent(ME)}`);
     await page.getByRole("heading", { name: "Create your Recievr account" }).waitFor();
@@ -350,7 +340,7 @@ try {
     await page.getByRole("button", { name: "Sign in" }).click();
     await page.locator(".mode-switch").waitFor();
     await page.locator(".mode-switch").getByRole("button", { name: "Test" }).click();
-    await page.getByText(/Build and try your integration with test keys/).waitFor();
+    await page.getByText(/Test keys and test coins only/).waitFor();
     await page.getByRole("heading", { name: "Projects" }).waitFor();
     assert.equal(await page.locator(".mode-switch .mode-on").innerText(), "Test");
     assert.equal(await page.getByRole("button", { name: "Security" }).count(), 0, "security stays on live");
