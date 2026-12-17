@@ -186,10 +186,12 @@ try {
     const net = page.getByRole("checkbox").first();
     await net.uncheck();
     await page.getByLabel("Open for").selectOption("30");
+    await page.getByLabel("Your customer pays it, added to the price").check();
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await page.getByText("Saved", { exact: true }).waitFor();
     const saved = (await h.engine.merchant((await h.engine.merchants())[0]!.id)).settings;
     assert.equal(saved?.checkoutMinutes, 30);
+    assert.equal(saved?.customerPaysFee, true);
     assert.ok(saved?.networks && saved.networks.length > 0, "one network unticked, the rest kept");
     await shot(page, "8d-checkout-settings");
     await page.setViewportSize({ width: 320, height: 800 });

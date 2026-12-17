@@ -38,6 +38,8 @@ export type SessionView = {
   merchantDomain: string;
   reference: string;
   amountCents: number;
+  /** Part of the amount that is the service fee, when the shop passes it on. */
+  feeCents?: number;
   settlement: { symbol: string; chainName: string };
   networks: Network[];
   options: PayOption[];

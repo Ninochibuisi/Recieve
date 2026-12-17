@@ -100,7 +100,7 @@ function projectView(m: Merchant) {
     useCase: m.useCase ?? null,
     webhookCheckedAt: m.webhookCheckedAt ?? null,
     createdAt: m.createdAt ?? null,
-    settings: { networks: m.settings?.networks ?? null, checkoutMinutes: m.settings?.checkoutMinutes ?? null, color: m.settings?.color ?? null },
+    settings: { networks: m.settings?.networks ?? null, checkoutMinutes: m.settings?.checkoutMinutes ?? null, color: m.settings?.color ?? null, customerPaysFee: !!m.settings?.customerPaysFee },
   };
 }
 
@@ -639,13 +639,14 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
           networks: { type: "array", minItems: 1, maxItems: 20, items: { type: "string", maxLength: 20 } },
           checkoutMinutes: { type: "integer", minimum: 15, maximum: 1440 },
           color: { type: "string", pattern: "^#[0-9a-fA-F]{6}$" },
+          customerPaysFee: { type: "boolean" },
         }),
       },
     },
     async (req) => {
       const g = await project(req, "projects.develop");
-      const b = req.body as { networks?: ChainId[]; checkoutMinutes?: number; color?: string };
-      const m = await deps.engine.updateMerchant(g.merchant.id, { settings: { ...(b.networks ? { networks: b.networks } : {}), ...(b.checkoutMinutes ? { checkoutMinutes: b.checkoutMinutes } : {}), ...(b.color ? { color: b.color } : {}) } });
+      const b = req.body as { networks?: ChainId[]; checkoutMinutes?: number; color?: string; customerPaysFee?: boolean };
+      const m = await deps.engine.updateMerchant(g.merchant.id, { settings: { ...(b.networks ? { networks: b.networks } : {}), ...(b.checkoutMinutes ? { checkoutMinutes: b.checkoutMinutes } : {}), ...(b.color ? { color: b.color } : {}), ...(b.customerPaysFee ? { customerPaysFee: true } : {}) } });
       await audit(req, g.account.id, g.org.id, "checkout settings changed", g.merchant.id);
       return { project: projectView(m) };
     },

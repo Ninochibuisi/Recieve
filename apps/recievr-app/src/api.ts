@@ -43,7 +43,7 @@ export type Project = {
   useCase: UseCase | null;
   webhookCheckedAt: string | null;
   createdAt: string | null;
-  settings: { networks: string[] | null; checkoutMinutes: number | null; color: string | null };
+  settings: { networks: string[] | null; checkoutMinutes: number | null; color: string | null; customerPaysFee: boolean };
 };
 export type UseCase = "store" | "invoices" | "subscriptions" | "donations" | "platform" | "custom";
 export type ProjectDetail = {
@@ -188,7 +188,7 @@ export const api = {
   recoverCancel: (cancel: string) => call<{ ok: true }>("POST", "/recover/cancel", { cancel }),
 
   options: () => call<{ mode: "test" | "live"; otherDashboard: string | null; testMode?: boolean; volumes: string[]; publicUrl: string | null; settlement: { chain: string; chainName: string; symbol: string }[]; networks: { id: string; name: string }[] }>("GET", "/options"),
-  saveSettings: (org: string, id: string, s: { networks?: string[]; checkoutMinutes?: number; color?: string }) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/settings`, s),
+  saveSettings: (org: string, id: string, s: { networks?: string[]; checkoutMinutes?: number; color?: string; customerPaysFee?: boolean }) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/settings`, s),
 
   /* organisations */
   acceptInvite: (token: string) => call<{ org: { id: string; name: string }; role: Role }>("POST", "/invites/accept", { token }),

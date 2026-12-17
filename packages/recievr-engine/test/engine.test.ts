@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CHAINS, NATIVE, verifyWebhook, type ChainId } from "@recievr/core";
-import { EngineError, toleranceFor } from "../src/index.js";
+import { EngineError, toleranceFor, withFee } from "../src/index.js";
+import { FEE_BPS, FEE_MIN_CENTS, feeCents } from "@recievr/core";
 import { DEPOSIT_TRON, HOT_ARB, MERCHANT_ADDR, deposit, ethArb, newCheckout, routerEvent, usdcArb, usdtTron, world } from "./helpers.js";
 
 /* ---------- merchant onboarding and API ---------- */
@@ -114,6 +115,27 @@ test("checkout settings: networks a shop takes, how long a checkout stays open, 
   // back to every network
   await w.engine.updateMerchant(id, { settings: {} });
   await w.engine.quote(s.client_token, { chain: "arbitrum", token: NATIVE, mode: "wallet" });
+});
+
+test("customer pays the fee: the checkout asks for price plus fee, and the business still gets its full price", async () => {
+  for (let base = 100; base < 200_000; base += 37) {
+    const g = withFee(base, FEE_BPS, FEE_MIN_CENTS);
+    assert.ok(g - feeCents(g, FEE_BPS, FEE_MIN_CENTS) >= base, `${base}: never short`);
+    assert.ok(g - 1 - feeCents(g - 1, FEE_BPS, FEE_MIN_CENTS) < base, `${base}: never more than needed`);
+  }
+  const w = await world();
+  await w.engine.updateMerchant(w.reg.merchant.id, { settings: { customerPaysFee: true } });
+  const s = await w.engine.createSession(w.reg.apiKey, { amount_cents: 10_000, reference: "fee-1" }, "fee-payer-0001");
+  assert.equal(s.amount_cents, 10_101);
+  assert.equal(s.fee_cents, 101);
+  const v = await w.engine.checkout(s.client_token);
+  assert.equal(v.amountCents, 10_101);
+  assert.equal(v.feeCents, 101);
+  // off again: the price is the price
+  await w.engine.updateMerchant(w.reg.merchant.id, { settings: {} });
+  const plain = await w.engine.createSession(w.reg.apiKey, { amount_cents: 10_000, reference: "fee-2" }, "fee-payer-0002");
+  assert.equal(plain.amount_cents, 10_000);
+  assert.equal(plain.fee_cents, undefined);
 });
 
 /* ---------- wallet mode, end to end ---------- */

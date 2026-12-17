@@ -78,7 +78,10 @@ export function Choose({ session, onChoose, busy, api }: { session: SessionView;
         <ToPill session={session} />
         <div className="hero-label">Amount due</div>
         <div className="hero-amount num due-amount">{formatUsd(session.amountCents)}</div>
-        <div className="hero-sub">{session.reference}</div>
+        <div className="hero-sub">
+          {session.reference}
+          {session.feeCents ? ` · includes ${formatUsd(session.feeCents)} service fee` : ""}
+        </div>
       </div>
 
       {needsPayer ? <PayerDetails api={api} onDone={() => setNeedsPayer(false)} /> : null}

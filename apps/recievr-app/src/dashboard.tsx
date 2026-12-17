@@ -824,6 +824,7 @@ function CheckoutSettings({ org, project, networks, onProject }: { org: string; 
   const [picked, setPicked] = useState<string[]>(cur.networks ?? networks.map((n) => n.id));
   const [minutes, setMinutes] = useState(cur.checkoutMinutes ?? 60);
   const [color, setColor] = useState(cur.color ?? "#111111");
+  const [customerFee, setCustomerFee] = useState(cur.customerPaysFee);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -833,7 +834,7 @@ function CheckoutSettings({ org, project, networks, onProject }: { org: string; 
     setError(null);
     try {
       const all = picked.length === networks.length;
-      const r = await api.saveSettings(org, project.id, { ...(all ? {} : { networks: picked }), checkoutMinutes: minutes, color });
+      const r = await api.saveSettings(org, project.id, { ...(all ? {} : { networks: picked }), checkoutMinutes: minutes, color, customerPaysFee: customerFee });
       onProject(r.project);
       setSaved(true);
     } catch (e) {
@@ -876,6 +877,17 @@ function CheckoutSettings({ org, project, networks, onProject }: { org: string; 
         </Field>
         <Field label="Accent colour">{(id, d) => <input id={id} aria-describedby={d} type="color" className="input color" value={color} onChange={(e) => (setSaved(false), setColor(e.target.value))} />}</Field>
       </div>
+      <fieldset className="stack-sm">
+        <legend className="muted small">Service fee</legend>
+        <label className="check">
+          <input type="radio" name="fee" checked={!customerFee} onChange={() => (setSaved(false), setCustomerFee(false))} />
+          <span>You pay it</span>
+        </label>
+        <label className="check">
+          <input type="radio" name="fee" checked={customerFee} onChange={() => (setSaved(false), setCustomerFee(true))} />
+          <span>Your customer pays it, added to the price</span>
+        </label>
+      </fieldset>
       <Problem error={error} />
       <div className="row">
         <Button kind="ink" busy={busy} type="submit" disabled={!picked.length}>

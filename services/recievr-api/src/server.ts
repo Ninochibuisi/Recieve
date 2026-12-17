@@ -343,6 +343,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       merchantDomain: v.merchant.domain,
       reference: v.reference,
       amountCents: v.amountCents,
+      ...(v.feeCents !== undefined ? { feeCents: v.feeCents } : {}),
       settlement: { symbol: v.settlement.symbol, chainName: CHAINS[v.settlement.chain].name },
       networks,
       options,

@@ -334,7 +334,18 @@ export type Merchant = {
  * What a business can choose for its checkout: the networks customers may pay on (all when unset), how long a
  * checkout stays open, and an accent colour.
  */
-export type CheckoutSettings = { networks?: ChainId[]; checkoutMinutes?: number; color?: string };
+export type CheckoutSettings = { networks?: ChainId[]; checkoutMinutes?: number; color?: string; customerPaysFee?: boolean };
+
+/**
+ * The price to ask when the customer pays Recievr's fee: the smallest amount that still leaves the business its
+ * full price after the fee. Fees round down, so this never leaves the business short.
+ */
+export function withFee(baseCents: number, feeBps: number, minCents: number): number {
+  let g = baseCents + feeCents(baseCents, feeBps, minCents);
+  while (g - feeCents(g, feeBps, minCents) < baseCents) g++;
+  while (g - 1 - feeCents(g - 1, feeBps, minCents) >= baseCents) g--;
+  return g;
+}
 export const CHECKOUT_MINUTES = { min: 15, max: 1440 };
 
 export type BusinessLimits = { perCheckoutCents?: number; monthlyCents?: number; group: string[] };
@@ -357,6 +368,8 @@ export type Session = {
   merchantId: string;
   reference: string;
   amountCents: number;
+  /** When the customer pays Recievr's fee: the business's own price. amountCents is this plus the fee. */
+  baseCents?: number;
   settlementToken: Token;
   state: SessionState;
   createdAt: Date;
@@ -437,6 +450,8 @@ export type CheckoutView = {
   receiptInvite?: boolean;
   reference: string;
   amountCents: number;
+  /** Set when the customer pays Recievr's fee: the part of amountCents that is the fee. */
+  feeCents?: number;
   settlement: { symbol: string; chain: ChainId };
   state: SessionState;
   expiresAt: string;
@@ -679,6 +694,7 @@ export class RecievrEngine {
         if (!/^#[0-9a-f]{6}$/i.test(color)) throw new EngineError("INVALID_REQUEST", "the colour is a hex code like #1a6cff");
         clean.color = color.toLowerCase();
       }
+      if (input.settings.customerPaysFee) clean.customerPaysFee = true;
       next.settings = clean;
     }
     if (input.useCase !== undefined) {
@@ -862,7 +878,7 @@ export class RecievrEngine {
     }
   }
 
-  async createSession(apiKey: string, body: { amount_cents: number; reference: string }, idempotencyKey: string): Promise<{ id: string; checkout_url: string; client_token: string; expires_at: string }> {
+  async createSession(apiKey: string, body: { amount_cents: number; reference: string }, idempotencyKey: string): Promise<{ id: string; checkout_url: string; client_token: string; expires_at: string; amount_cents: number; fee_cents?: number }> {
     let m = await this.authenticate(apiKey, "sessions:write");
     this.limit(`create:${m.id}`, LIMITS.createSession);
     if (!/^[A-Za-z0-9_.:-]{8,128}$/.test(idempotencyKey)) throw new EngineError("INVALID_REQUEST", "idempotency key must be 8 to 128 safe characters");
@@ -878,7 +894,9 @@ export class RecievrEngine {
     // checkout to count always sees every one that stayed, so together they never pass the limit.
     const total = this.limitsFor(m).total;
     const { s, tok } = await this.oneAtATime(total ? `limit:${total.ids.slice().sort()[0]}` : null, async () => {
-    await this.checkLaunchLimits(m, body.amount_cents);
+    // When the customer pays the fee, the checkout asks for the price plus the fee; the business still receives its price.
+    const charged = m.settings?.customerPaysFee ? withFee(body.amount_cents, this.cfg.feeBps, this.cfg.feeMinCents) : body.amount_cents;
+    await this.checkLaunchLimits(m, charged);
 
     if (this.ports.vaults && m.vault === undefined) {
       // A company from before per-company wallets gets its own now.
@@ -893,7 +911,8 @@ export class RecievrEngine {
       id,
       merchantId: m.id,
       reference: body.reference,
-      amountCents: body.amount_cents,
+      amountCents: charged,
+      ...(charged !== body.amount_cents ? { baseCents: body.amount_cents } : {}),
       settlementToken: asset,
       state: "open",
       createdAt: now,
@@ -917,7 +936,7 @@ export class RecievrEngine {
     return { s, tok };
     });
     const id = s.id;
-    const response = { id, checkout_url: `${this.cfg.checkoutBase}/?session=${id}#${tok.token}`, client_token: tok.token, expires_at: s.expiresAt.toISOString() };
+    const response = { id, checkout_url: `${this.cfg.checkoutBase}/?session=${id}#${tok.token}`, client_token: tok.token, expires_at: s.expiresAt.toISOString(), amount_cents: s.amountCents, ...(s.baseCents !== undefined ? { fee_cents: s.amountCents - s.baseCents } : {}) };
     await this.store.putIdempotency(idemKey, { fingerprint: fp, response });
     return response;
   }
@@ -959,6 +978,7 @@ export class RecievrEngine {
       ...(this.cfg.siteUrl ? { poweredBy: `${this.cfg.siteUrl.replace(/\/+$/, "")}/?ref=${this.referralCode(m)}`, ...(m.receiptInvite !== false ? { receiptInvite: true } : {}) } : {}),
       reference: s.reference,
       amountCents: s.amountCents,
+      ...(s.baseCents !== undefined ? { feeCents: s.amountCents - s.baseCents } : {}),
       settlement: { symbol: s.settlementToken.symbol, chain: s.settlementToken.chain },
       state: s.state,
       expiresAt: s.expiresAt.toISOString(),
@@ -2014,7 +2034,7 @@ export class RecievrEngine {
       type,
       created: Math.floor(now.getTime() / 1000),
       livemode: this.cfg.livemode,
-      data: { session_id: s.id, reference: s.reference, amount_cents: s.amountCents, ...(s.tunnel ? { forwarder: this.forwarderOf(s) } : {}), ...data },
+      data: { session_id: s.id, reference: s.reference, amount_cents: s.amountCents, ...(s.baseCents !== undefined ? { price_cents: s.baseCents, customer_fee_cents: s.amountCents - s.baseCents } : {}), ...(s.tunnel ? { forwarder: this.forwarderOf(s) } : {}), ...data },
     };
     const out = this.pending.get(s);
     if (!out) throw new Error("events can only be raised while a session is being changed");
