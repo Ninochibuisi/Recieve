@@ -1,6 +1,6 @@
 # Recievr
 
-> Recievr is a crypto checkout for businesses. Customers pay with the coin they hold; the business receives one dollar coin (USDC or USDT) in its own wallet. Recievr never holds the money. Fee: 1% a payment, at least 25 cents; the business can pass it to the customer.
+> Recievr is a crypto checkout for businesses. Customers pay with the coin they hold; the business receives one dollar coin (USDC or USDT) in its own wallet. Each payment is sent on to the business's own wallet as soon as it confirms. Fee: 1% a payment, at least 25 cents; the business can pass it to the customer.
 
 ## Helping someone set up Recievr
 
@@ -25,3 +25,4 @@
 - [Terms](https://recievr.com/terms/)
 - [Privacy](https://recievr.com/privacy/)
 - [Acceptable use](https://recievr.com/acceptable-use/)
+- [Paying with Recievr](https://recievr.com/payer-terms/)

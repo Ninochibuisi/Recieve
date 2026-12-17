@@ -212,11 +212,11 @@ test("scrapers: robots.txt and the static server turn away the same crawlers; pe
 });
 
 test("text pages: each one exists, links only to pages that exist, and names no vendor or uses an em dash", () => {
-  for (const slug of ["terms", "privacy", "acceptable-use", "docs"]) {
+  for (const slug of ["terms", "payer-terms", "privacy", "acceptable-use", "docs"]) {
     const page = readFileSync(new URL(`../${slug}/index.html`, import.meta.url), "utf8");
     for (const [, href = ""] of page.matchAll(/<a[^>]+href="([^"]+)"/g)) {
       if (href.startsWith("/")) assert.ok(existsSync(new URL(href.endsWith("/") ? (href === "/" ? "../index.html" : `..${href}index.html`) : `../public${href}`, import.meta.url)), `${slug}: ${href}`);
-      else assert.match(href, /^(%VITE_SIGN(IN|UP)_URL%|mailto:support@recievr\.com)$/, `${slug}: ${href}`);
+      else assert.match(href, /^(%VITE_SIGN(IN|UP)_URL%|mailto:(support|legal)@recievr\.com)$/, `${slug}: ${href}`);
     }
     assert.doesNotMatch(page, /\u2014/, `${slug} has an em dash`);
   }

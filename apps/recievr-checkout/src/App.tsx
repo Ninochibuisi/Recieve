@@ -291,6 +291,14 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
           )}
           <span className="foot-sep" aria-hidden="true" />
           We never hold your keys
+          {session?.poweredBy && /^https:\/\//.test(session.poweredBy) ? (
+            <>
+              <span className="foot-sep" aria-hidden="true" />
+              <a className="foot-link" href={new URL("/payer-terms/", session.poweredBy).href} target="_blank" rel="noopener noreferrer">
+                Terms
+              </a>
+            </>
+          ) : null}
         </footer>
       </main>
     </div>
