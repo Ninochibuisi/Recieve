@@ -366,3 +366,24 @@ a.link { color: inherit; text-decoration: underline; text-underline-offset: 3px;
 .table .ref { white-space: nowrap; max-width: 14em; overflow: hidden; text-overflow: ellipsis; }
 .panel:has(> .table) { overflow-x: auto; }
 @media (max-width: 560px) { .stat-row .stat { padding: 14px 16px; } .stat-row .stat-v { font-size: 22px; } }
+.filters { display: flex; flex-wrap: wrap; gap: 10px; }
+.filters .search { flex: 1 1 16rem; }
+.filters select.input { width: auto; flex: 0 0 auto; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { height: 34px; padding: 0 14px; border-radius: var(--pill); border: 1px solid var(--line-strong); background: var(--white); color: var(--text-2); font-size: 14px; font-weight: 500; cursor: pointer; }
+.chip:hover { color: var(--text-1); }
+.chip.on { background: var(--ink-0); border-color: var(--ink-0); color: var(--ink-text); }
+.rows-link tbody tr { cursor: pointer; }
+.rows-link tbody tr:hover td { background: var(--page); }
+.rows-link td a { color: inherit; text-decoration: none; }
+.details { margin: 12px 0 0; display: grid; gap: 0; }
+.details > div { display: grid; grid-template-columns: minmax(0, 13rem) minmax(0, 1fr); gap: 4px 16px; padding: 10px 0; border-top: 1px solid var(--line); align-items: center; }
+.details > div:first-child { border-top: 0; }
+.details dt { color: var(--text-3); font-size: 14px; }
+.details dd { margin: 0; min-width: 0; font-size: 14px; }
+.details .row { flex-wrap: nowrap; }
+@media (max-width: 560px) { .details > div { grid-template-columns: 1fr; } }
+.timeline { list-style: none; margin: 12px 0 0; padding: 0 0 0 18px; border-left: 2px solid var(--line); display: flex; flex-direction: column; gap: 14px; }
+.timeline li { position: relative; display: flex; flex-direction: column; font-size: 14px; }
+.timeline li::before { content: ""; position: absolute; left: -24px; top: 6px; width: 10px; height: 10px; border-radius: 50%; background: var(--white); border: 2px solid var(--ink-0); }
+.timeline li:first-child::before { background: var(--ink-0); }

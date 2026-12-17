@@ -54,6 +54,35 @@ export type ProjectDetail = {
   balances: { chain: string; chainName: string; symbol: string; decimals: number | null; available: string; reserved: string }[];
   payouts: { id: string; status: string; chain: string; symbol: string; to: string; amountCents: number | null; reference: string; createdAt: string }[];
 };
+export type Coin = { symbol: string; chain: string; chainName: string; decimals: number };
+export type PaymentRow = { id: string; reference: string; amountCents: number; priceCents: number; state: string; createdAt: string; coin: Coin | null; receivedCents: number | null; linkId: string | null };
+export type Tx = { hash: string; url: string | null };
+export type PaymentRecord = {
+  id: string;
+  reference: string;
+  state: string;
+  createdAt: string;
+  expiresAt: string;
+  priceCents: number;
+  customerFeeCents: number;
+  amountCents: number;
+  receivedCents: number | null;
+  linkId: string | null;
+  coin: Coin | null;
+  quotedAmount: string | null;
+  how: "address" | "wallet" | null;
+  depositAddress: string | null;
+  payTo: string | null;
+  settlesIn: Coin | null;
+  deposits: (Tx & { amount: string; confirmations: number; counted: boolean; from: string[] })[];
+  walletPayments: (Tx & { from: string; amount: string; counted: boolean })[];
+  sentToYou: (Tx & { to: string; amount: string; confirmations: number })[];
+  sentPending: Tx[];
+  duplicates: Tx[];
+  payer: { name: string; country: string; at: string } | null;
+  history: { at: string; event: string; state: string }[];
+  webhooks: { id: string; type: string; createdAt: string; status: "pending" | "delivered" | "dead"; attempts: number }[];
+};
 export type Member = { id: string; email: string; role: Role; addedAt: string };
 export type NewProject = { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: string; symbol: string; address: string; referralCode?: string; useCase?: UseCase; settlementXpub?: string; singleAddress?: boolean };
 
@@ -208,6 +237,8 @@ export const api = {
   raiseLimits: (org: string, monthlyCents: number, note: string, proof: string) => call<{ raise: { at: string; monthlyCents: number } }>("POST", `/orgs/${org}/limits/raise`, { monthlyCents, note, proof }),
   saveReview: (org: string, business: Business, submit: boolean, proof: string) => call<{ review: Review }>("POST", `/orgs/${org}/review`, { business, submit, proof }),
   projects: (org: string) => call<Project[]>("GET", `/orgs/${org}/projects`),
+  payments: (org: string, id: string) => call<{ payments: PaymentRow[] }>("GET", `/orgs/${org}/projects/${id}/payments`),
+  payment: (org: string, id: string, sid: string) => call<{ payment: PaymentRecord }>("GET", `/orgs/${org}/projects/${id}/payments/${sid}`),
   project: (org: string, id: string) => call<ProjectDetail>("GET", `/orgs/${org}/projects/${id}`),
   createProject: (org: string, p: NewProject, proof: string) => call<{ project: Project; apiKey: string; webhookSecret: string }>("POST", `/orgs/${org}/projects`, { ...p, proof }),
   setUseCase: (org: string, id: string, useCase: UseCase) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/use-case`, { useCase }),

@@ -1042,3 +1042,24 @@ test("webhook log: a developer sees each update and how it went, and can send on
   const other = await t.signup("eve@other.example");
   assert.equal((await t.post(`/app/api/orgs/${other.org}/projects/${p.project.id}/webhooks/evt_abcdefabcdef01/resend`, {}, other.cookie)).statusCode, 404);
 });
+
+test("payments: the full list and one payment's record for checking it; another business can't read either", async () => {
+  const t = await setup();
+  const owner = await t.signup("ada@northwind.example");
+  const p = await t.newProject(owner);
+  const made = await t.h.engine.createSession(p.apiKey, { amount_cents: 4900, reference: "order-1001" }, "k-order-1001");
+  const base = `/app/api/orgs/${owner.org}/projects/${p.project.id}/payments`;
+  const list = (await t.get(base, owner.cookie)).json().payments as { id: string; reference: string; amountCents: number; state: string }[];
+  assert.equal(list.length, 1);
+  assert.equal(list[0]!.reference, "order-1001");
+  assert.equal(list[0]!.amountCents, 4900);
+  const one = (await t.get(`${base}/${made.id}`, owner.cookie)).json().payment;
+  assert.equal(one.reference, "order-1001");
+  assert.equal(one.priceCents, 4900);
+  assert.equal(one.history[0].event, "created");
+  assert.deepEqual(one.deposits, []);
+  const other = await t.signup("eve@other.example");
+  assert.equal((await t.get(`/app/api/orgs/${other.org}/projects/${p.project.id}/payments/${made.id}`, other.cookie)).statusCode, 404);
+  const q = await t.newProject(other);
+  assert.equal((await t.get(`/app/api/orgs/${other.org}/projects/${q.project.id}/payments/${made.id}`, other.cookie)).statusCode, 404, "a payment from another business reads as not found");
+});

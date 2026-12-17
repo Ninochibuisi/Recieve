@@ -766,6 +766,13 @@ export class RecievrEngine {
     return this.store.sessionsFor(merchantId, limit);
   }
 
+  /** One of this merchant's payments, or null: another merchant's id reads as not found. */
+  async sessionFor(merchantId: string, id: string): Promise<Session | null> {
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) return null;
+    const s = (await this.store.getSession(id))?.value;
+    return s && s.merchantId === merchantId ? s : null;
+  }
+
   async webhookDeliveries(merchantId: string): Promise<Outbox[]> {
     return (await this.store.outboxFor(merchantId)).filter((o) => !o.receipt).sort((a, b) => b.event.created - a.event.created).slice(0, 100);
   }

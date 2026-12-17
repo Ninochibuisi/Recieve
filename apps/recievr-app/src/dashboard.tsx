@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { api, ApiError, cancelled, setTesting, type Me, type Member, type Delivery, type Limits, type OrgRef, type PayLink, type Project, type ProjectDetail, type Role } from "./api";
+import { api, ApiError, cancelled, setTesting, type Me, type Member, type Delivery, type Limits, type OrgRef, type PaymentRow, type PayLink, type Project, type ProjectDetail, type Role } from "./api";
 import { store } from "./local";
 import { CASES, NewProjectFlow, SetupGuide } from "./setup";
 import { GoLive } from "./golive";
+import { PaymentPage, Payments, PaymentTable } from "./payments";
 import { AuthenticatorCard, PasswordCard } from "./auth";
 import { live, site } from "./site";
 import { Logo } from "./logo";
@@ -52,6 +53,7 @@ const Icon = {
   shield: <svg {...sv}><path d="M10 2.5 16 5v4.5c0 4-2.6 6.8-6 8-3.4-1.2-6-4-6-8V5Z" /><path d="m7.5 10 1.8 1.8L13 8" /></svg>,
   out: <svg {...sv}><path d="M8 3.5H5A1.5 1.5 0 0 0 3.5 5v10A1.5 1.5 0 0 0 5 16.5h3M12.5 13.5 16 10l-3.5-3.5M16 10H8" /></svg>,
   plus: <svg {...sv}><path d="M10 4v12M4 10h12" /></svg>,
+  payments: <svg {...sv}><path d="M5 2.5h10a1 1 0 0 1 1 1v14l-2.5-1.5-2 1.5-1.5-1.2-1.5 1.2-2-1.5L4 17.5v-14a1 1 0 0 1 1-1Z" /><path d="M7.5 7h5M7.5 10h5M7.5 13h3" /></svg>,
   chevron: <svg {...sv}><path d="m8 5 5 5-5 5" /></svg>,
 };
 
@@ -106,10 +108,11 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
 
   const parts = (route.split("?")[0] ?? "").split("/").filter(Boolean);
   let section = parts[0] ?? "home";
-  if (testing && section !== "projects") section = "home";
+  if (testing && section !== "projects" && section !== "payments") section = "home";
   const current = testing ? testOrg : org;
   const nav = [
     { id: "home", label: "Home", icon: Icon.home },
+    { id: "payments", label: "Payments", icon: Icon.payments },
     { id: "projects", label: "Projects", icon: Icon.projects },
     ...(testing
       ? []
@@ -123,6 +126,8 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
   let page: ReactNode;
   if (!current) page = <div className="panel"><p>You're not part of a business yet. Ask for an invitation, or open one from the email you were sent.</p></div>;
   else if (section === "projects" && parts[1]) page = <ProjectScreen key={`${current.id}:${parts[1]}`} org={current} id={parts[1]} tab={parts[2] ?? "payments"} />;
+  else if (section === "payments" && parts[1] && parts[2]) page = <PaymentPage key={parts[2]} org={current} project={parts[1]} id={parts[2]} />;
+  else if (section === "payments") page = <Payments key={current.id} org={current} />;
   else if (section === "projects") page = <Projects key={current.id} org={current} />;
   else if (section === "business" && org) page = <GoLive org={org} goProjects={() => (refresh(), go("/projects"))} />;
   else if (section === "team" && org) page = <Team org={org} me={me} />;
@@ -430,11 +435,14 @@ function Home({ org, testing }: { org: OrgRef; testing: boolean }) {
       <div className="panel">
         <div className="panel-head">
           <h2 className="h2">Latest payments</h2>
+          <a className="link small" href="#/payments">
+            All payments
+          </a>
         </div>
         {all && payments.length === 0 ? (
           <p className="empty-line">Payments show up here as soon as a customer opens a checkout.</p>
         ) : (
-          <table className="table">
+          <table className="table rows-link">
             <thead>
               <tr>
                 <th scope="col">Order</th>
@@ -448,17 +456,15 @@ function Home({ org, testing }: { org: OrgRef; testing: boolean }) {
             </thead>
             <tbody>
               {payments.slice(0, 8).map((s) => (
-                <tr key={s.id}>
-                  <td className="mono ref">{s.reference}</td>
+                <tr key={s.id} onClick={() => (location.hash = `/payments/${s.project.id}/${s.id}`)}>
+                  <td className="mono ref">
+                    <a href={`#/payments/${s.project.id}/${s.id}`}>{s.reference}</a>
+                  </td>
                   <td className="num">{usd(s.amountCents)}</td>
                   <td>
                     <StateTag map={PAYMENT_STATE} state={s.state} />
                   </td>
-                  <td>
-                    <a className="link" href={`#/projects/${s.project.id}`}>
-                      {s.project.name}
-                    </a>
-                  </td>
+                  <td className="muted">{s.project.name}</td>
                   <td className="muted">{when(s.createdAt)}</td>
                 </tr>
               ))}
@@ -827,7 +833,7 @@ function Card({ title, note, children }: { title: string; note: string; children
 
 /* ---------- one project: payments, balances, payouts ---------- */
 
-const PAYMENT_STATE: Record<string, { label: string; tone: string }> = {
+export const PAYMENT_STATE: Record<string, { label: string; tone: string }> = {
   open: { label: "Waiting for the customer", tone: "idle" },
   awaiting_payment: { label: "Waiting for payment", tone: "idle" },
   confirming: { label: "Confirming", tone: "wait" },
@@ -849,18 +855,30 @@ const PAYOUT_STATE: Record<string, { label: string; tone: string }> = {
   failed: { label: "Failed", tone: "bad" },
   cancelled: { label: "Cancelled", tone: "idle" },
 };
-const usd = (cents: number) => (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
+export const usd = (cents: number) => (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
 /** A token amount from base units, without floating point: 1234500 with 6 decimals is 1.2345. */
-function tokens(v: string, decimals: number | null): string {
+export function tokens(v: string, decimals: number | null): string {
   if (decimals === null || !/^\d+$/.test(v)) return v;
   const s = v.padStart(decimals + 1, "0");
   const whole = s.slice(0, s.length - decimals).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
   const frac = s.slice(s.length - decimals).replace(/0+$/, "");
   return frac ? `${whole}.${frac.slice(0, 6)}` : whole;
 }
-function StateTag({ map, state }: { map: Record<string, { label: string; tone: string }>; state: string }) {
+export function StateTag({ map, state }: { map: Record<string, { label: string; tone: string }>; state: string }) {
   const s = map[state] ?? { label: state.replace(/_/g, " "), tone: "idle" };
   return <span className={`badge tone-${s.tone}`}>{s.label}</span>;
+}
+
+function ProjectPayments({ org, project }: { org: OrgRef; project: Project }) {
+  const [rows, setRows] = useState<(PaymentRow & { project: Project })[] | null>(null);
+  useEffect(() => {
+    const load = () => void api.payments(org.id, project.id).then((r) => setRows(r.payments.map((x) => ({ ...x, project }))), () => {});
+    load();
+    const t = setInterval(load, 15_000);
+    return () => clearInterval(t);
+  }, [org.id, project]);
+  if (!rows) return null;
+  return rows.length === 0 ? <p className="empty-line">No payments yet.</p> : <PaymentTable rows={rows} showProject={false} />;
 }
 
 const PROJECT_TABS = [
@@ -938,34 +956,7 @@ function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: string 
             {paid.length === 0 ? <SetupGuide org={org.id} project={project} paidCount={paid.length} canDevelop={canDevelop} canKeys={may(org.role, "keys")} apiBase={apiBase} onProject={setProject} /> : null}
             <div className="panel">
               <h2 className="h2">Payments</h2>
-              {d.sessions.length === 0 ? (
-                <p className="empty-line">No payments yet.</p>
-              ) : (
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th scope="col">Order</th>
-                      <th scope="col" className="num">
-                        Amount
-                      </th>
-                      <th scope="col">Status</th>
-                      <th scope="col">When</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {d.sessions.map((s) => (
-                      <tr key={s.id}>
-                        <td className="mono ref">{s.reference}</td>
-                        <td className="num">{usd(s.amountCents)}</td>
-                        <td>
-                          <StateTag map={PAYMENT_STATE} state={s.state} />
-                        </td>
-                        <td className="muted">{when(s.createdAt)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
+              <ProjectPayments org={org} project={project} />
             </div>
           </>
         ) : on === "links" ? (

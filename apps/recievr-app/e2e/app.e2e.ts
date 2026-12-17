@@ -220,6 +220,19 @@ try {
     await side("Home");
     await page.locator("tbody tr").filter({ hasText: "order-1001" }).waitFor();
     await shot(page, "8f-home");
+    // every payment in one place, and one payment's full record
+    await side("Payments");
+    await page.getByRole("heading", { name: "Payments" }).waitFor();
+    await page.locator("tbody tr").filter({ hasText: "order-1001" }).waitFor();
+    await page.getByLabel("Search payments").fill("nothing-like-this");
+    await page.getByText("No payments match.").waitFor();
+    await page.getByLabel("Search payments").fill("1001");
+    await shot(page, "8g-payments");
+    await page.locator("tbody tr").filter({ hasText: "order-1001" }).click();
+    await page.getByRole("heading", { name: "Details" }).waitFor();
+    await page.getByText("Checkout opened").waitFor();
+    assert.match(await page.locator(".details").innerText(), /Price\s*\$49\.00/);
+    await shot(page, "8h-payment");
     await side("Projects");
     await page.getByRole("heading", { name: "Projects" }).waitFor();
   });

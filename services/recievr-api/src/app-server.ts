@@ -18,7 +18,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { API_SCOPES, BoundedMap, CHAINS, SETTLEMENT_ASSETS, findVerified, isCheckoutChain, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
+import { API_SCOPES, BoundedMap, CHAINS, SETTLEMENT_ASSETS, TX_EXPLORERS, findVerified, isCheckoutChain, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
 import { EngineError, USE_CASES, type Merchant, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { LIMITS, ROLES, VOLUMES, isNo, levelLimits, type Accounts, type Action, type No, type Review } from "./accounts.js";
@@ -68,7 +68,7 @@ export type LinkRequest = { at: number; email: string; live: string; orgName: st
 export const linkSignature = (secret: string, m: LinkRequest) =>
   createHmac("sha256", secret).update(`recievr link v2\n${m.at}\n${m.email}\n${m.live}\n${m.orgName}\n${m.method}\n${m.path}\n${JSON.stringify(m.body ?? null)}`).digest("hex");
 /** What test mode reaches: who you are there, the options, and an organisation's projects. Never team, security or business details. */
-const TEST_PATHS = /^(me|options|orgs\/org_[a-f0-9]{18}\/projects(\/[A-Za-z0-9_-]{1,64}(\/[a-z-]{1,30}(\/([a-z-]{1,30}|plinkt_[A-Za-z0-9_-]{6,64}\/active))?)?)?)$/;
+const TEST_PATHS = /^(me|options|orgs\/org_[a-f0-9]{18}\/projects(\/[A-Za-z0-9_-]{1,64}(\/[a-z-]{1,30}(\/([a-z-]{1,30}|plinkt_[A-Za-z0-9_-]{6,64}\/active|sess_[A-Za-z0-9_-]{6,64}))?)?)?)$/;
 
 const HEADERS: Record<string, string> = {
   "strict-transport-security": "max-age=63072000; includeSubDomains",
@@ -621,6 +621,61 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
       destinations: money.destinations.map((d) => ({ id: d.id, chain: d.chain, symbol: d.symbol, address: d.address, label: d.label, usableFrom: d.usableFrom })),
       payouts: money.payouts.map((p) => ({ id: p.id, status: p.status, chain: p.chain, symbol: p.symbol, to: p.to, amountCents: p.amountCents, reference: p.reference, createdAt: p.createdAt, requestedBy: p.requestedBy ?? null, approvedBy: p.approvedBy ?? null })),
     });
+  });
+
+  /* ----- payments: the full list, and everything about one payment for checking it ----- */
+  const coinOf = (t: { chain: string; symbol: string; decimals: number } | undefined) => (t ? { symbol: t.symbol, chain: t.chain, chainName: CHAINS[t.chain as keyof typeof CHAINS]?.name ?? t.chain, decimals: t.decimals } : null);
+  app.get("/app/api/orgs/:org/projects/:id/payments", { schema: projParams }, async (req) => {
+    const g = await project(req, "view");
+    return {
+      payments: (await deps.engine.recentSessions(g.merchant.id, 500)).map((s) => ({
+        id: s.id,
+        reference: s.reference,
+        amountCents: s.amountCents,
+        priceCents: s.baseCents ?? s.amountCents,
+        state: s.state,
+        createdAt: s.createdAt,
+        coin: coinOf(s.quote?.token),
+        receivedCents: s.receivedCents ?? null,
+        linkId: s.linkId ?? null,
+      })),
+    };
+  });
+  app.get("/app/api/orgs/:org/projects/:id/payments/:sid", { schema: { params: obj({ org: ID, id: ID, sid: ID }, ["org", "id", "sid"]) } }, async (req) => {
+    const g = await project(req, "view");
+    const s = await deps.engine.sessionFor(g.merchant.id, (req.params as { sid: string }).sid);
+    if (!s) throw new Refusal({ refused: "not found", status: 404, code: "NOT_FOUND" });
+    const chain = s.quote?.token.chain ?? s.payment?.chain;
+    const tx = (h: string, c = chain) => ({ hash: h, url: c ? `${TX_EXPLORERS[c as keyof typeof TX_EXPLORERS] ?? ""}${h}` : null });
+    const deliveries = (await deps.engine.webhookDeliveries(g.merchant.id)).filter((o) => (o.event.data as { session_id?: string } | undefined)?.session_id === s.id);
+    return {
+      payment: {
+        id: s.id,
+        reference: s.reference,
+        state: s.state,
+        createdAt: s.createdAt,
+        expiresAt: s.expiresAt,
+        priceCents: s.baseCents ?? s.amountCents,
+        customerFeeCents: s.baseCents !== undefined ? s.amountCents - s.baseCents : 0,
+        amountCents: s.amountCents,
+        receivedCents: s.receivedCents ?? null,
+        linkId: s.linkId ?? null,
+        coin: coinOf(s.quote?.token),
+        quotedAmount: s.quote ? s.quote.payAmount.toString() : null,
+        how: s.quote ? (s.quote.mode === "deposit" ? "address" : "wallet") : null,
+        depositAddress: s.quote?.depositAddress ?? null,
+        payTo: s.payTo ?? g.merchant.settlement?.address ?? null,
+        settlesIn: coinOf(s.settlementToken),
+        deposits: s.deposits.map((d) => ({ ...tx(d.txHash), amount: d.amount.toString(), confirmations: d.depth, counted: d.succeeded && d.canonical, from: d.senders })),
+        walletPayments: s.routerEvents.map((e) => ({ ...tx(e.txHash, e.chain), from: e.payer, amount: e.merchantAmount.toString(), counted: e.succeeded && e.canonical })),
+        sentToYou: [...(s.forward?.transfers ?? []), ...(s.tunnel?.transfers ?? [])].map((t) => ({ ...tx(t.txHash, t.chain), to: t.to, amount: t.amount.toString(), confirmations: t.depth })),
+        sentPending: (s.forward?.hashes ?? []).filter((h) => !(s.forward?.transfers ?? []).some((t) => t.txHash === h)).map((h) => tx(h)),
+        duplicates: s.duplicates.map((h) => tx(h)),
+        payer: s.payer ?? null,
+        history: s.history.map((h) => ({ at: h.at, event: h.event, state: h.state })),
+        webhooks: deliveries.map((o) => ({ id: o.id, type: o.event.type, createdAt: new Date(o.event.created * 1000).toISOString(), status: o.status, attempts: o.attempts })),
+      },
+    };
   });
 
   app.post("/app/api/orgs/:org/projects/:id/use-case", { schema: { ...projParams, body: obj({ useCase: { type: "string", enum: [...USE_CASES] } }, ["useCase"]) } }, async (req) => {
