@@ -127,6 +127,8 @@ export type Account = {
   holdUntil?: string | null;
   /** Test dashboard only: the live account this one was opened from. */
   linkedLive?: string | null;
+  /** Set by a Recievr owner: the person can't sign in or act until it's lifted. */
+  suspended?: { at: string; by: string; reason: string } | null;
 };
 export type Mode = "test" | "live";
 export const VOLUMES = ["under-10k", "10k-100k", "100k-1m", "over-1m"] as const;
@@ -801,10 +803,11 @@ export class Accounts {
     return this.finishSignIn(a, ip, "a passkey");
   }
 
-  private async finishSignIn(a: Account, ip: string, how: string): Promise<{ token: string; account: Account }> {
+  private async finishSignIn(a: Account, ip: string, how: string): Promise<{ token: string; account: Account } | No> {
     // A network this account hasn't used before: tell the person.
     const net = this.store.tag(`net:${networkOf(ip)}`);
     const fresh = (await this.store.byId(a.id)) ?? a;
+    if (fresh.suspended) return SUSPENDED;
     if (!fresh.networks.includes(net)) {
       await this.store.put({ ...fresh, networks: [...fresh.networks, net].slice(-20) });
       this.tell(fresh, "New sign-in to your Recievr account", `Someone signed in to ${fresh.email} with ${how} from a network this account hasn't used before (${ip}), at ${new Date(this.now()).toUTCString()}.`);
@@ -965,7 +968,7 @@ export class Accounts {
     return this.afterStep(ip, a, x);
   }
 
-  private async afterStep(ip: string, a: Account, x: SignIn): Promise<{ token: string; account: Account }> {
+  private async afterStep(ip: string, a: Account, x: SignIn): Promise<{ token: string; account: Account } | No> {
     return this.finishSignIn(a, ip, x.step === "authenticator" ? "a password and authenticator app" : "a password and an emailed code");
   }
 
@@ -1249,6 +1252,7 @@ export class Accounts {
     if (s.kind !== "full") return no("Add a passkey first, then sign in with it.", 403, "FORBIDDEN");
     const [a, m, o] = await Promise.all([this.store.byId(s.accountId), this.store.member(orgId, s.accountId), this.store.org(orgId)]);
     if (!a) return no("Sign in again.", 401, "UNAUTHORIZED");
+    if (a.suspended) return SUSPENDED;
     if (!m || !o) return no("not found", 404, "NOT_FOUND");
     if (!can(m.role, action)) return no("Your role can't do that. Ask an owner or admin.", 403, "FORBIDDEN");
     // The second pair of eyes on a payout can't be an account added a moment ago,
@@ -1274,6 +1278,7 @@ export class Accounts {
     const s = await this.session(t);
     const a = s ? await this.store.byId(s.accountId) : null;
     if (!s || !a) return no("Sign in again.", 401, "UNAUTHORIZED");
+    if (a.suspended) return SUSPENDED;
     const ms = await this.store.membershipsOf(a.id);
     const orgs = (await Promise.all(ms.map(async (m) => ({ org: await this.store.org(m.orgId), role: m.role })))).filter((x): x is { org: Org; role: Role } => !!x.org);
     return { account: a, session: s, orgs };
@@ -1637,6 +1642,35 @@ export class Accounts {
     return { org };
   }
 
+  /* ----- for Recievr's owners: finding and managing businesses and people ----- */
+
+  /** Businesses and their people, matched by business name, an email or an id. Live organisations only on the live server. */
+  async directory(query: string, limit = 50): Promise<{ org: Org; people: { id: string; email: string; role: Role; suspended: boolean; passkeys: number; authenticator: boolean }[] }[]> {
+    const q = query.trim().toLowerCase();
+    const out: { org: Org; people: { id: string; email: string; role: Role; suspended: boolean; passkeys: number; authenticator: boolean }[] }[] = [];
+    for (const org of await this.store.orgs()) {
+      const ms = await this.store.members(org.id);
+      const people = (await Promise.all(ms.map(async (m) => ({ m, a: await this.store.byId(m.accountId) })))).flatMap(({ m, a }) => (a ? [{ id: a.id, email: a.email, role: m.role, suspended: !!a.suspended, passkeys: a.passkeys.length, authenticator: !!a.totp }] : []));
+      const hit = !q || org.name.toLowerCase().includes(q) || org.id === q || (org.review?.business?.legalName ?? "").toLowerCase().includes(q) || people.some((p) => p.email.includes(q) || p.id === q);
+      if (hit) out.push({ org, people });
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  /** Pauses or lifts a person's access. Pausing ends every session at once; the reason is kept for the record. */
+  async setSuspended(accountId: string, suspend: boolean, reason: string | null, by: string, ip: string): Promise<{ account: Account } | No> {
+    const a = await this.store.byId(accountId);
+    if (!a) return no("No such person.", 404, "NOT_FOUND");
+    const why = (reason ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " ").trim().slice(0, 300);
+    if (suspend && !why) return no("Say why, for the record.", 400);
+    const next: Account = { ...a, suspended: suspend ? { at: this.iso(), by, reason: why } : null };
+    await this.store.put(next);
+    if (suspend) await this.store.dropSessionsOf(a.id);
+    await this.store.audit({ at: this.iso(), action: suspend ? "account paused by Recievr" : "account unpaused by Recievr", by: a.id, detail: `${by}${why ? `: ${why}` : ""}`, ip });
+    return { account: next };
+  }
+
   /** A Recievr owner's decision. The caller has checked who they are and their passkey touch. */
   async decide(orgId: string, approve: boolean, note: string | null, by: string, ip: string): Promise<{ review: Review } | No> {
     const clean = note === null ? null : note.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " ").trim().slice(0, 500) || null;
@@ -1670,6 +1704,8 @@ export class Accounts {
 export function levelLimits(o: Org): { perCheckoutCents: number; monthlyCents: number } | null {
   return o.mode === "live" && o.level ? { perCheckoutCents: o.level.perCheckoutCents, monthlyCents: o.level.monthlyCents } : null;
 }
+
+const SUSPENDED: No = { refused: "This account is paused. Write to support@recievr.com.", status: 403, code: "SUSPENDED" };
 
 class ReviewLocked extends Error {}
 

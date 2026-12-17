@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, type BusinessReview, type Tier } from "../api";
+import { api, type BusinessReview, type DirectoryEntry, type Tier } from "../api";
 import { ago, Button, Empty, useLoad, useStepUp, useToast, when } from "../ui";
 
 const VOLUME: Record<string, string> = { "under-10k": "Under $10,000 a month", "10k-100k": "$10,000 to $100,000 a month", "100k-1m": "$100,000 to $1 million a month", "over-1m": "Over $1 million a month" };
@@ -34,6 +34,7 @@ export function Businesses() {
         </div>
       </header>
       {!data.on ? <div className="notice tone-idle">Business reviews run on the live server. This is the test server, where every account opens in test mode without one.</div> : null}
+      {data.on ? <Directory /> : null}
       {data.on && !waiting.length ? <Empty title="Nobody waiting">New businesses show up here when they send their details.</Empty> : null}
       {waiting.map((r) => (
         <Review key={r.id} r={r} reload={reload} />
@@ -276,5 +277,142 @@ function Review({ r, reload }: { r: BusinessReview; reload: () => Promise<void> 
         )}
       </div>
     </section>
+  );
+}
+
+/** Find any business or person, and pause either. */
+function Directory() {
+  const stepUp = useStepUp();
+  const toast = useToast();
+  const [q, setQ] = useState("");
+  const [results, setResults] = useState<DirectoryEntry[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const search = async (query = q) => {
+    setError(null);
+    try {
+      setResults((await api.directory(query.trim())).results);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't search.");
+    }
+  };
+  return (
+    <section className="panel">
+      <div className="panel-head">
+        <h2 className="h2">Find</h2>
+      </div>
+      <form
+        className="row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void search();
+        }}
+      >
+        <input className="input grow" aria-label="Business name, email or id" placeholder="Business name, email or id" value={q} onChange={(e) => setQ(e.target.value)} />
+        <Button kind="black" type="submit">
+          Search
+        </Button>
+      </form>
+      {error ? <div className="notice tone-bad gap-top">{error}</div> : null}
+      {results && !results.length ? <p className="muted gap-top">Nothing matches.</p> : null}
+      {results?.map((b) => (
+        <div key={b.id} className="level-row">
+          <div className="row between">
+            <div>
+              <p className="strong">{b.legalName ?? b.name}</p>
+              <p className="muted small">
+                {[b.country ? country(b.country) : null, b.status ?? "no details yet", b.level, `${b.projects} project${b.projects === 1 ? "" : "s"}`, `joined ${when(b.createdAt)}`].filter(Boolean).join(" · ")}
+              </p>
+            </div>
+            {b.projects ? (
+              <Button
+                kind="ghost"
+                onClick={() =>
+                  stepUp({
+                    title: b.paused ? `Let ${b.name} take payments again?` : `Pause every project of ${b.name}?`,
+                    detail: b.paused ? "New checkouts open again right away." : "No new checkouts. Payments already under way still finish.",
+                    confirm: b.paused ? "Unpause" : "Pause",
+                    danger: !b.paused,
+                    run: async (proof) => {
+                      await api.pauseBusiness(b.id, !b.paused, proof);
+                      toast(b.paused ? "Unpaused." : "Paused.");
+                      await search();
+                    },
+                  })
+                }
+              >
+                {b.paused ? "Unpause business" : "Pause business"}
+              </Button>
+            ) : null}
+          </div>
+          <ul className="rows gap-top">
+            {b.people.map((p) => (
+              <li key={p.id} className="row between">
+                <span>
+                  {p.email} <span className="muted small">· {p.role} · {p.passkeys ? `${p.passkeys} passkey${p.passkeys === 1 ? "" : "s"}` : "no passkey"}{p.authenticator ? " · authenticator" : ""}</span>
+                  {p.suspended ? <span className="badge tone-warn"> Paused</span> : null}
+                </span>
+                <PersonPause p={p} name={b.name} done={() => search()} stepUp={stepUp} toast={toast} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+function PersonPause({ p, done, stepUp, toast }: { p: DirectoryEntry["people"][number]; name: string; done: () => Promise<void>; stepUp: ReturnType<typeof useStepUp>; toast: ReturnType<typeof useToast> }) {
+  const [asking, setAsking] = useState(false);
+  const [reason, setReason] = useState("");
+  if (p.suspended)
+    return (
+      <Button
+        kind="ghost"
+        onClick={() =>
+          stepUp({
+            title: `Let ${p.email} sign in again?`,
+            detail: "They can sign in and act as their role allows.",
+            confirm: "Unpause",
+            run: async (proof) => {
+              await api.suspendPerson(p.id, false, null, proof);
+              toast("Unpaused.");
+              await done();
+            },
+          })
+        }
+      >
+        Unpause
+      </Button>
+    );
+  if (!asking)
+    return (
+      <Button kind="ghost" onClick={() => setAsking(true)}>
+        Pause
+      </Button>
+    );
+  return (
+    <span className="row">
+      <input className="input" aria-label={`Why pause ${p.email}`} placeholder="Why, for the record" maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} />
+      <Button
+        kind="ghost"
+        disabled={reason.trim().length < 3}
+        onClick={() =>
+          stepUp({
+            title: `Pause ${p.email}?`,
+            detail: "They're signed out everywhere and can't sign in until you unpause them.",
+            confirm: "Pause",
+            danger: true,
+            run: async (proof) => {
+              await api.suspendPerson(p.id, true, reason.trim(), proof);
+              toast("Paused. They've been signed out.");
+              setAsking(false);
+              await done();
+            },
+          })
+        }
+      >
+        Pause
+      </Button>
+    </span>
   );
 }

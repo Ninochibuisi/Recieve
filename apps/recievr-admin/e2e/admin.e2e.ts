@@ -262,6 +262,19 @@ try {
     await page.getByText("$20,000 a payment, $200,000 over 30 days").waitFor();
     await shot(page, "10d-business-level");
     assert.equal((await accountStore.org("org_northwind01"))?.level?.tier, "enhanced");
+    // find a person and pause them
+    await accountStore.insert({ id: "acct_pia00000001", email: "pia@northwind.example", userHandle: "h", passkeys: [], recoveryCodes: [], recoveryContact: null, recovery: null, networks: [], createdAt: new Date().toISOString() });
+    await accountStore.putMember({ orgId: "org_northwind01", accountId: "acct_pia00000001", role: "developer", addedAt: new Date().toISOString(), addedBy: null });
+    await page.getByLabel("Business name, email or id").fill("pia@");
+    await page.getByRole("button", { name: "Search" }).click();
+    await page.getByText("pia@northwind.example").waitFor();
+    await page.getByRole("button", { name: "Pause", exact: true }).click();
+    await page.getByLabel("Why pause pia@northwind.example").fill("Asked us to lock the account");
+    await page.getByRole("button", { name: "Pause", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Pause" }).click();
+    await page.getByRole("button", { name: "Unpause" }).waitFor();
+    await shot(page, "10e-find-person");
+    assert.ok((await accountStore.byId("acct_pia00000001"))?.suspended);
   });
 
   await step("customer reports: what the check found, their words as plain text, closed with a note", async () => {

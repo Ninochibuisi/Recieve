@@ -442,6 +442,50 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     return { review: r.review };
   });
 
+  /* ----- finding and managing businesses and people ----- */
+  app.get("/admin/api/directory", { schema: { querystring: obj({ q: { type: "string", maxLength: 200 } }) } }, async (req, reply) => {
+    if (!deps.accounts) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "Businesses are kept on the live server." } });
+    const q = (req.query as { q?: string }).q ?? "";
+    const found = await deps.accounts.directory(q);
+    const paused = new Set((await deps.engine.merchants()).filter((m) => m.pausedAt).map((m) => m.id));
+    return {
+      results: found.map(({ org, people }) => ({
+        id: org.id,
+        name: org.name,
+        legalName: org.review?.business?.legalName ?? null,
+        country: org.review?.business?.country ?? null,
+        status: org.review?.status ?? null,
+        level: org.level?.tier ?? null,
+        projects: org.projects.length,
+        paused: org.projects.length > 0 && org.projects.every((id) => paused.has(id)),
+        createdAt: org.createdAt,
+        people,
+      })),
+    };
+  });
+
+  app.post("/admin/api/people/:id/suspend", { schema: { ...idParams, body: obj({ suspend: { type: "boolean" }, reason: { type: "string", maxLength: 300 }, proof: PROOF }, ["suspend", "proof"]) } }, async (req, reply) => {
+    await stepUp(req);
+    if (!deps.accounts) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "People are kept on the live server." } });
+    const b = req.body as { suspend: boolean; reason?: string };
+    const by = deps.auth.session(tokenOf(req))?.email ?? "owner";
+    const r = await deps.accounts.setSuspended((req.params as { id: string }).id, b.suspend, b.reason ?? null, by, req.ip);
+    if ("refused" in r) return reply.code(r.status).send({ error: { code: r.code, message: r.refused } });
+    await audit(req, b.suspend ? "person paused" : "person unpaused", undefined, `${r.account.email}${b.reason ? `: ${b.reason}` : ""}`);
+    return { suspended: !!r.account.suspended };
+  });
+
+  app.post("/admin/api/orgs/:id/pause", { schema: { ...idParams, body: obj({ paused: { type: "boolean" }, proof: PROOF }, ["paused", "proof"]) } }, async (req, reply) => {
+    await stepUp(req);
+    if (!deps.accounts) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "Businesses are kept on the live server." } });
+    const org = await deps.accounts.store.org((req.params as { id: string }).id);
+    if (!org) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "No such business." } });
+    const paused = (req.body as { paused: boolean }).paused;
+    for (const id of org.projects) await deps.engine.setPaused(id, paused);
+    await audit(req, paused ? "business paused" : "business unpaused", undefined, `${org.name} (${org.id}), ${org.projects.length} projects`);
+    return { paused };
+  });
+
   app.post(
     "/admin/api/reviews/:id/level",
     { schema: { ...idParams, body: obj({ tier: { type: "string", enum: ["basic", "verified", "enhanced"] }, perCheckoutCents: { type: "integer", minimum: 100 }, monthlyCents: { type: "integer", minimum: 100 }, proof: PROOF }, ["tier", "proof"]) } },

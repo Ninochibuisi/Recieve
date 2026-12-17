@@ -1010,3 +1010,18 @@ test("payment links: made from the dashboard, opened from the public address, tu
   const other = await t.signup("eve@other.example");
   assert.equal((await t.get(`/app/api/orgs/${other.org}/projects/${p.project.id}/links`, other.cookie)).statusCode, 404);
 });
+
+test("a person Recievr pauses can't sign in or act, and their sessions end at once", async () => {
+  const t = await setup();
+  const owner = await t.signup("ada@northwind.example");
+  const id = (await t.store.byEmail("ada@northwind.example"))!.id;
+  assert.equal((await t.get("/app/api/me", owner.cookie)).statusCode, 200);
+  assert.ok("refused" in (await t.accounts.setSuspended(id, true, null, "boss@recievr.example", "10.9.9.9")), "a reason is needed");
+  await t.accounts.setSuspended(id, true, "Fraud report", "boss@recievr.example", "10.9.9.9");
+  assert.equal((await t.get("/app/api/me", owner.cookie)).statusCode, 401, "the session is gone");
+  const again = await t.login(owner.pk, "ada@northwind.example");
+  assert.equal(again.statusCode, 403);
+  assert.match(again.body, /paused/);
+  await t.accounts.setSuspended(id, false, null, "boss@recievr.example", "10.9.9.9");
+  assert.equal((await t.login(owner.pk, "ada@northwind.example")).statusCode, 200);
+});

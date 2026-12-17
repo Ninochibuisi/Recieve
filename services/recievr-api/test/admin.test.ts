@@ -590,6 +590,24 @@ test("business reviews: owners see what was sent and decide with a passkey touch
   assert.equal(set.statusCode, 200, set.body);
   assert.deepEqual((await t.h.engine.merchant(proj.merchant.id)).limits, { perCheckoutCents: 2_000_000, monthlyCents: 20_000_000, group: [proj.merchant.id] });
   assert.equal((await t.get("/admin/api/reviews", cookie)).json().reviews[0].level.tier, "enhanced");
+
+  // finding a business and its people; pausing a person and a business
+  const acct = await store.byEmail("ada@northwind.example");
+  if (!acct) {
+    await store.insert({ id: "acct_ada0000001", email: "ada@northwind.example", userHandle: "h", passkeys: [], recoveryCodes: [], recoveryContact: null, recovery: null, networks: [], createdAt: new Date().toISOString() });
+    await store.putMember({ orgId: "org_northwind01", accountId: "acct_ada0000001", role: "owner", addedAt: new Date().toISOString(), addedBy: null });
+  }
+  assert.equal((await t.get("/admin/api/directory?q=ada@", cookie)).json().results[0].people[0].email, "ada@northwind.example");
+  assert.equal((await t.get("/admin/api/directory?q=nobody-here", cookie)).json().results.length, 0);
+  const sus = "/admin/api/people/acct_ada0000001/suspend";
+  assert.equal((await t.post(sus, { suspend: true, proof: await t.proof(cookie, pk) }, cookie)).statusCode, 400, "a reason is needed");
+  assert.equal((await t.post(sus, { suspend: true, reason: "Chargeback fraud report", proof: await t.proof(cookie, pk) }, cookie)).statusCode, 200);
+  assert.ok((await store.byId("acct_ada0000001"))?.suspended);
+  assert.equal((await t.get("/admin/api/directory?q=org_northwind01", cookie)).json().results[0].people[0].suspended, true);
+  const pause = await t.post("/admin/api/orgs/org_northwind01/pause", { paused: true, proof: await t.proof(cookie, pk) }, cookie);
+  assert.equal(pause.statusCode, 200, pause.body);
+  assert.ok((await t.h.engine.merchant(proj.merchant.id)).pausedAt);
+  assert.equal((await t.get("/admin/api/directory?q=org_northwind01", cookie)).json().results[0].paused, true);
   // the sandbox's owner dashboard has no reviews
   const sandbox = await setup();
   const s = await sandbox.enroll();
