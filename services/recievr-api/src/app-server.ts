@@ -2,10 +2,10 @@
  * The merchant dashboard's server (app.recievr.com): sign-up, sign-in,
  * recovery, organisations and members, and the projects an organisation owns.
  *
- *   sign-up     email code, then a passkey, a password, or emailed links
- *   sign-in     passkey; or password then an authenticator or emailed code;
- *               or an emailed code or link; cookie session (__Host-, HttpOnly,
- *               Secure, Strict)
+ *   sign-up     email, password, then the emailed code; a passkey can follow
+ *   sign-in     email and password, then the passkey (or an emailed code or
+ *               link without it, or an authenticator code if added); or the
+ *               passkey alone; cookie session (__Host-, HttpOnly, Secure, Strict)
  *   changes     every change needs the session plus a same-origin request with
  *               the dashboard's header; keys, money, addresses and members also
  *               need the right role and a fresh passkey touch, and are locked
@@ -16,6 +16,7 @@
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { API_SCOPES, BoundedMap, CHAINS, SETTLEMENT_ASSETS, findVerified, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
 import { EngineError, USE_CASES, type Merchant, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
@@ -38,6 +39,12 @@ export type AppDeps = {
   shield?: Shield;
   /** The other dashboard (the live one from test, the test one from live), for the switch at the top. */
   otherDashboard?: string;
+  /**
+   * The one-way link between the dashboards. On live: where the test server is
+   * (inside the private network) and the shared secret, so one live account can
+   * open test mode. On test: the same secret, to accept those requests.
+   */
+  testLink?: { url?: string; secret: string };
 };
 
 /** What a business sees of its own review. Who decided stays with Recievr. */
@@ -45,13 +52,23 @@ const reviewView = (r: Review | undefined) =>
   r ? { status: r.status, business: r.business, submittedAt: r.submittedAt, decidedAt: r.decidedAt, note: r.status === "declined" ? r.note : null } : null;
 
 /** Routes anyone can call without an account: where floods, stuffing and guessing land. */
-const GUARDED = new Set(["/app/api/signup/start", "/app/api/signup/verify", "/app/api/login/options", "/app/api/login/finish", "/app/api/recover/code", "/app/api/recover/start", "/app/api/signup/password", "/app/api/signin/password", "/app/api/signin/email", "/app/api/signin/code", "/app/api/signin/link", "/app/api/reset/code", "/app/api/reset"]);
-/** Where a browser becomes known: a passkey just worked. */
-const KNOWN_AFTER = new Set(["/app/api/login/finish", "/app/api/signup/passkey/finish", "/app/api/signup/password", "/app/api/signin/code", "/app/api/signin/link"]);
+const GUARDED = new Set(["/app/api/signup/start", "/app/api/signup/verify", "/app/api/login/options", "/app/api/login/finish", "/app/api/recover/code", "/app/api/recover/start", "/app/api/signup/password", "/app/api/signin/password", "/app/api/signin/passkey", "/app/api/signin/email-instead", "/app/api/signin/code", "/app/api/signin/link", "/app/api/reset/code", "/app/api/reset"]);
+/** Where a sign-in finishes: the shield forgives this network its failures. */
+const SIGNED_IN_AT = new Set(["/app/api/login/finish", "/app/api/signin/code", "/app/api/signin/link", "/app/api/signin/passkey"]);
+/** Where a browser becomes known: a sign-in or sign-up just worked. */
+const KNOWN_AFTER = new Set(["/app/api/login/finish", "/app/api/signup/passkey/finish", "/app/api/signup/password", "/app/api/signin/code", "/app/api/signin/link", "/app/api/signin/passkey"]);
 
 const PAGE_CSP = ["default-src 'self'", "script-src 'self'", "style-src 'self'", "font-src 'self'", "img-src 'self' data:", "connect-src 'self'", "base-uri 'none'", "form-action 'self'", "object-src 'none'", "frame-ancestors 'none'"].join("; ");
 /** The dashboard's own pages; everything else under / is not found. */
 const PAGES = ["/", "/signup", "/signin", "/reset", "/recover", "/recover/cancel", "/invite"];
+
+/** A request from the live dashboard to the test server, on behalf of someone signed in on live. */
+export type LinkRequest = { at: number; email: string; live: string; orgName: string; method: "GET" | "POST"; path: string; body?: unknown };
+/** Signature for a live-to-test request: HMAC-SHA256 over every field, in order. */
+export const linkSignature = (secret: string, m: LinkRequest) =>
+  createHmac("sha256", secret).update(`recievr link v2\n${m.at}\n${m.email}\n${m.live}\n${m.orgName}\n${m.method}\n${m.path}\n${JSON.stringify(m.body ?? null)}`).digest("hex");
+/** What test mode reaches: who you are there, the options, and an organisation's projects. Never team, security or business details. */
+const TEST_PATHS = /^(me|options|orgs\/org_[a-f0-9]{18}\/projects(\/[A-Za-z0-9_-]{1,64}(\/[a-z-]{1,30}(\/[a-z-]{1,30})?)?)?)$/;
 
 const HEADERS: Record<string, string> = {
   "strict-transport-security": "max-age=63072000; includeSubDomains",
@@ -188,7 +205,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
       if (req.method !== "POST") return payload;
       if (GUARDED.has(path) && (reply.statusCode === 401 || reply.statusCode === 403)) shield.failed(req.ip, cookieOf(req, deviceCookie));
       if (KNOWN_AFTER.has(path) && reply.statusCode < 300) {
-        if (path === "/app/api/login/finish") shield.succeeded(req.ip);
+        if (SIGNED_IN_AT.has(path)) shield.succeeded(req.ip);
         const cur = reply.getHeader("set-cookie");
         const mark = `${deviceCookie}=${shield.deviceMark()}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(SHIELD.deviceMs / 1000)}${secure ? "; Secure" : ""}`;
         reply.header("set-cookie", [...(Array.isArray(cur) ? cur : cur !== undefined ? [String(cur)] : []), mark]);
@@ -259,30 +276,67 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     return reply.code(201).send({ email: r.account.email, org: { id: r.org.id, name: r.org.name, mode: r.org.mode }, recoveryCodes: r.recoveryCodes, passkeys: 1, addSecondPasskey: true });
   });
 
-  app.post("/app/api/signup/password", { schema: { body: obj({ ticket: TOKEN, password: { anyOf: [{ type: "string", maxLength: 200 }, { type: "null" }] }, orgName: { type: "string", maxLength: 120 } }, ["ticket", "password"]) } }, async (req, reply) => {
-    const b = req.body as { ticket: string; password: string | null; orgName?: string };
+  app.post("/app/api/signup/password", { schema: { body: obj({ ticket: TOKEN, password: { type: "string", maxLength: 200 }, orgName: { type: "string", maxLength: 120 } }, ["ticket", "password"]) } }, async (req, reply) => {
+    const b = req.body as { ticket: string; password: string; orgName?: string };
     const r = ok(await A.signupWithout(req.ip, b.ticket, b.password, b.orgName));
     signedIn(reply, r.token);
     return reply.code(201).send({ email: r.account.email, org: { id: r.org.id, name: r.org.name, mode: r.org.mode }, recoveryCodes: r.recoveryCodes, passkeys: 0, addSecondPasskey: false });
   });
+
+  /* ----- test mode inside the live dashboard (one way: live to test) ----- */
+
+  const link = deps.testLink;
+  if (link && !link.url) {
+    // The test side: requests signed with the shared secret, within a minute, for project routes only.
+    app.post("/internal/link/proxy", { schema: { body: obj({ at: { type: "integer" }, email: EMAIL, live: { type: "string", maxLength: 40 }, orgName: { type: "string", maxLength: 120 }, method: { type: "string", enum: ["GET", "POST"] }, path: { type: "string", maxLength: 300 }, body: {} }, ["at", "email", "live", "orgName", "method", "path"]) } }, async (req, reply) => {
+      const b = req.body as LinkRequest;
+      const sig = String(req.headers["x-recievr-link"] ?? "");
+      const want = linkSignature(link.secret, b);
+      const okSig = sig.length === want.length && timingSafeEqual(Buffer.from(sig), Buffer.from(want));
+      if (!okSig || Math.abs(Date.now() - b.at) > 60_000 || !TEST_PATHS.test(b.path)) return reply.code(403).send({ error: { code: "FORBIDDEN", message: "refused" } });
+      const s = ok(await A.linkedSession(b.email, b.live, b.orgName));
+      try {
+        const r = await app.inject({ method: b.method, url: `/app/api/${b.path}`, headers: { cookie: `${cookieName}=${s.token}`, origin, "x-recievr-app": "1" }, ...(b.method === "POST" ? { payload: (b.body ?? {}) as object } : {}) });
+        return reply.code(r.statusCode).header("content-type", "application/json").send(r.body);
+      } finally {
+        await A.endSession(s.token);
+      }
+    });
+  }
+  if (link?.url) {
+    // The live side: the signed-in person's test projects, through the private link.
+    const forward = async (req: FastifyRequest, reply: FastifyReply) => {
+      const path = (req.params as { "*": string })["*"] ?? "";
+      if (!TEST_PATHS.test(path)) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "not found" } });
+      const r = ok(await A.me(tokenOf(req)));
+      if (r.session.kind !== "full") throw new Refusal({ refused: "Sign in again.", status: 401, code: "UNAUTHORIZED" });
+      const msg: LinkRequest = { at: Date.now(), email: r.account.email, live: r.account.id, orgName: r.orgs[0]?.org.name ?? "My business", method: req.method === "POST" ? "POST" : "GET", path, ...(req.method === "POST" ? { body: req.body ?? {} } : {}) };
+      const res = await fetch(`${link.url}/internal/link/proxy`, { method: "POST", headers: { "content-type": "application/json", "x-recievr-link": linkSignature(link.secret, msg) }, body: JSON.stringify(msg), signal: AbortSignal.timeout(10_000) }).catch(() => null);
+      if (!res) throw new Refusal({ refused: "Test mode isn't reachable right now. Try again in a minute.", status: 503, code: "UNAVAILABLE" });
+      return reply.code(res.status).header("content-type", "application/json").send(await res.text());
+    };
+    app.get("/app/api/test/*", forward);
+    app.post("/app/api/test/*", forward);
+  }
 
   /* ----- sign-in ----- */
 
   /** A sign-in step either asks for the next code or, when done, sets the session. */
   const signInReply = (reply: FastifyReply, r: Awaited<ReturnType<Accounts["signInCode"]>>) => {
     const x = ok(r);
-    if ("token" in x) {
-      signedIn(reply, x.token);
-      return { done: true, email: x.account.email };
-    }
-    return x;
+    signedIn(reply, x.token);
+    return { done: true, email: x.account.email };
   };
   const CODE = { type: "string", maxLength: 40 };
   app.post("/app/api/signin/password", { schema: { body: obj({ email: EMAIL, password: { type: "string", maxLength: 200 } }, ["email", "password"]) } }, async (req) => {
     const b = req.body as { email: string; password: string };
     return ok(await A.signInPassword(req.ip, b.email, b.password));
   });
-  app.post("/app/api/signin/email", { schema: { body: obj({ email: EMAIL }, ["email"]) } }, async (req) => ok(await A.signInEmail(req.ip, (req.body as { email: string }).email)));
+  app.post("/app/api/signin/passkey", { schema: { body: obj({ flow: { type: "string", maxLength: 40 }, response: CRED }, ["flow", "response"]) } }, async (req, reply) => {
+    const b = req.body as { flow: string; response: AuthenticationResponseJSON };
+    return signInReply(reply, await A.signInPasskey(req.ip, b.flow, b.response));
+  });
+  app.post("/app/api/signin/email-instead", { schema: { body: obj({ flow: { type: "string", maxLength: 40 } }, ["flow"]) } }, async (req) => ok(await A.signInEmailInstead(req.ip, (req.body as { flow: string }).flow)));
   app.post("/app/api/signin/code", { schema: { body: obj({ flow: { type: "string", maxLength: 40 }, code: CODE }, ["flow", "code"]) } }, async (req, reply) => {
     const b = req.body as { flow: string; code: string };
     return signInReply(reply, await A.signInCode(req.ip, b.flow, b.code));
@@ -404,7 +458,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     return { org: { id: r.org.id, name: r.org.name, mode: r.org.mode }, role: r.role };
   });
 
-  app.get("/app/api/options", async () => ({ mode: A.mode, otherDashboard: deps.otherDashboard ?? null, volumes: VOLUMES, publicUrl: deps.publicUrl ?? null, settlement: SETTLEMENT_ASSETS.map((a) => ({ chain: a.chain, chainName: CHAINS[a.chain].name, symbol: a.symbol })) }));
+  app.get("/app/api/options", async () => ({ mode: A.mode, otherDashboard: deps.otherDashboard ?? null, testMode: !!deps.testLink?.url, volumes: VOLUMES, publicUrl: deps.publicUrl ?? null, settlement: SETTLEMENT_ASSETS.map((a) => ({ chain: a.chain, chainName: CHAINS[a.chain].name, symbol: a.symbol })) }));
 
   /* ----- an organisation ----- */
 

@@ -55,3 +55,12 @@ Set `RECIEVR_BACKUP_KEY` (`recievr backup-key new`; keep a copy off the server, 
 ## Changing secrets
 
 The data key, backup key and webhook secrets rotate as `recievr-operations.md` describes. For the pepper: set the new `RECIEVR_PEPPER` and `RECIEVR_OLD_PEPPER` to the old one, pause money going out, stop every server, run `recievr pepper rotate` (a dry run that changes nothing and shows one sample of each kind of change), then `recievr pepper rotate --apply`. It rebuilds the merchant account and team activity lookups in one transaction and signs everyone out. API keys and approval keys can't be rebuilt, because Recievr never kept them: reissue them (`recievr projects rotate-key`) and tell each merchant.
+
+### Test mode inside the live dashboard
+
+Merchants have one account, on the live dashboard. Test mode is a switch at the top of it that shows their test projects, served by the sandbox server through a private, one-way link. Set the same random secret (at least 32 characters) on both servers:
+
+- `live.env`: `RECIEVR_TEST_LINK_URL=http://sandbox:8789` and `RECIEVR_TEST_LINK_SECRET=<secret>`
+- `sandbox.env`: `RECIEVR_TEST_LINK_SECRET=<secret>`
+
+The live server can ask the sandbox for a signed-in person's test projects. The sandbox has no way into the live server. The edge proxy refuses `/internal/` from the internet.

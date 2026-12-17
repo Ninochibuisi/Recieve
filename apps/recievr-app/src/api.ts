@@ -53,12 +53,18 @@ export type ProjectDetail = {
 export type Member = { id: string; email: string; role: Role; addedAt: string };
 export type NewProject = { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: string; symbol: string; address: string; referralCode?: string; useCase?: UseCase; settlementXpub?: string; singleAddress?: boolean };
 
-export type SignInStep = { flow: string; next: "email" | "authenticator"; sent?: string };
+export type SignInStep = { flow: string; next: "email" | "authenticator" | "passkey"; sent?: string; options?: PublicKeyCredentialRequestOptionsJSON };
 export type StepUpMethod = "passkey" | "authenticator" | "email";
 
 /** The confirm dialog registers itself here; it resolves with a proof or rejects as cancelled. */
 let askCode: (methods: ("authenticator" | "email")[]) => Promise<string> = () => Promise.reject(Object.assign(new Error("cancelled"), { name: "AbortError" }));
 export const whenCodeNeeded = (fn: typeof askCode) => (askCode = fn);
+
+/** Test mode inside the live dashboard: project calls go to the test server through the live one. */
+let testing = false;
+export const setTesting = (on: boolean) => (testing = on);
+export const isTesting = () => testing;
+const TEST_ROUTE = /^\/(me|options|orgs\/[^/]+\/projects)(\/|$)/;
 
 let onSignedOut: () => void = () => {};
 export const whenSignedOut = (fn: () => void) => (onSignedOut = fn);
@@ -66,7 +72,7 @@ export const whenSignedOut = (fn: () => void) => (onSignedOut = fn);
 async function call<T>(method: "GET" | "POST", path: string, body?: unknown, work?: string): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(`/app/api${path}`, {
+    res = await fetch(`/app/api${testing && TEST_ROUTE.test(path) ? `/test${path}` : path}`, {
       method,
       credentials: "same-origin",
       headers: method === "POST" ? { "content-type": "application/json", "x-recievr-app": "1", ...(work ? { "x-recievr-work": work } : {}) } : {},
@@ -118,12 +124,16 @@ export const api = {
   },
 
   /* sign-in */
-  signupPassword: (ticket: string, password: string | null, orgName: string) =>
+  signupPassword: (ticket: string, password: string, orgName: string) =>
     call<{ email: string; org: { id: string; name: string; mode: "test" | "live" }; recoveryCodes: string[] }>("POST", "/signup/password", { ticket, password, ...(orgName ? { orgName } : {}) }),
   signInPassword: (email: string, password: string) => call<SignInStep>("POST", "/signin/password", { email, password }),
-  signInEmail: (email: string) => call<SignInStep>("POST", "/signin/email", { email }),
-  signInCode: (flow: string, code: string) => call<SignInStep | { done: true; email: string }>("POST", "/signin/code", { flow, code }),
-  signInLink: (link: string) => call<SignInStep | { done: true; email: string }>("POST", "/signin/link", { link }),
+  async signInPasskeyStep(step: SignInStep) {
+    const response = await startAuthentication({ optionsJSON: step.options! });
+    return call<{ done: true; email: string }>("POST", "/signin/passkey", { flow: step.flow, response });
+  },
+  signInEmailInstead: (flow: string) => call<SignInStep>("POST", "/signin/email-instead", { flow }),
+  signInCode: (flow: string, code: string) => call<{ done: true; email: string }>("POST", "/signin/code", { flow, code }),
+  signInLink: (link: string) => call<{ done: true; email: string }>("POST", "/signin/link", { link }),
   resetCode: (email: string) => call<{ sent: string }>("POST", "/reset/code", { email }),
   reset: (email: string, code: string, password: string, authCode: string) => call<{ ok: true; lockedUntil: string }>("POST", "/reset", { email, code, password, ...(authCode ? { authCode } : {}) }),
   stepUpEmail: () => call<{ sent: string }>("POST", "/step-up/email"),
@@ -144,6 +154,8 @@ export const api = {
   /** A fresh passkey touch, good for one change within two minutes. */
   /** Confirms it's the signed-in person: their passkey when they have one, otherwise a code (asked for in a dialog). */
   async proof(): Promise<string> {
+    // Test coins only, and they're signed in on live: nothing to confirm.
+    if (testing) return "test-mode-no-proof";
     const o = await call<{ methods: StepUpMethod[]; flow?: string; options?: PublicKeyCredentialRequestOptionsJSON }>("POST", "/step-up/options");
     if (o.flow && o.options && passkeysWork()) {
       try {
@@ -173,7 +185,7 @@ export const api = {
   recoverFinish: (resume: string) => call<{ session: "recovery" }>("POST", "/recover/finish", { resume }),
   recoverCancel: (cancel: string) => call<{ ok: true }>("POST", "/recover/cancel", { cancel }),
 
-  options: () => call<{ mode: "test" | "live"; otherDashboard: string | null; volumes: string[]; publicUrl: string | null; settlement: { chain: string; chainName: string; symbol: string }[] }>("GET", "/options"),
+  options: () => call<{ mode: "test" | "live"; otherDashboard: string | null; testMode?: boolean; volumes: string[]; publicUrl: string | null; settlement: { chain: string; chainName: string; symbol: string }[] }>("GET", "/options"),
 
   /* organisations */
   acceptInvite: (token: string) => call<{ org: { id: string; name: string }; role: Role }>("POST", "/invites/accept", { token }),

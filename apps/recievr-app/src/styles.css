@@ -284,3 +284,5 @@ p { margin: 0; text-wrap: pretty; }
 .choice:has(input:checked) { border-color: rgba(255, 255, 255, 0.7); }
 .choice input { margin-top: 4px; }
 .qr { width: 180px; height: 180px; border-radius: var(--r-md); }
+.banner.tone-test { background: #e8f0ff; color: #1d3f8f; }
+button.mode-off { border: 0; background: transparent; font: inherit; cursor: pointer; }

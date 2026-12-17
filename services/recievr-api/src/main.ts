@@ -410,6 +410,7 @@ async function main() {
       payouts,
       accounts,
       ...(cfg.app.otherDashboard ? { otherDashboard: cfg.app.otherDashboard } : {}),
+      ...(cfg.app.testLink ? { testLink: cfg.app.testLink } : {}),
       // Every server signs challenges and device marks with the same key, so an
       // answer or a mark from one is good at the next behind the load balancer.
       shield: new Shield(Date.now, Buffer.from(sealer.tag("recievr shield v1")), SHIELD, { surge: (n) => alarms.signInSurge("merchant dashboard", n) }),

@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { api, ApiError, cancelled, passkeysWork, whenSignedOut, type Me, type SignInStep } from "./api";
 import { ConfirmHost, ResetPassword, SignInSecondStep, useEmailLink } from "./auth";
 import { Dashboard } from "./dashboard";
-import { live } from "./site";
+import { live, site } from "./site";
 import { Logo } from "./logo";
 import { Button, CodeSheet, Field, Problem } from "./ui";
 
@@ -96,7 +96,7 @@ function Routes() {
 
 /* ---------- the frame every signed-out page shares ---------- */
 
-const SIGNUP_STEPS = ["Your email", "The code we send", "How you'll sign in", "Recovery codes"];
+const SIGNUP_STEPS = ["Your details", "The code we send", "Recovery codes"];
 
 function AuthFrame({ title, lede, steps, at, children, aside }: { title: string; lede?: ReactNode; steps?: string[]; at?: number; children: ReactNode; aside?: ReactNode }) {
   return (
@@ -135,23 +135,21 @@ function AuthFrame({ title, lede, steps, at, children, aside }: { title: string;
 
 const WHY = (
   <div className="why">
-    <p className="why-h">Sign in your way</p>
-    <p>Use a passkey (your face, fingerprint or device PIN), a password with a code, or a link we email you. You can add an authenticator app any time for extra protection.</p>
+    <p className="why-h">Safe by design</p>
+    <p>Every sign-in is your password plus a second check: your passkey, or a code we email you. Payments go straight to your own wallet.</p>
   </div>
 );
 
 /* ---------- sign-up ---------- */
 
-type SignUpStep = { at: "email" } | { at: "code"; email: string } | { at: "business"; email: string; ticket: string } | { at: "codes"; codes: string[]; passkey: boolean } | { at: "second" } | { at: "protect" };
-type Way = "passkey" | "password" | "email";
+type SignUpStep = { at: "details" } | { at: "code"; email: string } | { at: "codes"; codes: string[] } | { at: "protect" };
 
 function SignUp({ onIn }: { onIn: () => void }) {
-  const [step, setStep] = useState<SignUpStep>({ at: "email" });
+  const [step, setStep] = useState<SignUpStep>({ at: "details" });
   const [email, setEmail] = useState(() => new URLSearchParams(location.search).get("email") ?? "");
-  const [code, setCode] = useState("");
-  const [business, setBusiness] = useState("");
-  const [way, setWay] = useState<Way>(() => (passkeysWork() ? "passkey" : "password"));
   const [password, setPassword] = useState("");
+  const [business, setBusiness] = useState("");
+  const [code, setCode] = useState("");
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -168,15 +166,9 @@ function SignUp({ onIn }: { onIn: () => void }) {
     }
   };
 
-  if (step.at === "email")
+  if (step.at === "details")
     return (
-      <AuthFrame
-        title="Create your Recievr account"
-        lede="Accept crypto payments from customers anywhere, paid out straight to your own wallet. It takes about two minutes."
-        steps={SIGNUP_STEPS}
-        at={0}
-        aside={WHY}
-      >
+      <AuthFrame title="Create your Recievr account" lede="Accept crypto payments from customers anywhere, paid straight to your own wallet. It takes about two minutes." steps={SIGNUP_STEPS} at={0} aside={WHY}>
         <form
           className="stack"
           onSubmit={(e) => {
@@ -190,9 +182,15 @@ function SignUp({ onIn }: { onIn: () => void }) {
           }}
         >
           <Field label="Work email">{(id) => <input id={id} className="input" type="email" inputMode="email" autoComplete="email" required maxLength={254} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@yourshop.com" autoFocus />}</Field>
+          <Field label="Password" hint="At least 10 characters. A few unrelated words together work well.">
+            {(id, d) => <input id={id} aria-describedby={d} className="input" type="password" autoComplete="new-password" required minLength={10} maxLength={128} value={password} onChange={(e) => setPassword(e.target.value)} />}
+          </Field>
+          <Field label="Business name" hint="Shown to your team and in invitations.">
+            {(id, d) => <input id={id} aria-describedby={d} className="input" autoComplete="organization" maxLength={60} value={business} onChange={(e) => setBusiness(e.target.value)} placeholder="Northwind Audio" />}
+          </Field>
           <Problem error={error} />
           <Button kind="light" busy={busy} type="submit">
-            Email me a code
+            Create account
           </Button>
           <p className="aside-line">
             Have an account? <Link to="/signin">Sign in</Link>
@@ -209,8 +207,10 @@ function SignUp({ onIn }: { onIn: () => void }) {
           onSubmit={(e) => {
             e.preventDefault();
             void run(async () => {
-              const r = await api.signupVerify(step.email, code.replace(/\D/g, ""));
-              setStep({ at: "business", email: step.email, ticket: r.ticket });
+              const v = await api.signupVerify(step.email, code.replace(/\D/g, ""));
+              const r = await api.signupPassword(v.ticket, password, business.trim());
+              store.set("recievr.email", r.email);
+              setStep({ at: "codes", codes: r.recoveryCodes });
             }, "Couldn't check the code. Try again.");
           }}
         >
@@ -222,152 +222,56 @@ function SignUp({ onIn }: { onIn: () => void }) {
           </Button>
           <p className="aside-line">
             No email?{" "}
-            <button
-              type="button"
-              className="linkish"
-              onClick={() =>
-                void run(async () => {
-                  setNote((await api.signupStart(step.email)).sent);
-                }, "Couldn't send the code.")
-              }
-            >
+            <button type="button" className="linkish" onClick={() => void run(async () => setNote((await api.signupStart(step.email)).sent), "Couldn't send the code.")}>
               Send a new code
             </button>{" "}
             or{" "}
-            <button type="button" className="linkish" onClick={() => setStep({ at: "email" })}>
-              use a different email
+            <button type="button" className="linkish" onClick={() => (setError(null), setStep({ at: "details" }))}>
+              go back
             </button>
           </p>
         </form>
       </AuthFrame>
     );
 
-  if (step.at === "business")
-    return (
-      <AuthFrame title="How you'll sign in" lede="Pick what suits you. You can add more ways later in Security." steps={SIGNUP_STEPS} at={2} aside={WHY}>
-        <form
-          className="stack"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void run(async () => {
-              const r = way === "passkey" ? await api.signupPasskey(step.ticket, business.trim()) : await api.signupPassword(step.ticket, way === "password" ? password : null, business.trim());
-              store.set("recievr.email", r.email);
-              store.set("recievr.way", way);
-              setStep({ at: "codes", codes: r.recoveryCodes, passkey: way === "passkey" });
-            }, way === "passkey" ? "That passkey couldn't be saved. Try again, or pick another way." : "Couldn't create the account. Try again.");
-          }}
-        >
-          <Field label="Business name" hint="Shown to your team and in invitations. Letters and numbers, no web address.">
-            {(id, d) => <input id={id} aria-describedby={d} className="input" autoComplete="organization" maxLength={60} value={business} onChange={(e) => setBusiness(e.target.value)} placeholder="Northwind Audio" autoFocus />}
-          </Field>
-          <fieldset className="choices">
-            <legend className="label">Sign in with</legend>
-            {passkeysWork() ? (
-              <label className="choice">
-                <input type="radio" name="way" checked={way === "passkey"} onChange={() => setWay("passkey")} />
-                <span>
-                  <strong>A passkey</strong> <span className="badge tone-ok">Recommended</span>
-                  <br />
-                  <span className="muted small">Your face, fingerprint or device PIN. Nothing to remember.</span>
-                </span>
-              </label>
-            ) : null}
-            <label className="choice">
-              <input type="radio" name="way" checked={way === "password"} onChange={() => setWay("password")} />
-              <span>
-                <strong>A password</strong>
-                <br />
-                <span className="muted small">Then a code from your email, or from an authenticator app if you add one.</span>
-              </span>
-            </label>
-            <label className="choice">
-              <input type="radio" name="way" checked={way === "email"} onChange={() => setWay("email")} />
-              <span>
-                <strong>A link we email you</strong>
-                <br />
-                <span className="muted small">Nothing to remember. Each sign-in sends a code and a link to your inbox.</span>
-              </span>
-            </label>
-          </fieldset>
-          {way === "password" ? (
-            <Field label="Password" hint="At least 10 characters. A few unrelated words together work well.">
-              {(id, d) => <input id={id} aria-describedby={d} className="input" type="password" autoComplete="new-password" required minLength={10} maxLength={128} value={password} onChange={(e) => setPassword(e.target.value)} />}
-            </Field>
-          ) : null}
-          <Problem error={error} />
-          <Button kind="light" busy={busy} type="submit">
-            {way === "passkey" ? "Create passkey" : "Create account"}
-          </Button>
-        </form>
-      </AuthFrame>
-    );
-
   if (step.at === "codes")
     return (
-      <AuthFrame title="Save your recovery codes" lede="If you ever lose access, one of these codes and your email get you back in. Each code works once." steps={SIGNUP_STEPS} at={3}>
+      <AuthFrame title="Save your recovery codes" lede="If you ever lose access, one of these codes and your email get you back in. Each code works once." steps={SIGNUP_STEPS} at={2}>
         <div className="stack">
           <CodeSheet codes={step.codes} />
           <label className="check">
             <input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} />
             <span>I've saved these somewhere safe, away from this device</span>
           </label>
-          <Button kind="light" disabled={!saved} onClick={() => setStep(step.passkey ? { at: "second" } : { at: "protect" })}>
+          <Button kind="light" disabled={!saved} onClick={() => setStep({ at: "protect" })}>
             Continue
           </Button>
         </div>
       </AuthFrame>
     );
 
-  if (step.at === "protect")
-    return (
-      <AuthFrame title="Add extra protection" lede="Recommended, not required. A passkey or an authenticator app keeps your account safe even if someone gets into your email or learns your password.">
-        <div className="stack">
-          <Problem error={error} />
-          {passkeysWork() ? (
-            <Button
-              kind="light"
-              busy={busy}
-              onClick={() =>
-                void run(async () => {
-                  await api.addPasskey(await api.proof());
-                  onIn();
-                }, "That passkey couldn't be added. You can add one later in Security.")
-              }
-            >
-              Add a passkey
-            </Button>
-          ) : null}
-          <Button kind="ghost-ink" onClick={() => (store.set("recievr.protect", "security"), onIn())}>
-            Set up an authenticator app
-          </Button>
-          <Button kind="ghost-ink" onClick={onIn}>
-            Skip for now
-          </Button>
-          <p className="aside-line">You can do this any time from Security.</p>
-        </div>
-      </AuthFrame>
-    );
-
   return (
-    <AuthFrame title="Add a second passkey" lede="A passkey on a second device, like your phone or a security key, means losing one device never locks you out.">
+    <AuthFrame title="Add a passkey" lede="Recommended. Next time, confirm it's you with your face, fingerprint or device PIN instead of waiting for an email.">
       <div className="stack">
         <Problem error={error} />
-        <Button
-          kind="light"
-          busy={busy}
-          onClick={() =>
-            void run(async () => {
-              await api.addPasskey(await api.proof());
-              onIn();
-            }, "That passkey couldn't be added. You can add one later in Security.")
-          }
-        >
-          Add another passkey
-        </Button>
+        {passkeysWork() ? (
+          <Button
+            kind="light"
+            busy={busy}
+            onClick={() =>
+              void run(async () => {
+                await api.addPasskey(await api.proof());
+                onIn();
+              }, "That passkey couldn't be added. You can add one later in Security.")
+            }
+          >
+            Add a passkey
+          </Button>
+        ) : null}
         <Button kind="ghost-ink" onClick={onIn}>
-          Later
+          Skip for now
         </Button>
-        <p className="aside-line">To use your phone, pick the option to use another device when your browser asks.</p>
+        <p className="aside-line">You can add a passkey or an authenticator app any time from Security.</p>
       </div>
     </AuthFrame>
   );
@@ -377,12 +281,8 @@ function SignUp({ onIn }: { onIn: () => void }) {
 
 function SignIn({ onIn }: { onIn: () => void }) {
   const [email, setEmail] = useState(() => store.get("recievr.email") ?? "");
-  const [way, setWay] = useState<Way>(() => {
-    const w = store.get("recievr.way");
-    return w === "password" || w === "email" || (w === "passkey" && passkeysWork()) ? w : passkeysWork() ? "passkey" : "password";
-  });
   const [password, setPassword] = useState("");
-  const [second, setSecond] = useState<SignInStep | null>(null);
+  const [step, setStep] = useState<SignInStep | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const link = useEmailLink();
@@ -390,39 +290,58 @@ function SignIn({ onIn }: { onIn: () => void }) {
   useEffect(() => {
     if (link.done) onIn();
   }, [link.done]);
-  const step = second ?? link.step;
+  const run = async (fn: () => Promise<void>, fallback: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(message(e, fallback));
+    } finally {
+      setBusy(false);
+    }
+  };
   if (link.state === "checking") return <AuthFrame title="Signing you in">{null}</AuthFrame>;
+  if (step?.next === "passkey")
+    return (
+      <AuthFrame title="Confirm it's you" lede="Use your passkey: your face, fingerprint or device PIN.">
+        <div className="stack">
+          <Problem error={error} />
+          <Button kind="light" busy={busy} onClick={() => void run(async () => (await api.signInPasskeyStep(step), onIn()), "That passkey wasn't accepted.")}>
+            Use my passkey
+          </Button>
+          <Button kind="ghost-ink" onClick={() => void run(async () => setStep(await api.signInEmailInstead(step.flow)), "Couldn't send the email.")}>
+            Email me a sign-in link instead
+          </Button>
+        </div>
+      </AuthFrame>
+    );
   if (step)
     return (
       <AuthFrame title={step.next === "authenticator" ? "One more step" : "Check your inbox"}>
-        <SignInSecondStep first={step} email={email.trim()} onIn={onIn} onBack={() => (setSecond(null), location.reload())} />
+        <SignInSecondStep first={step} email={email.trim()} onIn={onIn} onBack={() => (setStep(null), setPassword(""))} />
       </AuthFrame>
     );
-  const ways: { id: Way; label: string }[] = [...(passkeysWork() ? [{ id: "passkey" as const, label: "Passkey" }] : []), { id: "password", label: "Password" }, { id: "email", label: "Email link" }];
   return (
     <AuthFrame title="Sign in" aside={WHY}>
       <form
         className="stack"
-        onSubmit={async (e) => {
+        onSubmit={(e) => {
           e.preventDefault();
-          setBusy(true);
-          setError(null);
-          try {
+          void run(async () => {
             store.set("recievr.email", email.trim());
-            if (way === "passkey") {
-              await api.signIn(email.trim());
-              store.set("recievr.way", "passkey");
-              onIn();
-            } else {
-              const r = way === "password" ? await api.signInPassword(email.trim(), password) : await api.signInEmail(email.trim());
-              store.set("recievr.way", way);
-              setSecond(r);
+            const r = await api.signInPassword(email.trim(), password);
+            setStep(r);
+            if (r.next === "passkey" && passkeysWork()) {
+              // Ask for the passkey straight away; the button stays for a second try.
+              try {
+                await api.signInPasskeyStep(r);
+                onIn();
+              } catch (e) {
+                if (!cancelled(e)) setError(message(e, "That passkey wasn't accepted."));
+              }
             }
-          } catch (err) {
-            setError(message(err, "Couldn't sign in."));
-          } finally {
-            setBusy(false);
-          }
+          }, "Couldn't sign in.");
         }}
       >
         {done ? (
@@ -435,32 +354,31 @@ function SignIn({ onIn }: { onIn: () => void }) {
             {link.error}
           </div>
         ) : null}
-        <div className="seg" role="tablist" aria-label="Sign in with">
-          {ways.map((w) => (
-            <button key={w.id} type="button" role="tab" aria-selected={way === w.id} className={`seg-b ${way === w.id ? "on" : ""}`} onClick={() => (setWay(w.id), setError(null))}>
-              {w.label}
-            </button>
-          ))}
-        </div>
-        <Field label="Email">{(id) => <input id={id} className="input" type="email" inputMode="email" autoComplete={way === "passkey" ? "email webauthn" : "email"} required maxLength={254} value={email} onChange={(e) => setEmail(e.target.value)} autoFocus />}</Field>
-        {way === "password" ? <Field label="Password">{(id) => <input id={id} className="input" type="password" autoComplete="current-password" required maxLength={128} value={password} onChange={(e) => setPassword(e.target.value)} />}</Field> : null}
+        <Field label="Email">{(id) => <input id={id} className="input" type="email" inputMode="email" autoComplete="email webauthn" required maxLength={254} value={email} onChange={(e) => setEmail(e.target.value)} autoFocus />}</Field>
+        <Field label="Password">{(id) => <input id={id} className="input" type="password" autoComplete="current-password" required maxLength={128} value={password} onChange={(e) => setPassword(e.target.value)} />}</Field>
         <Problem error={error} />
         <Button kind="light" busy={busy} type="submit">
-          {way === "passkey" ? "Sign in with passkey" : way === "password" ? "Continue" : "Email me a sign-in link"}
+          Sign in
         </Button>
+        {passkeysWork() ? (
+          <Button
+            kind="ghost-ink"
+            onClick={() =>
+              void run(async () => {
+                await api.signIn(email.trim());
+                store.set("recievr.email", email.trim());
+                onIn();
+              }, "Couldn't sign in with a passkey.")
+            }
+          >
+            Sign in with a passkey instead
+          </Button>
+        ) : null}
         <p className="aside-line">
-          New to Recievr? <Link to="/signup">Create an account</Link>
+          Forgot your password? <Link to="/reset">Reset it</Link>. Lost access entirely? <Link to="/recover">Recover your account</Link>
         </p>
         <p className="aside-line">
-          {way === "password" ? (
-            <>
-              Forgot your password? <Link to="/reset">Reset it</Link>
-            </>
-          ) : (
-            <>
-              Lost access? <Link to="/recover">Recover your account</Link>
-            </>
-          )}
+          New to Recievr? <Link to="/signup">Create an account</Link>
         </p>
       </form>
     </AuthFrame>

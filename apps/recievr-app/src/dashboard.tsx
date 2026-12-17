@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { api, ApiError, cancelled, type Me, type Member, type OrgRef, type Project, type ProjectDetail, type Role } from "./api";
+import { api, ApiError, cancelled, setTesting, type Me, type Member, type OrgRef, type Project, type ProjectDetail, type Role } from "./api";
 import { store } from "./local";
 import { CASES, NewProjectFlow, SetupGuide } from "./setup";
 import { GoLive } from "./golive";
@@ -30,20 +30,32 @@ const may = (role: Role, what: "projects" | "keys" | "members") =>
 type Tab = "projects" | "golive" | "team" | "security";
 
 /** Test or live, and the way to the other dashboard. Each has its own sign-in. */
-export function ModeSwitch() {
+/** Live or Test. On the live dashboard, Test is a switch inside the same account; elsewhere it links across. */
+export function ModeSwitch({ testing, onTest }: { testing: boolean; onTest?: (on: boolean) => void }) {
   const other = site.other;
-  const item = (m: "test" | "live") =>
-    site.mode === m ? (
-      <span className="mode-on" aria-current="true">
-        {m === "test" ? "Test" : "Live"}
-      </span>
-    ) : other ? (
+  const now: "test" | "live" = testing ? "test" : site.mode;
+  const item = (m: "test" | "live") => {
+    const label = m === "test" ? "Test" : "Live";
+    if (now === m)
+      return (
+        <span className="mode-on" aria-current="true">
+          {label}
+        </span>
+      );
+    if (onTest)
+      return (
+        <button type="button" className="mode-off" onClick={() => onTest(m === "test")}>
+          {label}
+        </button>
+      );
+    return other ? (
       <a className="mode-off" href={other}>
-        {m === "test" ? "Test" : "Live"}
+        {label}
       </a>
     ) : null;
+  };
   return (
-    <span className={`mode-switch is-${site.mode}`} role="group" aria-label="Test or live">
+    <span className={`mode-switch is-${now}`} role="group" aria-label="Test or live">
       {item("test")}
       {item("live")}
     </span>
@@ -58,6 +70,31 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
   const org = me.orgs.find((o) => o.id === orgId) ?? me.orgs[0];
   // On the live dashboard a business starts at Go live until it's approved.
   const [tab, setTab] = useState<Tab>(() => (store.get("recievr.protect") === "security" ? (store.set("recievr.protect", ""), "security") : live() && org && org.review !== "approved" ? "golive" : "projects"));
+  // Test mode: the same account, its test projects only. Team, security and business stay on live.
+  const [testOrg, setTestOrg] = useState<OrgRef | null>(null);
+  const [testing, setTestingState] = useState(false);
+  const [testError, setTestError] = useState<string | null>(null);
+  const toggleTest = async (on: boolean) => {
+    setTestError(null);
+    if (!on) {
+      setTesting(false);
+      site.mode = "live";
+      setTestingState(false);
+      return;
+    }
+    setTesting(true);
+    site.mode = "test";
+    try {
+      const tm = await api.me();
+      setTestOrg(tm.orgs[0] ?? null);
+      setTestingState(true);
+      setTab("projects");
+    } catch (e) {
+      setTesting(false);
+      site.mode = "live";
+      setTestError(errText(e, "Test mode isn't reachable right now. Try again in a minute."));
+    }
+  };
   const pick = (id: string) => {
     setOrgId(id);
     store.set("recievr.org", id);
@@ -80,7 +117,7 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
           ) : org ? (
             <span className="org-name">{org.name}</span>
           ) : null}
-          <ModeSwitch />
+          <ModeSwitch testing={testing} {...(site.testMode ? { onTest: (on: boolean) => void toggleTest(on) } : {})} />
           <span className="grow" />
           <span className="who">{me.email}</span>
           <Button
@@ -96,7 +133,7 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
         </div>
         <nav className="tabs" aria-label="Sections">
           <div className="tabs-in">
-            {(["projects", "golive", "team", "security"] as const).map((t) => (
+            {(testing ? (["projects"] as const) : (["projects", "golive", "team", "security"] as const)).map((t) => (
               <button key={t} type="button" className={`tab ${tab === t ? "on" : ""}`} aria-current={tab === t ? "page" : undefined} onClick={() => setTab(t)}>
                 {t === "projects" ? "Projects" : t === "golive" ? (live() && org?.review === "approved" ? "Business" : "Go live") : t === "team" ? "Team" : "Security"}
               </button>
@@ -105,13 +142,30 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
         </nav>
       </header>
       <main className="page">
-        <Banners me={me} refresh={refresh} goSecurity={() => setTab("security")} />
-        {!org ? (
+        <Problem error={testError} />
+        {testing ? (
+          <div className="banner tone-test" role="status">
+            <div className="grow">
+              <p className="strong">Test mode</p>
+              <p>Build and try your integration with test keys and test coins that have no value. Nothing here touches your live account, money or customers.</p>
+            </div>
+            <Button kind="ink" onClick={() => void toggleTest(false)}>
+              Back to live
+            </Button>
+          </div>
+        ) : (
+          <Banners me={me} refresh={refresh} goSecurity={() => setTab("security")} />
+        )}
+        {testing ? (
+          testOrg ? (
+            <Projects key="test" org={testOrg} goLive={() => void toggleTest(false)} />
+          ) : null
+        ) : !org ? (
           <div className="panel">
             <p>You're not part of a business yet. Ask for an invitation, or open one from the email you were sent.</p>
           </div>
         ) : tab === "projects" ? (
-          <Projects org={org} goLive={() => setTab("golive")} />
+          <Projects key="live" org={org} goLive={() => setTab("golive")} />
         ) : tab === "golive" ? (
           <GoLive org={org} goProjects={() => (refresh(), setTab("projects"))} />
         ) : tab === "team" ? (

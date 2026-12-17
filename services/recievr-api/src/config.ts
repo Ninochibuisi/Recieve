@@ -124,7 +124,7 @@ export type Config = {
    * payments only after an owner approves its details.
    * Sign-up codes go out by email through `mailUrl` (SMTP) from `mailFrom`.
    */
-  app: { port: number; host: string; origin: string | null; rpID: string | null; mailUrl: string | null; mailFrom: string | null; otherDashboard: string | null };
+  app: { port: number; host: string; origin: string | null; rpID: string | null; mailUrl: string | null; mailFrom: string | null; otherDashboard: string | null; testLink: { url?: string; secret: string } | null };
   /**
    * Emailed receipts for customers who ask for one at checkout. Off unless an
    * SMTP address and a sender are set: RECIEVR_RECEIPT_SMTP_URL (or the
@@ -327,6 +327,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         mailFrom: env.RECIEVR_APP_MAIL_FROM || null,
         /** The other merchant dashboard (live from the sandbox, test from live), for the switch at the top. */
         otherDashboard: env.RECIEVR_APP_OTHER_URL ? env.RECIEVR_APP_OTHER_URL.replace(/\/+$/, "") : null,
+        // One account for both dashboards: the live server opens test mode through this private link.
+        // Live sets the URL (inside the private network) and the secret; the test server sets the secret only.
+        testLink: (() => {
+          const secret = env.RECIEVR_TEST_LINK_SECRET || "";
+          if (!secret) return null;
+          if (secret.length < 32) throw new Error("RECIEVR_TEST_LINK_SECRET must be at least 32 characters");
+          const url = env.RECIEVR_TEST_LINK_URL ? env.RECIEVR_TEST_LINK_URL.replace(/\/+$/, "") : undefined;
+          return url ? { url, secret } : { secret };
+        })(),
       };
     })(),
     receipts: (() => {

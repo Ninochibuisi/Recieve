@@ -30,15 +30,17 @@ const accounts = new Accounts(store, { origin: ORIGIN, rpID: "localhost", rpName
 const shield = new Shield();
 const LIVE_PORT = PORT + 1;
 const LIVE = `http://localhost:${LIVE_PORT}`;
-const app = buildAppServer({ engine: h.engine, payouts: h.payouts, accounts, shield, otherDashboard: LIVE, dist: new URL("../dist", import.meta.url).pathname });
+const LINK_SECRET = "e2e-link-secret-".repeat(3);
+const app = buildAppServer({ engine: h.engine, payouts: h.payouts, accounts, shield, otherDashboard: LIVE, testLink: { secret: LINK_SECRET }, dist: new URL("../dist", import.meta.url).pathname });
 await app.listen({ port: PORT, host: "127.0.0.1" });
 // The live dashboard: its own server, engine, database and accounts. Nothing is shared with test.
 const lh = await harness({ livemode: true });
 const liveStore = new AccountStore(pgliteClient(new PGlite()), new AesGcmSealer([["k1", Buffer.alloc(32, 9)]]), "e2e-live-pepper-".repeat(3));
 await liveStore.migrate();
 const liveAccounts = new Accounts(liveStore, { origin: LIVE, rpID: "localhost", rpName: "Recievr" }, { send: async (to, subject, text) => void inbox.push({ to, subject, text }) }, Date.now, undefined, "live");
-const liveApp = buildAppServer({ engine: lh.engine, payouts: lh.payouts, accounts: liveAccounts, shield: new Shield(), otherDashboard: ORIGIN, dist: new URL("../dist", import.meta.url).pathname });
+const liveApp = buildAppServer({ engine: lh.engine, payouts: lh.payouts, accounts: liveAccounts, shield: new Shield(), otherDashboard: ORIGIN, testLink: { url: ORIGIN, secret: LINK_SECRET }, dist: new URL("../dist", import.meta.url).pathname });
 await liveApp.listen({ port: LIVE_PORT, host: "127.0.0.1" });
+const PASS = "northwind harbour lantern 8";
 const codeFor = (email: string) => [...inbox].reverse().find((m) => m.to.includes(email) && /code is \d{6}/.test(m.subject))?.subject.match(/\d{6}/)?.[0] ?? "";
 
 const problems: string[] = [];
@@ -50,6 +52,13 @@ const shot = async (page: Page, name: string) => {
   await page.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: true });
 };
 let passed = 0;
+/** No passkey on the account: the change is confirmed with the code we email. */
+const confirmByEmail = async (page: Page, email: string) => {
+  const c = page.getByRole("dialog", { name: "Confirm it's you" });
+  await c.getByText(/We emailed a code/).waitFor();
+  await c.getByLabel("Code").fill(codeFor(email));
+  await c.getByRole("button", { name: "Confirm" }).click();
+};
 const step = async (name: string, fn: () => Promise<void>) => {
   await fn();
   passed++;
@@ -82,12 +91,14 @@ try {
   page.on("dialog", (d) => void d.accept());
   const device = await passkeyDevice(page);
 
-  await step("sign-up from the landing page: email kept, code, passkey, recovery codes, second-passkey prompt", async () => {
+  await step("sign-up from the landing page: email, password and business, the emailed code, recovery codes, then a passkey", async () => {
     await page.goto(`${ORIGIN}/signup?email=${encodeURIComponent(ME)}&ref=FRIEND01`);
     await page.getByRole("heading", { name: "Create your Recievr account" }).waitFor();
     assert.equal(await page.getByLabel("Work email").inputValue(), ME);
-    await shot(page, "1-signup-email");
-    await page.getByRole("button", { name: "Email me a code" }).click();
+    await page.getByLabel("Password", { exact: true }).fill(PASS);
+    await page.getByLabel("Business name").fill("Northwind Audio");
+    await shot(page, "1-signup-details");
+    await page.getByRole("button", { name: "Create account" }).click();
     await page.getByRole("heading", { name: "Check your inbox" }).waitFor();
     await page.getByLabel("Code").fill("000000" === codeFor(ME) ? "111111" : "000000");
     await page.getByRole("button", { name: "Continue" }).click();
@@ -95,23 +106,23 @@ try {
     await page.getByLabel("Code").fill(codeFor(ME));
     await shot(page, "2-signup-code");
     await page.getByRole("button", { name: "Continue" }).click();
-    await page.getByRole("heading", { name: "How you'll sign in" }).waitFor();
-    await page.getByLabel("Business name").fill("Northwind Audio");
-    await shot(page, "3-signup-passkey");
-    await page.getByRole("button", { name: "Create passkey" }).click();
     await page.getByRole("heading", { name: "Save your recovery codes" }).waitFor();
     recoveryCodes = await page.locator(".codes li").allTextContents();
     assert.equal(recoveryCodes.length, 10);
-    assert.equal(await device.count(), 1);
     await shot(page, "4-signup-codes");
     const go = page.getByRole("button", { name: "Continue" });
     assert.ok(await go.isDisabled(), "can't continue before saying the codes are saved");
     await page.getByLabel(/saved these somewhere safe/).check();
     await go.click();
-    await page.getByRole("heading", { name: "Add a second passkey" }).waitFor();
-    await page.getByRole("button", { name: "Later" }).click();
+    await page.getByRole("heading", { name: "Add a passkey" }).waitFor();
+    await shot(page, "3-signup-passkey");
+    await page.getByRole("button", { name: "Add a passkey" }).click();
+    // no passkey yet, so the change is confirmed with an emailed code
+    await page.getByRole("dialog").getByText(/We emailed a code/).waitFor();
+    await page.getByRole("dialog").getByLabel("Code").fill(codeFor(ME));
+    await page.getByRole("dialog").getByRole("button", { name: "Confirm" }).click();
     await page.getByRole("heading", { name: "Projects" }).waitFor();
-    await page.getByText("Add a second passkey").first().waitFor();
+    assert.equal(await device.count(), 1);
     await shot(page, "5-dashboard-empty");
   });
 
@@ -198,7 +209,8 @@ try {
     await page.getByRole("heading", { name: "Sign in" }).waitFor();
     assert.equal(await page.getByLabel("Email").inputValue(), ME, "the address is remembered");
     await shot(page, "11-signin");
-    await page.getByRole("button", { name: "Sign in with passkey" }).click();
+    await page.getByLabel("Password", { exact: true }).fill(PASS);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await page.getByRole("heading", { name: "Projects" }).waitFor();
   });
 
@@ -233,7 +245,8 @@ try {
     // signed in on the phone through the same cookie
     const cookies = await ctx.cookies();
     await page.goto(`${ORIGIN}/signin`);
-    await page.getByRole("button", { name: "Sign in with passkey" }).click();
+    await page.getByLabel("Password", { exact: true }).fill(PASS);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await page.getByRole("heading", { name: "Projects" }).waitFor();
     await phone.addCookies((await ctx.cookies()).length ? await ctx.cookies() : cookies);
     await p.goto(`${ORIGIN}/`);
@@ -256,17 +269,16 @@ try {
   await step("live dashboard: its own sign-up, business details, Recievr's approval, then a live project with live keys", async () => {
     await page.goto(`${LIVE}/signup?email=${encodeURIComponent(ME)}`);
     await page.getByRole("heading", { name: "Create your Recievr account" }).waitFor();
-    await page.getByRole("button", { name: "Email me a code" }).click();
+    await page.getByLabel("Password", { exact: true }).fill(PASS);
+    await page.getByLabel("Business name").fill("Northwind Audio");
+    await page.getByRole("button", { name: "Create account" }).click();
     await page.getByRole("heading", { name: "Check your inbox" }).waitFor();
     await page.getByLabel("Code").fill(codeFor(ME));
     await page.getByRole("button", { name: "Continue" }).click();
-    await page.getByRole("heading", { name: "How you'll sign in" }).waitFor();
-    await page.getByLabel("Business name").fill("Northwind Audio");
-    await page.getByRole("button", { name: "Create passkey" }).click();
     await page.getByRole("heading", { name: "Save your recovery codes" }).waitFor();
     await page.getByLabel(/saved these somewhere safe/).check();
     await page.getByRole("button", { name: "Continue" }).click();
-    await page.getByRole("button", { name: "Later" }).click();
+    await page.getByRole("button", { name: "Skip for now" }).click();
     // a new live business starts at Go live, and can't make projects yet
     await page.getByRole("heading", { name: "Go live" }).waitFor();
     assert.equal(await page.locator(".mode-switch .mode-on").innerText(), "Live");
@@ -278,6 +290,7 @@ try {
     await page.getByLabel("Your role").fill("Founder");
     await shot(page, "9b-live-business");
     await page.getByRole("button", { name: "Send for review" }).click();
+    await confirmByEmail(page, ME);
     await page.getByText(/We have your details/).waitFor();
     await page.getByRole("button", { name: "Projects" }).click();
     await page.getByText("Live projects open after we check your business").waitFor();
@@ -303,6 +316,7 @@ try {
     await shot(page, "9d-live-paid");
     await d.getByRole("button", { name: "Continue" }).click();
     await d.getByRole("button", { name: "Create project" }).click();
+    await confirmByEmail(page, ME);
     await page.getByRole("heading", { name: "Northwind is ready" }).waitFor();
     assert.match((await page.locator(".secret-v").first().textContent()) ?? "", /^rcsk_live_/);
     await page.getByRole("button", { name: "I've saved them" }).click();
@@ -311,7 +325,38 @@ try {
     // Locally both dashboards are "localhost", so they share one cookie jar and the live sign-in replaced the
     // test one. In production they are different names with __Host- cookies, each with its own session.
     await page.goto(`${ORIGIN}/signin`);
-    await page.getByRole("button", { name: "Sign in with passkey" }).click();
+    await page.getByLabel("Email").fill(ME);
+    await page.getByLabel("Password", { exact: true }).fill(PASS);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page.getByRole("heading", { name: "Projects" }).waitFor();
+  });
+
+  await step("test mode: a switch inside the live dashboard, test projects only, no separate sign-in", async () => {
+    await page.goto(`${LIVE}/signin`);
+    await page.getByLabel("Email").fill(ME);
+    await page.getByLabel("Password", { exact: true }).fill(PASS);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    // no passkey on this live account yet: the emailed code is the second step
+    await page.getByRole("heading", { name: "Check your inbox" }).waitFor();
+    await page.getByLabel("Code from the email").fill(codeFor(ME));
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await page.locator(".mode-switch").waitFor();
+    await page.locator(".mode-switch").getByRole("button", { name: "Test" }).click();
+    await page.getByText(/Build and try your integration with test keys/).waitFor();
+    await page.getByRole("heading", { name: "Projects" }).waitFor();
+    assert.equal(await page.locator(".mode-switch .mode-on").innerText(), "Test");
+    assert.equal(await page.getByRole("button", { name: "Security" }).count(), 0, "security stays on live");
+    assert.equal(await page.getByRole("button", { name: "Team" }).count(), 0, "team stays on live");
+    // the test project made earlier is here, through the same account
+    await page.getByText("Northwind").first().waitFor();
+    await shot(page, "13b-test-mode");
+    await page.getByRole("button", { name: "Back to live" }).click();
+    assert.equal(await page.locator(".mode-switch .mode-on").innerText(), "Live");
+    // back on the test dashboard for the steps that follow
+    await page.goto(`${ORIGIN}/signin`);
+    await page.getByLabel("Email").fill(ME);
+    await page.getByLabel("Password", { exact: true }).fill(PASS);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await page.getByRole("heading", { name: "Projects" }).waitFor();
   });
 
@@ -328,7 +373,8 @@ try {
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await page.getByRole("heading", { name: "Sign in" }).waitFor();
     const started = Date.now();
-    await page.getByRole("button", { name: "Sign in with passkey" }).click();
+    await page.getByLabel("Password", { exact: true }).fill(PASS);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await page.getByRole("heading", { name: "Projects" }).waitFor();
     page.off("response", seen);
     assert.ok(asked >= 1, "the shield asked for work");
@@ -338,44 +384,34 @@ try {
     assert.equal(shield.owed("127.0.0.1", true), 0, "a successful sign-in forgives the failures");
   });
 
-  await step("sign-up with a password, extra protection skipped, then signing in with the password and an emailed code", async () => {
+  await step("sign-in without a passkey: password, then the emailed code; an authenticator app added from Security", async () => {
     const PW = "pia@northwind.example";
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await page.goto(`${ORIGIN}/signup?email=${encodeURIComponent(PW)}`);
-    await page.getByRole("button", { name: "Email me a code" }).click();
+    await page.getByLabel("Business name").fill("Pia Prints");
+    await page.getByLabel("Password", { exact: true }).fill("amber kettle orchard 31");
+    await page.getByRole("button", { name: "Create account" }).click();
     await page.getByLabel("Code").fill(codeFor(PW));
     await page.getByRole("button", { name: "Continue" }).click();
-    await page.getByRole("heading", { name: "How you'll sign in" }).waitFor();
-    await page.getByLabel("Business name").fill("Pia Prints");
-    await page.getByText("A password", { exact: true }).click();
-    await page.getByLabel("Password", { exact: true }).fill("short");
-    await page.getByRole("button", { name: "Create account" }).click();
-    await page.getByLabel("Password", { exact: true }).fill("amber kettle orchard 31");
-    await shot(page, "12a-signup-password");
-    await page.getByRole("button", { name: "Create account" }).click();
     await page.getByRole("heading", { name: "Save your recovery codes" }).waitFor();
     await page.getByLabel(/saved these somewhere safe/).check();
     await page.getByRole("button", { name: "Continue" }).click();
-    await page.getByRole("heading", { name: "Add extra protection" }).waitFor();
-    await shot(page, "12b-protect");
     await page.getByRole("button", { name: "Skip for now" }).click();
     await page.getByText("Add extra protection (recommended)").waitFor();
     await shot(page, "12c-dashboard-recommend");
 
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await page.getByRole("heading", { name: "Sign in" }).waitFor();
-    assert.equal(await page.getByRole("tab", { name: "Password" }).getAttribute("aria-selected"), "true", "the last way is remembered");
     await page.getByLabel("Email").fill(PW);
     await page.getByLabel("Password", { exact: true }).fill("amber kettle orchard 31");
-    await shot(page, "12d-signin-password");
-    await page.getByRole("button", { name: "Continue" }).click();
+    await shot(page, "12d-signin");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await page.getByRole("heading", { name: "Check your inbox" }).waitFor();
     await page.getByLabel("Code from the email").fill(codeFor(PW));
     await shot(page, "12e-signin-code");
     await page.getByRole("button", { name: "Sign in" }).click();
     await page.getByRole("heading", { name: "Projects" }).waitFor();
 
-    // an authenticator app, confirmed with an emailed code
     await page.getByRole("button", { name: "Security" }).click();
     await page.getByRole("button", { name: "Set up an authenticator app" }).click();
     await page.getByRole("dialog").getByText(/We emailed a code/).waitFor();
@@ -388,11 +424,10 @@ try {
     await page.getByRole("button", { name: "Turn on" }).click();
     await page.getByRole("button", { name: "Turn off" }).waitFor();
     assert.ok((await store.byEmail(PW))?.totp, "saved on the account");
-    // back as the first account for the steps that follow
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
-    await page.getByRole("tab", { name: "Passkey" }).click();
     await page.getByLabel("Email").fill(ME);
-    await page.getByRole("button", { name: "Sign in with passkey" }).click();
+    await page.getByLabel("Password", { exact: true }).fill(PASS);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await page.getByRole("heading", { name: "Projects" }).waitFor();
   });
 

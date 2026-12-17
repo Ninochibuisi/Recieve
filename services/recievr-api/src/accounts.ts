@@ -2,19 +2,15 @@
  * Merchant accounts: the people who sign in to the merchant dashboard, the
  * organisations they belong to, and what each of them may do.
  *
- *  - Sign-up is an email address and a 6-digit code (kept as a keyed hash,
- *    good for 10 minutes and 5 tries), then the person's choice of how to
- *    sign in: a passkey, a password, or an emailed code or link each time.
- *    Nothing is created until the code checks out, and the reply to "send me
- *    a code" is the same whether or not the address has an account.
- *  - Sign-in, the person's choice:
- *      passkey                  on its own (it is two checks in one)
- *      password                 then an authenticator app code if they added
- *                               one, otherwise an emailed code or link
- *      emailed code or link     for accounts without a password, then an
- *                               authenticator app code if they added one
- *    A wrong password and an unknown address get the same answer. Asking for
- *    an emailed link always answers the same way.
+ *  - Sign-up is an email address, a password and the 6-digit code we email
+ *    (kept as a keyed hash, good for 10 minutes and 5 tries). Nothing is
+ *    created until the code checks out, and the reply to "send me a code" is
+ *    the same whether or not the address has an account.
+ *  - Sign-in is one flow: email and password, then a passkey if the account
+ *    has one (or the emailed code or link when the passkey isn't at hand), an
+ *    authenticator app code if one was added, otherwise the emailed code or
+ *    link. A passkey on its own also signs in. A wrong password and an unknown
+ *    address get the same answer.
  *  - Extra protection (passkey, authenticator app) is recommended, never forced.
  *  - A password reset by email locks keys, addresses and payouts for 24 hours,
  *    so an inbox taken over alone can't move money the same day.
@@ -129,6 +125,8 @@ export type Account = {
   totp?: { secret: string; lastStep: number; addedAt: string } | null;
   /** Keys, addresses and payouts stay locked until then (set by a password reset). */
   holdUntil?: string | null;
+  /** Test dashboard only: the live account this one was opened from. */
+  linkedLive?: string | null;
 };
 export type Mode = "test" | "live";
 export const VOLUMES = ["under-10k", "10k-100k", "100k-1m", "over-1m"] as const;
@@ -477,8 +475,8 @@ type Code = { hash: string; tries: number; expires: number };
 type Ticket = { email: string; userHandle: string };
 type Flow = { challenge: string; purpose: "signup" | "login" | "step-up" | "add-passkey"; accountId: string | null; session?: string; ticket?: string; orgName?: string };
 /** A sign-in under way without a passkey: what has been checked and what comes next. */
-type SignIn = { accountId: string | null; step: "email" | "authenticator"; via: "password" | "email"; codeHash: string | null; tries: number; expires: number };
-export type SignInStep = { flow: string; next: "email" | "authenticator"; sent?: string };
+type SignIn = { accountId: string | null; step: "email" | "authenticator" | "passkey"; codeHash: string | null; tries: number; expires: number; challenge?: string };
+export type SignInStep = { flow: string; next: "email" | "authenticator" | "passkey"; sent?: string; options?: PublicKeyCredentialRequestOptionsJSON };
 export type StepUpMethod = "passkey" | "authenticator" | "email";
 const SENT_SIGNIN = "If that address has an account, a sign-in code and link are on the way. They work for 10 minutes.";
 
@@ -630,19 +628,16 @@ export class Accounts {
     return this.openAccount(ip, ticket, [pk], null, f.orgName);
   }
 
-  /** Step 3, without a passkey: a password, or none (an emailed code or link each time). */
+  /** Step 3: the password chosen on the first screen opens the account. A passkey can be added next. */
   async signupWithout(ip: string, ticketIn: unknown, password: unknown, orgName?: unknown): Promise<{ token: string; account: Account; org: Org; recoveryCodes: string[] } | No> {
     const t = typeof ticketIn === "string" && ticketIn.length <= 64 ? ticketIn : "";
     const peek = t ? await this.store.kvGet<Ticket>(`ticket:${this.store.tag(t)}`, this.now()) : null;
     if (!peek) return no("This sign-up has expired. Start again with your email.", 401, "UNAUTHORIZED");
     const name = orgName === undefined || String(orgName).trim() === "" ? "" : cleanOrgName(orgName);
     if (name === null) return no("Use your business name in letters and numbers, without a web address.");
-    let hash: string | null = null;
-    if (password !== null && password !== undefined && password !== "") {
-      const p = passwordProblem(password, peek.email);
-      if (p) return no(p);
-      hash = await hashPassword(password as string);
-    }
+    const p = passwordProblem(password, peek.email);
+    if (p) return no(p);
+    const hash = await hashPassword(password as string);
     const ticket = await this.store.kvTake<Ticket>(`ticket:${this.store.tag(t)}`, this.now());
     if (!ticket) return no("This sign-up has expired. Start again with your email.", 401, "UNAUTHORIZED");
     return this.openAccount(ip, ticket, [], hash, name || undefined);
@@ -839,41 +834,49 @@ export class Accounts {
     }
     await this.guard.succeeded(ip, account);
     const expires = this.now() + LIMITS.signInMs;
-    if (a.totp) return { flow: await this.newSignIn({ accountId: a.id, step: "authenticator", via: "password", codeHash: null, tries: 0, expires }), next: "authenticator" };
-    const x: SignIn = { accountId: a.id, step: "email", via: "password", codeHash: null, tries: 0, expires };
-    const flow = await this.newSignIn(x);
-    await this.store.kvPut(`signin:${flow}`, await this.mailSignIn(ip, a, flow, x), expires);
-    return { flow, next: "email", sent: `We emailed a sign-in code and link to ${email}. They work for 10 minutes.` };
+    if (a.passkeys.length) {
+      const options = await generateAuthenticationOptions({ rpID: this.rp.rpID, allowCredentials: a.passkeys.map((p) => ({ id: p.id, ...(p.transports ? { transports: p.transports as Transports } : {}) })), userVerification: "required", timeout: 120_000 });
+      return { flow: await this.newSignIn({ accountId: a.id, step: "passkey", codeHash: null, tries: 0, expires, challenge: options.challenge }), next: "passkey", options };
+    }
+    if (a.totp) return { flow: await this.newSignIn({ accountId: a.id, step: "authenticator", codeHash: null, tries: 0, expires }), next: "authenticator" };
+    return this.emailStep(ip, a, expires);
   }
 
-  /** An emailed code and link, for accounts without a password. Answers the same way for every address. */
-  async signInEmail(ip: string, emailIn: unknown): Promise<SignInStep | No> {
-    const email = normalizeEmail(String(emailIn ?? ""));
-    if (!validEmail(email)) return no("That isn't an email address.");
+  private async emailStep(ip: string, a: Account, expires: number): Promise<SignInStep> {
+    const x: SignIn = { accountId: a.id, step: "email", codeHash: null, tries: 0, expires };
+    const flow = await this.newSignIn(x);
+    await this.store.kvPut(`signin:${flow}`, await this.mailSignIn(ip, a, flow, x), expires);
+    return { flow, next: "email", sent: `We emailed a sign-in code and link to ${a.email}. They work for 10 minutes.` };
+  }
+
+  /** The second step with the account's passkey. */
+  async signInPasskey(ip: string, flowId: unknown, response: AuthenticationResponseJSON): Promise<{ token: string; account: Account } | No> {
+    const id = typeof flowId === "string" && flowId.length <= 40 ? flowId : "";
+    const g = await this.gate(ip, `signin:${id}`);
+    if (g) return g;
+    const x = id ? await this.store.kvTake<SignIn>(`signin:${id}`, this.now()) : null;
+    const a = x?.accountId && x.step === "passkey" ? await this.store.byId(x.accountId) : null;
+    if (!a || !x?.challenge || !(await this.verifyAssertion(a, x.challenge, response))) {
+      await this.guard.failed(ip, `signin:${id}`);
+      return no("That passkey wasn't accepted. Try again, or get an emailed link instead.", 401, "UNAUTHORIZED");
+    }
+    await this.guard.succeeded(ip, `signin:${id}`);
+    return this.finishSignIn(a, ip, "a password and a passkey");
+  }
+
+  /** No passkey at hand: the emailed code or link instead. Only from the passkey step. */
+  async signInEmailInstead(ip: string, flowId: unknown): Promise<SignInStep | No> {
+    const id = typeof flowId === "string" && flowId.length <= 40 ? flowId : "";
     const g = await this.gate(ip);
     if (g) return g;
-    const a = await this.store.byEmail(email);
-    const expires = this.now() + LIMITS.signInMs;
-    // Links sign in only accounts that chose them. A passkey or password, once chosen, isn't skipped by an inbox.
-    const linkOk = !!a && !a.password && !a.passkeys.length;
-    const x: SignIn = { accountId: linkOk ? a!.id : null, step: "email", via: "email", codeHash: null, tries: 0, expires };
-    const flow = await this.newSignIn(x);
-    if (linkOk) await this.store.kvPut(`signin:${flow}`, await this.mailSignIn(ip, a, flow, x), expires);
-    else if (a) {
-      const n = await this.store.count(`n:email:${this.store.tag(email)}`, HOUR, this.now());
-      const way = a.password ? "password" : "passkey";
-      if (n <= LIMITS.codesPerEmailPerHour) this.send([email], `Sign in to Recievr with your ${way}`, `Someone asked for a sign-in link for this address. This account signs in with its ${way}, so no link was sent. If you've lost it, use the sign-in page to reset your password or recover your account.`, {
-        heading: `Use your ${way} to sign in`,
-        body: [`Someone asked for a sign-in link for this address. This account signs in with its **${way}**, so no link was sent.`],
-        action: { label: "Sign in", url: `${this.rp.origin}/signin` },
-        footnote: "Lost it? The sign-in page can reset a password or recover an account. If this wasn't you, you don't need to do anything.",
-      });
-    }
-    return { flow, next: "email", sent: SENT_SIGNIN };
+    const x = id ? await this.store.kvTake<SignIn>(`signin:${id}`, this.now()) : null;
+    const a = x?.accountId && x.step === "passkey" ? await this.store.byId(x.accountId) : null;
+    if (!a || !x) return no("This sign-in has expired. Start again.", 401, "UNAUTHORIZED");
+    return this.emailStep(ip, a, x.expires);
   }
 
   /** The emailed code, or an authenticator code (or a recovery code in its place). */
-  async signInCode(ip: string, flowId: unknown, codeIn: unknown): Promise<SignInStep | { token: string; account: Account } | No> {
+  async signInCode(ip: string, flowId: unknown, codeIn: unknown): Promise<{ token: string; account: Account } | No> {
     const id = typeof flowId === "string" && flowId.length <= 40 ? flowId : "";
     const account = `signin:${id}`;
     const g = await this.gate(ip, account);
@@ -911,7 +914,7 @@ export class Accounts {
   }
 
   /** The link from the email: the same as typing its code. */
-  async signInLink(ip: string, linkIn: unknown): Promise<SignInStep | { token: string; account: Account } | No> {
+  async signInLink(ip: string, linkIn: unknown): Promise<{ token: string; account: Account } | No> {
     const g = await this.gate(ip);
     if (g) return g;
     const link = typeof linkIn === "string" && linkIn.length <= 64 ? linkIn : "";
@@ -925,12 +928,8 @@ export class Accounts {
     return this.afterStep(ip, a, x);
   }
 
-  private async afterStep(ip: string, a: Account, x: SignIn): Promise<SignInStep | { token: string; account: Account }> {
-    // An emailed link on its own isn't enough for an account that added an authenticator.
-    if (x.step === "email" && x.via === "email" && a.totp) {
-      return { flow: await this.newSignIn({ ...x, step: "authenticator", codeHash: null, tries: 0, expires: this.now() + LIMITS.signInMs }), next: "authenticator" };
-    }
-    return this.finishSignIn(a, ip, x.via === "password" ? (x.step === "authenticator" ? "a password and authenticator app" : "a password and an emailed code") : x.step === "authenticator" ? "an emailed code and authenticator app" : "an emailed code");
+  private async afterStep(ip: string, a: Account, x: SignIn): Promise<{ token: string; account: Account }> {
+    return this.finishSignIn(a, ip, x.step === "authenticator" ? "a password and authenticator app" : "a password and an emailed code");
   }
 
   /* ----- forgotten password ----- */
@@ -971,6 +970,47 @@ export class Accounts {
     await this.store.audit({ at: this.iso(), action: "password reset", by: a.id, ip });
     this.tell(a, "Your Recievr password was reset", `The password for ${a.email} was reset from ${ip}. Everyone was signed out, and keys, addresses and payouts are paused for 24 hours as a precaution.`);
     return { ok: true, lockedUntil };
+  }
+
+  /* ----- test mode, inside the live dashboard ----- */
+
+  /**
+   * Test server only. The live server has already checked who the person is;
+   * this finds (or opens) their test account and test organisation and gives a
+   * session for this one request. Nothing flows the other way: the test side
+   * holds no way into the live one.
+   */
+  async linkedSession(emailIn: unknown, liveId: unknown, orgNameIn: unknown): Promise<{ token: string } | No> {
+    if (this.mode !== "test") return no("not found", 404, "NOT_FOUND");
+    const email = normalizeEmail(String(emailIn ?? ""));
+    if (!validEmail(email) || typeof liveId !== "string" || !/^acct_[a-f0-9]{18}$/.test(liveId)) return no("Check the request.");
+    let a = await this.store.byEmail(email);
+    if (!a) {
+      const fresh: Account = { id: `acct_${randomBytes(9).toString("hex")}`, email, userHandle: token(), passkeys: [], recoveryCodes: [], recoveryContact: null, recovery: null, networks: [], createdAt: this.iso(), password: null, totp: null, holdUntil: null, linkedLive: liveId };
+      try {
+        await this.store.insert(fresh);
+        a = fresh;
+      } catch {
+        a = await this.store.byEmail(email);
+      }
+      if (!a) return no("Try again.", 409, "CONFLICT");
+    }
+    if (a.linkedLive !== liveId) {
+      a = { ...a, linkedLive: liveId };
+      await this.store.put(a);
+    }
+    if (!(await this.store.membershipsOf(a.id)).length) {
+      const name = cleanOrgName(orgNameIn) || "My business";
+      const org: Org = { id: `org_${randomBytes(9).toString("hex")}`, name, mode: "test", projects: [], createdAt: this.iso() };
+      await this.store.putOrg(org);
+      await this.store.putMember({ orgId: org.id, accountId: a.id, role: "owner", addedAt: this.iso(), addedBy: null });
+      await this.store.audit({ at: this.iso(), action: "test mode opened from the live dashboard", by: a.id, org: org.id, ip: "live" });
+    }
+    return { token: await this.startSession(a, "full") };
+  }
+
+  async endSession(t: string) {
+    await this.store.dropSession(this.store.tag(`s:${t}`));
   }
 
   /* ----- sessions ----- */
@@ -1175,7 +1215,8 @@ export class Accounts {
     if (this.mode === "live" && NEEDS_APPROVAL.has(action) && o.review?.status !== "approved") {
       return no("Live payments open once we've approved your business details. Send them from Go live.", 403, "REVIEW_PENDING");
     }
-    if (SENSITIVE.has(action)) {
+    // Test mode opened from the live dashboard: test coins only, and the person already signed in on live.
+    if (SENSITIVE.has(action) && !(this.mode === "test" && a.linkedLive)) {
       if (a.recovery) return no("A recovery is under way on your account, so keys, addresses and payouts are locked until it ends. If you didn't start it, cancel it from the email we sent or from Security.", 403, "RECOVERY_PENDING");
       if (a.holdUntil && Date.parse(a.holdUntil) > this.now()) return no(`Your password was reset, so keys, addresses and payouts are locked until ${new Date(a.holdUntil).toUTCString()}. This keeps your money safe if someone else reset it.`, 403, "SECURITY_HOLD");
       if (!(await this.useProof(t, proof))) return no("Confirm it's you first.", 403, "STEP_UP_REQUIRED");

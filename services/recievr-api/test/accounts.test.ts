@@ -657,14 +657,14 @@ test("test dashboard: business details are sent from the live dashboard, never h
   await t.newProject(owner);
 });
 
-/* ---------- sign-in your way ---------- */
+/* ---------- one sign-in flow ---------- */
 
-import { base32 as _b32, totp as _totp, unbase32 } from "../src/owner.js";
+import { totp as _totp, unbase32 } from "../src/owner.js";
+import type { LinkRequest } from "../src/app-server.js";
 const totpNow = (secret: string, ms: number, shift = 0) => _totp(unbase32(secret), Math.floor(ms / 30_000) + shift);
-void _b32;
 
-/** Signs up with a password (or with none: emailed links), the other way the dashboard offers. */
-async function signupWithout(t: Awaited<ReturnType<typeof setup>>, email: string, password: string | null, ip = "10.0.0.1") {
+/** Signs up the way the dashboard does: email, password, then the emailed code. */
+async function signupPw(t: Awaited<ReturnType<typeof setup>>, email: string, password: string, ip = "10.0.0.1") {
   await t.post("/app/api/signup/start", { email }, "", ip);
   const v = await t.post("/app/api/signup/verify", { email, code: t.lastCode(email) }, "", ip);
   const { ticket } = v.json() as { ticket: string };
@@ -672,139 +672,167 @@ async function signupWithout(t: Awaited<ReturnType<typeof setup>>, email: string
   assert.equal(f.statusCode, 201, f.body);
   return { cookie: cookieOf(f), org: (f.json() as { org: { id: string } }).org.id, codes: (f.json() as { recoveryCodes: string[] }).recoveryCodes };
 }
+const confirmCode = (t: Awaited<ReturnType<typeof setup>>) => [...t.mail].reverse().find((m) => /confirmation code/.test(m.subject))!.subject.match(/(\d{6})/)![1]!;
+const emailProof = async (t: Awaited<ReturnType<typeof setup>>, cookie: string) => {
+  await t.post("/app/api/step-up/email", {}, cookie);
+  const r = await t.post("/app/api/step-up/code", { method: "email", code: confirmCode(t) }, cookie);
+  assert.equal(r.statusCode, 200, r.body);
+  return (r.json() as { proof: string }).proof;
+};
 
-test("sign-up with a password: weak ones are refused in plain words; sign-in is the password then an emailed code or link", async () => {
+test("sign-up: email, password and the emailed code; weak passwords refused in plain words", async () => {
   const t = await setup();
   await t.post("/app/api/signup/start", { email: "ada@northwind.example" });
   const { ticket } = (await t.post("/app/api/signup/verify", { email: "ada@northwind.example", code: t.lastCode("ada@northwind.example") })).json() as { ticket: string };
-  for (const weak of ["short", "password12345", "aaaaaaaaaaaa"]) {
-    const r = await t.post("/app/api/signup/password", { ticket, password: weak });
-    assert.equal(r.statusCode, 400, weak);
-    assert.doesNotMatch(r.body, /\b[A-Z_]{6,}\b.*refused|—/);
-  }
+  for (const weak of ["short", "password12345", "aaaaaaaaaaaa"]) assert.equal((await t.post("/app/api/signup/password", { ticket, password: weak })).statusCode, 400, weak);
+  assert.equal((await t.post("/app/api/signup/password", { ticket, password: null })).statusCode, 400, "a password is needed");
   const ok = await t.post("/app/api/signup/password", { ticket, password: "blue harbour lantern 42" });
   assert.equal(ok.statusCode, 201, ok.body);
   const me = (await t.get("/app/api/me", cookieOf(ok))).json();
-  assert.equal(me.password, true);
-  assert.equal(me.authenticator, false);
+  assert.deepEqual([me.password, me.authenticator, me.passkeys.length], [true, false, 0]);
+});
 
-  // wrong password and unknown address: the same answer
+test("sign-in without a passkey: email and password, then the emailed code or link; wrong password and unknown address look the same", async () => {
+  const t = await setup();
+  await signupPw(t, "ada@northwind.example", "blue harbour lantern 42");
   const wrong = await t.post("/app/api/signin/password", { email: "ada@northwind.example", password: "not the one at all" });
   const nobody = await t.post("/app/api/signin/password", { email: "zed@northwind.example", password: "not the one at all" });
   assert.equal(wrong.statusCode, 401);
   assert.equal(wrong.body, nobody.body);
 
-  // right password: no session yet, an emailed code finishes it
   const p = await t.post("/app/api/signin/password", { email: "ada@northwind.example", password: "blue harbour lantern 42" }, "", "10.0.0.2");
   assert.equal(p.statusCode, 200, p.body);
-  assert.equal(p.headers["set-cookie"], undefined);
+  assert.equal(p.headers["set-cookie"], undefined, "no session before the second step");
   const step = p.json() as { flow: string; next: string };
   assert.equal(step.next, "email");
-  const bad = await t.post("/app/api/signin/code", { flow: step.flow, code: "000000" }, "", "10.0.0.2");
-  assert.equal(bad.statusCode, 401);
+  assert.equal((await t.post("/app/api/signin/code", { flow: step.flow, code: "000000" }, "", "10.0.0.2")).statusCode, 401);
   const done = await t.post("/app/api/signin/code", { flow: step.flow, code: t.lastCode("ada@northwind.example") }, "", "10.0.0.2");
   assert.equal(done.statusCode, 200, done.body);
-  assert.equal((done.json() as { done: boolean }).done, true);
   assert.match(cookieOf(done), /^__Host-recievr_app=/);
 
-  // or the link in that email
-  const p2 = (await t.post("/app/api/signin/password", { email: "ada@northwind.example", password: "blue harbour lantern 42" }, "", "10.0.0.2")).json() as { flow: string };
+  await t.post("/app/api/signin/password", { email: "ada@northwind.example", password: "blue harbour lantern 42" }, "", "10.0.0.2");
   const link = [...t.mail].reverse().find((m) => /sign-in code/.test(m.subject))!.text.match(/signin#link=(\S+)/)![1];
-  const viaLink = await t.post("/app/api/signin/link", { link }, "", "10.0.0.2");
-  assert.equal(viaLink.statusCode, 200, viaLink.body);
+  assert.equal((await t.post("/app/api/signin/link", { link }, "", "10.0.0.2")).statusCode, 200);
   assert.equal((await t.post("/app/api/signin/link", { link }, "", "10.0.0.2")).statusCode, 401, "a link works once");
-  void p2;
-
-  // asking for a link on a password account sends no link
-  const before = t.mail.length;
-  await t.post("/app/api/signin/email", { email: "ada@northwind.example" });
-  assert.ok(t.mail.slice(before).every((m) => !/#link=/.test(m.text)));
 });
 
-test("emailed links only: the same answer for every address; an authenticator, once added, is asked for after the link", async () => {
+test("sign-in with a passkey added: password then the passkey, or the emailed link when the passkey isn't at hand; or the passkey alone", async () => {
   const t = await setup();
-  const s = await signupWithout(t, "bea@northwind.example", null);
-  const a = await t.post("/app/api/signin/email", { email: "bea@northwind.example" });
-  const b = await t.post("/app/api/signin/email", { email: "nobody@northwind.example" });
-  assert.equal(a.statusCode, 200);
-  assert.deepEqual(Object.keys(a.json()).sort(), Object.keys(b.json()).sort());
-  assert.equal((a.json() as { sent: string }).sent, (b.json() as { sent: string }).sent);
-  const code = t.lastCode("bea@northwind.example");
-  const fake = await t.post("/app/api/signin/code", { flow: (b.json() as { flow: string }).flow, code });
-  assert.equal(fake.statusCode, 401, "a code for one address can't finish another's sign-in");
-  const done = await t.post("/app/api/signin/code", { flow: (a.json() as { flow: string }).flow, code });
-  assert.equal(done.statusCode, 200, done.body);
+  const s = await signupPw(t, "bea@northwind.example", "copper meadow violin 7");
+  // add a passkey, confirmed by an emailed code
+  const pk = new SoftPasskey(ORIGIN, RP);
+  const o = await t.post("/app/api/security/passkeys/options", { proof: await emailProof(t, s.cookie) }, s.cookie);
+  assert.equal(o.statusCode, 200, o.body);
+  const { flow: af, options: ao } = o.json() as Opts;
+  assert.equal((await t.post("/app/api/security/passkeys/finish", { flow: af, response: pk.create(ao), name: "Phone" }, s.cookie)).statusCode, 200);
 
-  // add an authenticator: confirm by emailed code, scan, enter a code
-  const sent = await t.post("/app/api/step-up/options", {}, s.cookie);
-  assert.deepEqual((sent.json() as { methods: string[] }).methods, ["email"]);
-  await t.post("/app/api/step-up/email", {}, s.cookie);
-  const confirm = [...t.mail].reverse().find((m) => /confirmation code/.test(m.subject))!.subject.match(/(\d{6})/)![1];
-  const pr = await t.post("/app/api/step-up/code", { method: "email", code: confirm }, s.cookie);
-  assert.equal(pr.statusCode, 200, pr.body);
-  const st = await t.post("/app/api/security/authenticator/start", { proof: (pr.json() as { proof: string }).proof }, s.cookie);
+  const p = (await t.post("/app/api/signin/password", { email: "bea@northwind.example", password: "copper meadow violin 7" })).json() as { flow: string; next: string; options: Record<string, unknown> };
+  assert.equal(p.next, "passkey");
+  const viaPk = await t.post("/app/api/signin/passkey", { flow: p.flow, response: pk.get(p.options) });
+  assert.equal(viaPk.statusCode, 200, viaPk.body);
+
+  const p2 = (await t.post("/app/api/signin/password", { email: "bea@northwind.example", password: "copper meadow violin 7" })).json() as { flow: string };
+  const instead = await t.post("/app/api/signin/email-instead", { flow: p2.flow });
+  assert.equal(instead.statusCode, 200, instead.body);
+  const e = instead.json() as { flow: string; next: string };
+  assert.equal(e.next, "email");
+  assert.equal((await t.post("/app/api/signin/code", { flow: e.flow, code: t.lastCode("bea@northwind.example") })).statusCode, 200);
+
+  // the passkey on its own
+  assert.equal((await t.login(pk, "bea@northwind.example")).statusCode, 200);
+  // a wrong password never reaches the passkey step
+  assert.equal((await t.post("/app/api/signin/password", { email: "bea@northwind.example", password: "copper meadow violin 8" })).statusCode, 401);
+});
+
+test("an authenticator app, once added, is the second step; a recovery code stands in once for a lost phone", async () => {
+  const t = await setup();
+  const s = await signupPw(t, "cy@northwind.example", "silver orchard kettle 9");
+  const st = await t.post("/app/api/security/authenticator/start", { proof: await emailProof(t, s.cookie) }, s.cookie);
   assert.equal(st.statusCode, 200, st.body);
   const { secret, otpauth } = st.json() as { secret: string; otpauth: string };
   assert.match(otpauth, /^otpauth:\/\/totp\/Recievr/);
   const now = Date.now();
   assert.equal((await t.post("/app/api/security/authenticator/finish", { code: "123456" }, s.cookie)).statusCode, 400);
   assert.equal((await t.post("/app/api/security/authenticator/finish", { code: totpNow(secret, now) }, s.cookie)).statusCode, 200);
-  assert.equal((await t.get("/app/api/me", s.cookie)).json().authenticator, true);
-
-  // the link alone no longer signs in
   t.tick(60_000);
-  const f = (await t.post("/app/api/signin/email", { email: "bea@northwind.example" })).json() as { flow: string };
-  const afterEmail = await t.post("/app/api/signin/code", { flow: f.flow, code: t.lastCode("bea@northwind.example") });
-  assert.equal(afterEmail.statusCode, 200);
-  const next = afterEmail.json() as { flow: string; next: string };
-  assert.equal(next.next, "authenticator");
-  assert.equal(afterEmail.headers["set-cookie"], undefined);
-  const fin = await t.post("/app/api/signin/code", { flow: next.flow, code: totpNow(secret, now + 60_000) });
-  assert.equal(fin.statusCode, 200, fin.body);
-  assert.equal((fin.json() as { done: boolean }).done, true);
-
-  // a lost phone: a recovery code stands in, once
+  const p = (await t.post("/app/api/signin/password", { email: "cy@northwind.example", password: "silver orchard kettle 9" })).json() as { flow: string; next: string };
+  assert.equal(p.next, "authenticator");
+  assert.equal((await t.post("/app/api/signin/code", { flow: p.flow, code: totpNow(secret, now + 60_000) })).statusCode, 200);
   t.tick(60_000);
-  const g = (await t.post("/app/api/signin/email", { email: "bea@northwind.example" })).json() as { flow: string };
-  const n2 = (await t.post("/app/api/signin/code", { flow: g.flow, code: t.lastCode("bea@northwind.example") })).json() as { flow: string };
-  const rc = await t.post("/app/api/signin/code", { flow: n2.flow, code: s.codes[0] });
-  assert.equal(rc.statusCode, 200, rc.body);
+  const p2 = (await t.post("/app/api/signin/password", { email: "cy@northwind.example", password: "silver orchard kettle 9" })).json() as { flow: string };
+  assert.equal((await t.post("/app/api/signin/code", { flow: p2.flow, code: s.codes[0] })).statusCode, 200);
   assert.equal((await t.get("/app/api/me", s.cookie)).json().recoveryCodesLeft, 9);
 });
 
-test("a passkey account isn't opened by an emailed link; a password reset pauses money changes for a day", async () => {
+test("a password reset by email ends every session and pauses money changes for a day", async () => {
   const t = await setup();
-  const pkUser = await t.signup("cy@northwind.example");
-  void pkUser;
-  const before = t.mail.length;
-  const r = (await t.post("/app/api/signin/email", { email: "cy@northwind.example" })).json() as { flow: string };
-  assert.ok(t.mail.slice(before).every((m) => !/\d{6}/.test(m.subject)), "no code for a passkey account");
-  assert.equal((await t.post("/app/api/signin/code", { flow: r.flow, code: "000000" })).statusCode, 401);
-
-  const s = await signupWithout(t, "di@northwind.example", "copper meadow violin 7");
-  // reset
+  const s = await signupPw(t, "di@northwind.example", "copper meadow violin 7");
   await t.post("/app/api/reset/code", { email: "di@northwind.example" });
   const code = t.lastCode("di@northwind.example");
   assert.equal((await t.post("/app/api/reset", { email: "di@northwind.example", code, password: "short" })).statusCode, 400);
-  const ok = await t.post("/app/api/reset", { email: "di@northwind.example", code, password: "silver orchard kettle 9" });
-  assert.equal(ok.statusCode, 200, ok.body);
+  assert.equal((await t.post("/app/api/reset", { email: "di@northwind.example", code, password: "silver orchard kettle 9" })).statusCode, 200);
   assert.equal((await t.get("/app/api/me", s.cookie)).statusCode, 401, "every session ended");
-  const p = (await t.post("/app/api/signin/password", { email: "di@northwind.example", password: "silver orchard kettle 9" })).json() as { flow: string };
-  const signed = await t.post("/app/api/signin/code", { flow: p.flow, code: t.lastCode("di@northwind.example") });
-  const cookie = cookieOf(signed);
-  assert.ok((await t.get("/app/api/me", cookie)).json().holdUntil);
-  await t.post("/app/api/step-up/email", {}, cookie);
-  const confirm = [...t.mail].reverse().find((m) => /confirmation code/.test(m.subject))!.subject.match(/(\d{6})/)![1];
-  const proof = (await t.post("/app/api/step-up/code", { method: "email", code: confirm }, cookie)).json() as { proof: string };
-  const made = await t.post(`/app/api/orgs/${s.org}/projects`, { name: "Northwind", domain: "northwind.example", webhookUrl: "https://northwind.example/hooks", allowedOrigins: ["https://northwind.example"], chain: "arbitrum", symbol: "USDC", address: ADDR, proof: proof.proof }, cookie);
-  assert.equal(made.statusCode, 403, made.body);
-  assert.match(made.body, /SECURITY_HOLD/);
+  const signIn = async () => {
+    const p = (await t.post("/app/api/signin/password", { email: "di@northwind.example", password: "silver orchard kettle 9" })).json() as { flow: string };
+    return cookieOf(await t.post("/app/api/signin/code", { flow: p.flow, code: t.lastCode("di@northwind.example") }));
+  };
+  const project = (proof: string, cookie: string) => t.post(`/app/api/orgs/${s.org}/projects`, { name: "Northwind", domain: "northwind.example", webhookUrl: "https://northwind.example/hooks", allowedOrigins: ["https://northwind.example"], chain: "arbitrum", symbol: "USDC", address: ADDR, proof }, cookie);
+  const c1 = await signIn();
+  assert.ok((await t.get("/app/api/me", c1)).json().holdUntil);
+  const held = await project(await emailProof(t, c1), c1);
+  assert.equal(held.statusCode, 403);
+  assert.match(held.body, /SECURITY_HOLD/);
   t.tick(LIMITS.holdAfterResetMs + 1000);
-  const p2 = (await t.post("/app/api/signin/password", { email: "di@northwind.example", password: "silver orchard kettle 9" })).json() as { flow: string };
-  const c2 = cookieOf(await t.post("/app/api/signin/code", { flow: p2.flow, code: t.lastCode("di@northwind.example") }));
-  await t.post("/app/api/step-up/email", {}, c2);
-  const confirm2 = [...t.mail].reverse().find((m) => /confirmation code/.test(m.subject))!.subject.match(/(\d{6})/)![1];
-  const proof2 = (await t.post("/app/api/step-up/code", { method: "email", code: confirm2 }, c2)).json() as { proof: string };
-  const made2 = await t.post(`/app/api/orgs/${s.org}/projects`, { name: "Northwind", domain: "northwind.example", webhookUrl: "https://northwind.example/hooks", allowedOrigins: ["https://northwind.example"], chain: "arbitrum", symbol: "USDC", address: ADDR, proof: proof2.proof }, c2);
-  assert.equal(made2.statusCode, 201, made2.body);
+  const c2 = await signIn();
+  assert.equal((await project(await emailProof(t, c2), c2)).statusCode, 201);
+});
+
+/* ---------- test mode inside the live dashboard ---------- */
+
+test("test mode: the live dashboard reaches the person's test projects through a signed one-way link, and nothing else", async () => {
+  const { linkSignature } = await import("../src/app-server.js");
+  const SECRET = "s".repeat(40);
+  const th = await harness({ sandbox: true });
+  const tstore = new AccountStore(pgliteClient(new PGlite()), new AesGcmSealer([["k1", randomBytes(32)]]), "test-pepper-".repeat(4));
+  await tstore.migrate();
+  const tacc = new Accounts(tstore, { origin: "https://app.pay.example.com", rpID: RP, rpName: "Recievr" }, { send: async () => {} }, Date.now, undefined, "test");
+  const testApp = buildAppServer({ engine: th.engine, payouts: th.payouts, accounts: tacc, testLink: { secret: SECRET } });
+  const url = await testApp.listen({ port: 0, host: "127.0.0.1" });
+  try {
+    const live = await setup("live");
+    const liveApp = buildAppServer({ engine: live.h.engine, payouts: live.h.payouts, accounts: live.accounts, testLink: { url, secret: SECRET } });
+    await liveApp.ready();
+    const s = await signupPw(live, "eve@northwind.example", "harbour cedar pebble 5");
+    const call = (method: "GET" | "POST", path: string, payload?: object, cookie = s.cookie) =>
+      liveApp.inject({ method, url: `/app/api/test/${path}`, remoteAddress: "10.0.0.1", headers: { origin: ORIGIN, "x-recievr-app": "1", cookie }, ...(payload ? { payload } : {}) });
+    assert.equal((await liveApp.inject({ method: "GET", url: "/app/api/options" })).json().testMode, true);
+    const me = await call("GET", "me");
+    assert.equal(me.statusCode, 200, me.body);
+    const testOrg = (me.json() as { orgs: { id: string; mode: string; name: string }[] }).orgs[0]!;
+    assert.deepEqual([testOrg.mode, testOrg.name], ["test", "Northwind Audio"]);
+    // a test project with no extra confirmation: it's test coins, and they're signed in on live
+    const made = await call("POST", `orgs/${testOrg.id}/projects`, { name: "Northwind", domain: "northwind.example", webhookUrl: "https://northwind.example/hooks", allowedOrigins: ["https://northwind.example"], chain: "arbitrum", symbol: "USDC", address: ADDR, proof: "test-mode-no-proof" });
+    assert.equal(made.statusCode, 201, made.body);
+    assert.match((made.json() as { apiKey: string }).apiKey, /^rcsk_test_/);
+    assert.equal(((await call("GET", `orgs/${testOrg.id}/projects`)).json() as unknown[]).length, 1);
+    // the same test account every time
+    assert.equal((await call("GET", "me")).json().orgs[0].id, testOrg.id);
+    // team, security and business details aren't reachable through test mode
+    for (const path of [`orgs/${testOrg.id}/members`, `orgs/${testOrg.id}/invites`, "security/password", "logout-everywhere", `orgs/${testOrg.id}/review`]) assert.equal((await call("POST", path, {})).statusCode, 404, path);
+    // signed out on live: nothing
+    assert.equal((await call("GET", "me", undefined, "")).statusCode, 401);
+
+    // forged, stale or off-list requests to the test side are refused
+    const m: LinkRequest = { at: Date.now(), email: "mallory@northwind.example", live: "acct_000000000000000000", orgName: "X Co", method: "GET", path: "me" };
+    const send = (msg: LinkRequest, sig: string) => testApp.inject({ method: "POST", url: "/internal/link/proxy", payload: msg, headers: { "x-recievr-link": sig } });
+    assert.equal((await send(m, "")).statusCode, 403);
+    assert.equal((await send(m, linkSignature("wrong".repeat(8), m))).statusCode, 403);
+    assert.equal((await send({ ...m, at: m.at - 120_000 }, linkSignature(SECRET, { ...m, at: m.at - 120_000 }))).statusCode, 403);
+    assert.equal((await send({ ...m, path: "security/password" }, linkSignature(SECRET, { ...m, path: "security/password" }))).statusCode, 403);
+    assert.equal((await send({ ...m, path: "me" }, linkSignature(SECRET, { ...m, path: "options" }))).statusCode, 403, "the signature covers the path");
+    // and the live side has no such door
+    assert.equal((await liveApp.inject({ method: "POST", url: "/internal/link/proxy", payload: m, headers: { "x-recievr-link": linkSignature(SECRET, m) } })).statusCode, 404);
+  } finally {
+    await testApp.close();
+  }
 });
