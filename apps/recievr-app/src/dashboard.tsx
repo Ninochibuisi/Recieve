@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { api, ApiError, cancelled, setTesting, type Me, type Member, type Delivery, type OrgRef, type PayLink, type Project, type ProjectDetail, type Role } from "./api";
+import { api, ApiError, cancelled, setTesting, type Me, type Member, type Delivery, type Limits, type OrgRef, type PayLink, type Project, type ProjectDetail, type Role } from "./api";
 import { store } from "./local";
 import { CASES, NewProjectFlow, SetupGuide } from "./setup";
 import { GoLive } from "./golive";
@@ -27,40 +27,33 @@ const ROLE_HELP: Record<Role, string> = {
 const may = (role: Role, what: "projects" | "keys" | "members") =>
   what === "members" ? role === "owner" || role === "admin" : role === "owner" || role === "admin" || role === "developer";
 
-type Tab = "projects" | "golive" | "team" | "security";
+/* ---------- navigation: a small hash router inside the dashboard ---------- */
 
-/** Test or live, and the way to the other dashboard. Each has its own sign-in. */
-/** Live or Test. On the live dashboard, Test is a switch inside the same account; elsewhere it links across. */
-export function ModeSwitch({ testing, onTest }: { testing: boolean; onTest?: (on: boolean) => void }) {
-  const other = site.other;
-  const now: "test" | "live" = testing ? "test" : site.mode;
-  const item = (m: "test" | "live") => {
-    const label = m === "test" ? "Test" : "Live";
-    if (now === m)
-      return (
-        <span className="mode-on" aria-current="true">
-          {label}
-        </span>
-      );
-    if (onTest)
-      return (
-        <button type="button" className="mode-off" onClick={() => onTest(m === "test")}>
-          {label}
-        </button>
-      );
-    return other ? (
-      <a className="mode-off" href={other}>
-        {label}
-      </a>
-    ) : null;
-  };
-  return (
-    <span className={`mode-switch is-${now}`} role="group" aria-label="Test or live">
-      {item("test")}
-      {item("live")}
-    </span>
-  );
+function useHash(): string {
+  const [h, setH] = useState(location.hash.slice(1) || "/");
+  useEffect(() => {
+    const on = () => {
+      setH(location.hash.slice(1) || "/");
+      window.scrollTo(0, 0);
+    };
+    window.addEventListener("hashchange", on);
+    return () => window.removeEventListener("hashchange", on);
+  }, []);
+  return h;
 }
+const go = (path: string) => (location.hash = path);
+
+const sv = { width: 20, height: 20, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, "aria-hidden": true };
+const Icon = {
+  home: <svg {...sv}><path d="M3.5 9 10 3.5 16.5 9v7a1 1 0 0 1-1 1h-3v-4.5h-5V17h-3a1 1 0 0 1-1-1Z" /></svg>,
+  projects: <svg {...sv}><rect x="2.5" y="3.5" width="6.5" height="6.5" rx="2" /><rect x="11" y="3.5" width="6.5" height="6.5" rx="2" /><rect x="2.5" y="12" width="6.5" height="5" rx="2" /><rect x="11" y="12" width="6.5" height="5" rx="2" /></svg>,
+  business: <svg {...sv}><rect x="2.5" y="6" width="15" height="10.5" rx="2" /><path d="M7 6V4.5A1.5 1.5 0 0 1 8.5 3h3A1.5 1.5 0 0 1 13 4.5V6M2.5 10.5h15" /></svg>,
+  team: <svg {...sv}><circle cx="7.5" cy="7" r="2.8" /><path d="M2.5 16.5c.6-2.6 2.6-4 5-4s4.4 1.4 5 4" /><circle cx="14" cy="7.5" r="2.2" /><path d="M14.5 12.2c1.6.3 2.7 1.5 3 3.3" /></svg>,
+  shield: <svg {...sv}><path d="M10 2.5 16 5v4.5c0 4-2.6 6.8-6 8-3.4-1.2-6-4-6-8V5Z" /><path d="m7.5 10 1.8 1.8L13 8" /></svg>,
+  out: <svg {...sv}><path d="M8 3.5H5A1.5 1.5 0 0 0 3.5 5v10A1.5 1.5 0 0 0 5 16.5h3M12.5 13.5 16 10l-3.5-3.5M16 10H8" /></svg>,
+  plus: <svg {...sv}><path d="M10 4v12M4 10h12" /></svg>,
+  chevron: <svg {...sv}><path d="m8 5 5 5-5 5" /></svg>,
+};
 
 export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void; onOut: () => void }) {
   const [orgId, setOrgId] = useState(() => {
@@ -68,8 +61,14 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
     return me.orgs.find((o) => o.id === saved)?.id ?? me.orgs[0]?.id ?? "";
   });
   const org = me.orgs.find((o) => o.id === orgId) ?? me.orgs[0];
-  // On the live dashboard a business starts at Go live until it's approved.
-  const [tab, setTab] = useState<Tab>(() => (store.get("recievr.protect") === "security" ? (store.set("recievr.protect", ""), "security") : live() && org && org.review !== "approved" ? "golive" : "projects"));
+  const approved = !live() || org?.review === "approved";
+  const route = useHash();
+  useEffect(() => {
+    if (store.get("recievr.protect") === "security") {
+      store.set("recievr.protect", "");
+      go("/security");
+    } else if (!location.hash.slice(2) && live() && org && org.review !== "approved") go("/business");
+  }, []);
   // Test mode: the same account, its test projects only. Team, security and business stay on live.
   const [testOrg, setTestOrg] = useState<OrgRef | null>(null);
   const [testing, setTestingState] = useState(false);
@@ -88,7 +87,7 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
       const tm = await api.me();
       setTestOrg(tm.orgs[0] ?? null);
       setTestingState(true);
-      setTab("projects");
+      go("/projects");
     } catch (e) {
       setTesting(false);
       site.mode = "live";
@@ -98,82 +97,121 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
   const pick = (id: string) => {
     setOrgId(id);
     store.set("recievr.org", id);
+    go("/");
   };
+  const signOut = async () => {
+    await api.signOut().catch(() => {});
+    onOut();
+  };
+
+  const parts = (route.split("?")[0] ?? "").split("/").filter(Boolean);
+  let section = parts[0] ?? "home";
+  if (testing && section !== "projects") section = "home";
+  const current = testing ? testOrg : org;
+  const nav = [
+    { id: "home", label: "Home", icon: Icon.home },
+    { id: "projects", label: "Projects", icon: Icon.projects },
+    ...(testing
+      ? []
+      : [
+          { id: "business", label: approved ? "Business" : "Go live", icon: Icon.business },
+          { id: "team", label: "Team", icon: Icon.team },
+          { id: "security", label: "Security", icon: Icon.shield },
+        ]),
+  ];
+
+  let page: ReactNode;
+  if (!current) page = <div className="panel"><p>You're not part of a business yet. Ask for an invitation, or open one from the email you were sent.</p></div>;
+  else if (section === "projects" && parts[1]) page = <ProjectScreen key={`${current.id}:${parts[1]}`} org={current} id={parts[1]} tab={parts[2] ?? "payments"} />;
+  else if (section === "projects") page = <Projects key={current.id} org={current} />;
+  else if (section === "business" && org) page = <GoLive org={org} goProjects={() => (refresh(), go("/projects"))} />;
+  else if (section === "team" && org) page = <Team org={org} me={me} />;
+  else if (section === "security") page = <Security me={me} refresh={refresh} onOut={onOut} />;
+  else page = <Home key={current.id} org={current} testing={testing} />;
+
+  const testSwitch = site.testMode ? (
+    <label className="test-switch">
+      <span>Test mode</span>
+      <input type="checkbox" role="switch" checked={testing} onChange={(e) => void toggleTest(e.target.checked)} />
+      <span className="switch" aria-hidden />
+    </label>
+  ) : null;
+
   return (
-    <div className="app">
-      <header className="bar">
-        <div className="bar-in">
-          <a className="bar-brand" href="/" aria-label="Recievr dashboard">
-            <Logo height={20} />
-          </a>
-          {me.orgs.length > 1 ? (
-            <select className="org-pick" value={org?.id} onChange={(e) => pick(e.target.value)} aria-label="Business">
-              {me.orgs.map((o) => (
-                <option key={o.id} value={o.id}>
-                  {o.name}
-                </option>
-              ))}
-            </select>
-          ) : org ? (
-            <span className="org-name">{org.name}</span>
-          ) : null}
-          <ModeSwitch testing={testing} {...(site.testMode ? { onTest: (on: boolean) => void toggleTest(on) } : {})} />
-          <span className="grow" />
-          <span className="who">{me.email}</span>
-          <Button
-            kind="ghost"
-            className="btn-sm"
-            onClick={async () => {
-              await api.signOut().catch(() => {});
-              onOut();
-            }}
-          >
-            Sign out
-          </Button>
-        </div>
-        <nav className="tabs" aria-label="Sections">
-          <div className="tabs-in">
-            {(testing ? (["projects"] as const) : (["projects", "golive", "team", "security"] as const)).map((t) => (
-              <button key={t} type="button" className={`tab ${tab === t ? "on" : ""}`} aria-current={tab === t ? "page" : undefined} onClick={() => setTab(t)}>
-                {t === "projects" ? "Projects" : t === "golive" ? (live() && org?.review === "approved" ? "Business" : "Go live") : t === "team" ? "Team" : "Security"}
-              </button>
+    <div className={`app shell ${testing ? "is-test" : ""}`}>
+      <aside className="side" aria-label="Main">
+        <a className="side-brand" href="#/" aria-label="Recievr home">
+          <Logo height={20} />
+        </a>
+        {me.orgs.length > 1 ? (
+          <select className="org-pick" value={org?.id} onChange={(e) => pick(e.target.value)} aria-label="Business">
+            {me.orgs.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.name}
+              </option>
             ))}
-          </div>
+          </select>
+        ) : org ? (
+          <p className="side-org">{org.name}</p>
+        ) : null}
+        <nav className="side-nav">
+          {nav.map((n) => (
+            <a key={n.id} href={`#/${n.id === "home" ? "" : n.id}`} className={`side-item ${section === n.id ? "on" : ""}`} aria-current={section === n.id ? "page" : undefined}>
+              {n.icon}
+              <span>{n.label}</span>
+            </a>
+          ))}
         </nav>
+        <div className="side-foot">
+          {testSwitch}
+          <div className="side-me">
+            <span className="avatar" aria-hidden>
+              {me.email.charAt(0)}
+            </span>
+            <span className="side-email">{me.email}</span>
+          </div>
+          <button type="button" className="side-item" onClick={() => void signOut()}>
+            {Icon.out}
+            <span>Sign out</span>
+          </button>
+        </div>
+      </aside>
+
+      <header className="mtop">
+        <a href="#/" aria-label="Recievr home" className="side-brand">
+          <Logo height={18} />
+        </a>
+        <span className="grow" />
+        {testSwitch}
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => void signOut()}>
+          Sign out
+        </button>
       </header>
-      <main className="page">
-        <Problem error={testError} />
+
+      <main className="main">
         {testing ? (
-          <div className="banner tone-test" role="status">
-            <div className="grow">
-              <p className="strong">Test mode</p>
-              <p>Test keys and test coins only. Your live account is untouched.</p>
-            </div>
-            <Button kind="ink" onClick={() => void toggleTest(false)}>
+          <div className="test-strip" role="status">
+            <span>
+              <span className="strong">Test mode.</span> Test keys and test coins only. Your live account is untouched.
+            </span>
+            <button type="button" className="linkish" onClick={() => void toggleTest(false)}>
               Back to live
-            </Button>
+            </button>
           </div>
-        ) : (
-          <Banners me={me} refresh={refresh} goSecurity={() => setTab("security")} />
-        )}
-        {testing ? (
-          testOrg ? (
-            <Projects key="test" org={testOrg} goLive={() => void toggleTest(false)} />
-          ) : null
-        ) : !org ? (
-          <div className="panel">
-            <p>You're not part of a business yet. Ask for an invitation, or open one from the email you were sent.</p>
-          </div>
-        ) : tab === "projects" ? (
-          <Projects key="live" org={org} goLive={() => setTab("golive")} />
-        ) : tab === "golive" ? (
-          <GoLive org={org} goProjects={() => (refresh(), setTab("projects"))} />
-        ) : tab === "team" ? (
-          <Team org={org} me={me} />
-        ) : (
-          <Security me={me} refresh={refresh} onOut={onOut} />
-        )}
+        ) : null}
+        <Problem error={testError} />
+        {!testing ? <Banners me={me} refresh={refresh} goSecurity={() => go("/security")} /> : null}
+        {page}
       </main>
+
+      <nav className="tabbar" aria-label="Main">
+        {nav.map((n) => (
+          <a key={n.id} href={`#/${n.id === "home" ? "" : n.id}`} className={section === n.id ? "on" : undefined} aria-current={section === n.id ? "page" : undefined}>
+            {n.icon}
+            <span>{n.label}</span>
+          </a>
+        ))}
+      </nav>
     </div>
   );
 }
@@ -257,27 +295,202 @@ function Banners({ me, refresh, goSecurity }: { me: Me; refresh: () => void; goS
 /* ---------- projects ---------- */
 
 
-function Projects({ org, goLive }: { org: OrgRef; goLive: () => void }) {
+/* ---------- home ---------- */
+
+const PAID = ["paid", "converting", "forwarding", "settled"];
+const WAITING = ["open", "awaiting_payment", "confirming"];
+const DAY = 86_400_000;
+
+type Loaded = { project: Project; detail: ProjectDetail | null };
+
+/** Every project with its recent payments, for the home page. Refreshes quietly. */
+function useEverything(org: OrgRef) {
+  const [all, setAll] = useState<Loaded[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try {
+      const list = await api.projects(org.id);
+      const details = await Promise.all(list.slice(0, 20).map((p) => api.project(org.id, p.id).catch(() => null)));
+      setAll(list.map((p, i) => ({ project: p, detail: details[i] ?? null })));
+      setError(null);
+    } catch (e) {
+      setError(errText(e, "Couldn't load your projects."));
+    }
+  }, [org.id]);
+  useEffect(() => {
+    void load();
+    const t = setInterval(() => void load(), 30_000);
+    return () => clearInterval(t);
+  }, [load]);
+  return { all, error, reload: load };
+}
+
+function Home({ org, testing }: { org: OrgRef; testing: boolean }) {
+  const locked = live() && !testing && org.review !== "approved";
+  const { all, error } = useEverything(org);
+  const [limits, setLimits] = useState<Limits | null>(null);
+  useEffect(() => {
+    if (live() && !testing && org.review === "approved") api.limits(org.id).then(setLimits, () => {});
+  }, [org.id, org.review, testing]);
+  const since = Date.now() - 30 * DAY;
+  const payments = (all ?? []).flatMap((r) => (r.detail?.sessions ?? []).map((s) => ({ ...s, project: r.project })));
+  payments.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const recent = payments.filter((s) => Date.parse(s.createdAt) >= since);
+  const paid = recent.filter((s) => PAID.includes(s.state));
+  const waiting = payments.filter((s) => WAITING.includes(s.state));
+  const days = Array.from({ length: 14 }, (_, i) => {
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    const from = start.getTime() - (13 - i) * DAY;
+    const cents = paid.filter((s) => Date.parse(s.createdAt) >= from && Date.parse(s.createdAt) < from + DAY).reduce((t, s) => t + s.amountCents, 0);
+    return { from, cents };
+  });
+  const peak = Math.max(...days.map((d) => d.cents), 1);
+
+  return (
+    <section className="stack">
+      <div className="page-head">
+        <div>
+          <h1 className="h1">Home</h1>
+          <p className="muted">{org.name}</p>
+        </div>
+        {!locked && may(org.role, "projects") ? (
+          <a className="btn btn-ink" href="#/projects?new">
+            New project
+          </a>
+        ) : null}
+      </div>
+
+      {locked ? (
+        <div className="panel golive-card">
+          <div className="grow">
+            <p className="h2">{org.review === "submitted" ? "We're checking your business" : org.review === "declined" ? "We couldn't approve your business" : "Go live to take real payments"}</p>
+            <p className="muted">{org.review === "submitted" ? "We usually decide within two working days, and email you." : "Send your business details. Live projects open once we approve them."}</p>
+          </div>
+          <a className="btn btn-ink" href="#/business">
+            {org.review === "submitted" ? "See details" : "Go live"}
+          </a>
+        </div>
+      ) : null}
+
+      <Problem error={error} />
+
+      <div className="stat-row">
+        <div className="stat">
+          <p className="stat-k">Received, 30 days</p>
+          <p className="stat-v">{all ? usd(paid.reduce((t, s) => t + s.amountCents, 0)) : "…"}</p>
+        </div>
+        <div className="stat">
+          <p className="stat-k">Paid checkouts, 30 days</p>
+          <p className="stat-v">{all ? paid.length : "…"}</p>
+        </div>
+        <div className="stat">
+          <p className="stat-k">Waiting for payment</p>
+          <p className="stat-v">{all ? waiting.length : "…"}</p>
+        </div>
+        <div className="stat">
+          {limits?.level ? (
+            <>
+              <p className="stat-k">Left this month</p>
+              <p className="stat-v">{usd(Math.max(0, limits.level.monthlyCents - limits.usedCents))}</p>
+            </>
+          ) : (
+            <>
+              <p className="stat-k">Projects</p>
+              <p className="stat-v">{all ? all.length : "…"}</p>
+            </>
+          )}
+        </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-head">
+          <h2 className="h2">Received per day</h2>
+          <span className="muted small">Last 14 days</span>
+        </div>
+        {paid.length === 0 ? (
+          <p className="empty-line">No payments in the last 14 days.</p>
+        ) : (
+          <ol className="bars" aria-label="Received per day, last 14 days">
+            {days.map((d) => {
+              const label = new Date(d.from).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+              return (
+                <li key={d.from} title={`${label}: ${usd(d.cents)}`}>
+                  <span className="bar-fill" style={{ height: `${Math.max(d.cents ? 6 : 2, (d.cents / peak) * 100)}%` }} />
+                  <span className="sr-only">
+                    {label}: {usd(d.cents)}
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </div>
+
+      <div className="panel">
+        <div className="panel-head">
+          <h2 className="h2">Latest payments</h2>
+        </div>
+        {all && payments.length === 0 ? (
+          <p className="empty-line">Payments show up here as soon as a customer opens a checkout.</p>
+        ) : (
+          <table className="table">
+            <thead>
+              <tr>
+                <th scope="col">Order</th>
+                <th scope="col" className="num">
+                  Amount
+                </th>
+                <th scope="col">Status</th>
+                <th scope="col">Project</th>
+                <th scope="col">When</th>
+              </tr>
+            </thead>
+            <tbody>
+              {payments.slice(0, 8).map((s) => (
+                <tr key={s.id}>
+                  <td className="mono ref">{s.reference}</td>
+                  <td className="num">{usd(s.amountCents)}</td>
+                  <td>
+                    <StateTag map={PAYMENT_STATE} state={s.state} />
+                  </td>
+                  <td>
+                    <a className="link" href={`#/projects/${s.project.id}`}>
+                      {s.project.name}
+                    </a>
+                  </td>
+                  <td className="muted">{when(s.createdAt)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/* ---------- projects ---------- */
+
+function Projects({ org }: { org: OrgRef }) {
   const isLive = live();
   const locked = isLive && org.review !== "approved";
   const kind = isLive ? "live" : "test";
   const [list, setList] = useState<Project[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState(() => location.hash.endsWith("?new"));
   const [shown, setShown] = useState<{ title: string; secrets: { label: string; value: string; where: string }[] } | null>(null);
-  const [open, setOpen] = useState<Project | null>(null);
   const load = useCallback(() => {
     api.projects(org.id).then(setList, (e) => setError(errText(e, "Couldn't load projects.")));
   }, [org.id]);
   useEffect(load, [load]);
   const canMake = may(org.role, "projects") && !locked;
-  if (open) return <ProjectScreen org={org} project={open} onBack={() => setOpen(null)} />;
   return (
     <section className="stack">
-      <div className="row between">
+      <div className="page-head">
         <div>
           <h1 className="h1">Projects</h1>
-          <p className="muted">{isLive ? "One project per shop or app, each with its own keys." : "Test projects. No real money moves."}</p>
+          <p className="muted">{isLive ? "One per shop or app, each with its own keys." : "Test projects. No real money moves."}</p>
         </div>
         {canMake && list && list.length > 0 ? (
           <Button kind="ink" onClick={() => setAdding(true)}>
@@ -291,9 +504,9 @@ function Projects({ org, goLive }: { org: OrgRef; goLive: () => void }) {
         <div className="panel empty">
           <p className="h2">Live projects open after we check your business</p>
           <p className="muted">Send your business details from Go live. We usually decide within two working days, and email you.</p>
-          <Button kind="ink" onClick={goLive}>
+          <a className="btn btn-ink" href="#/business">
             Go live
-          </Button>
+          </a>
         </div>
       ) : list && list.length === 0 ? (
         <div className="panel empty">
@@ -309,49 +522,23 @@ function Projects({ org, goLive }: { org: OrgRef; goLive: () => void }) {
         </div>
       ) : null}
       {list && list.length > 0 ? (
-        <ul className="projects">
+        <ul className="panel list">
           {list.map((p) => (
-            <li key={p.id} className="panel project">
-              <div className="row between">
-                <div>
-                  <p className="h2">{p.name}</p>
-                  <p className="muted small">
+            <li key={p.id}>
+              <a className="list-row" href={`#/projects/${p.id}`}>
+                <span className="list-main">
+                  <span className="strong">{p.name}</span>
+                  <span className="muted small">
                     {p.domain}
                     {p.useCase ? ` · ${CASES[p.useCase].title}` : ""}
-                  </p>
-                </div>
-                {p.paused ? <span className="badge tone-warn">Paused</span> : <span className="badge">{isLive ? "Live" : "Test"}</span>}
-              </div>
-              <dl className="facts">
-                <div>
-                  <dt>Payouts to</dt>
-                  <dd className="mono break">{p.settlement.address}</dd>
-                </div>
-                <div>
-                  <dt>Settles in</dt>
-                  <dd>
-                    {p.settlement.symbol} on {p.settlement.chainName}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Key</dt>
-                  <dd className="mono">
-                    rcsk_{kind}_{p.keyId}…
-                  </dd>
-                </div>
-              </dl>
-              <div className="row wrap">
-                <Button kind="ink" onClick={() => setOpen(p)}>
-                  Payments and payouts
-                </Button>
-              {may(org.role, "keys") ? (
-                <RotateKey
-                  org={org.id}
-                  project={p}
-                  onKey={(apiKey) => setShown({ title: `Your new ${kind} key`, secrets: [{ label: "Secret key", value: apiKey, where: "Put it in your server's settings. The old key stopped working just now." }] })}
-                />
-              ) : null}
-              </div>
+                  </span>
+                </span>
+                <span className="list-side muted small">
+                  {p.settlement.symbol} on {p.settlement.chainName}
+                </span>
+                {p.paused ? <span className="badge tone-warn">Paused</span> : <span className="badge tone-ok">{isLive ? "Live" : "Test"}</span>}
+                <span className="list-go">{Icon.chevron}</span>
+              </a>
             </li>
           ))}
         </ul>
@@ -373,20 +560,24 @@ function Projects({ org, goLive }: { org: OrgRef; goLive: () => void }) {
           }}
         />
       ) : null}
-      {shown ? (
-        <Dialog title={shown.title}>
-          <p className="muted">These are shown once. Copy them now: you can make new ones later, but you can't see these again.</p>
-          {shown.secrets.map((s) => (
-            <Secret key={s.label} {...s} />
-          ))}
-          <div className="row end">
-            <Button kind="ink" onClick={() => setShown(null)}>
-              I've saved them
-            </Button>
-          </div>
-        </Dialog>
-      ) : null}
+      {shown ? <ShownOnce shown={shown} onDone={() => setShown(null)} /> : null}
     </section>
+  );
+}
+
+function ShownOnce({ shown, onDone }: { shown: { title: string; secrets: { label: string; value: string; where: string }[] }; onDone: () => void }) {
+  return (
+    <Dialog title={shown.title}>
+      <p className="muted">These are shown once. Copy them now: you can make new ones later, but you can't see these again.</p>
+      {shown.secrets.map((s) => (
+        <Secret key={s.label} {...s} />
+      ))}
+      <div className="row end">
+        <Button kind="ink" onClick={onDone}>
+          I've saved them
+        </Button>
+      </div>
+    </Dialog>
   );
 }
 
@@ -672,15 +863,24 @@ function StateTag({ map, state }: { map: Record<string, { label: string; tone: s
   return <span className={`badge tone-${s.tone}`}>{s.label}</span>;
 }
 
-function ProjectScreen({ org, project: initial, onBack }: { org: OrgRef; project: Project; onBack: () => void }) {
-  const [project, setProject] = useState(initial);
+const PROJECT_TABS = [
+  { id: "payments", label: "Payments" },
+  { id: "links", label: "Payment links" },
+  { id: "payouts", label: "Payouts" },
+  { id: "developers", label: "Developers" },
+  { id: "settings", label: "Settings" },
+] as const;
+
+function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: string }) {
+  const [project, setProject] = useState<Project | null>(null);
   const [d, setD] = useState<ProjectDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [apiBase, setApiBase] = useState<string>("");
   const [networks, setNetworks] = useState<{ id: string; name: string }[]>([]);
+  const [shown, setShown] = useState<{ title: string; secrets: { label: string; value: string; where: string }[] } | null>(null);
   const load = useCallback(() => {
-    api.project(org.id, project.id).then((r) => (setD(r), setProject(r.project)), (e) => setError(errText(e, "Couldn't load this project.")));
-  }, [org.id, project.id]);
+    api.project(org.id, id).then((r) => (setD(r), setProject(r.project)), (e) => setError(errText(e, "Couldn't load this project.")));
+  }, [org.id, id]);
   useEffect(() => {
     load();
     api.options().then((o) => (setApiBase(o.publicUrl ?? ""), setNetworks(o.networks ?? [])), () => {});
@@ -688,133 +888,173 @@ function ProjectScreen({ org, project: initial, onBack }: { org: OrgRef; project
     const t = setInterval(load, 15_000);
     return () => clearInterval(t);
   }, [load]);
-  const paid = d ? d.sessions.filter((s) => ["paid", "converting", "forwarding", "settled"].includes(s.state)) : [];
+  const paid = d ? d.sessions.filter((s) => PAID.includes(s.state)) : [];
+  const kind = live() ? "live" : "test";
+  const canDevelop = may(org.role, "projects");
+  const tabs = PROJECT_TABS.filter((t) => t.id !== "settings" || canDevelop);
+  const on = tabs.find((t) => t.id === tab)?.id ?? "payments";
   return (
     <section className="stack">
       <div>
-        <button type="button" className="link back" onClick={onBack}>
-          ← All projects
-        </button>
-        <div className="row between">
-          <div>
-            <h1 className="h1">{project.name}</h1>
-            <p className="muted">{project.domain}</p>
-          </div>
-          {project.paused ? <span className="badge tone-warn">Paused</span> : <span className="badge">{live() ? "Live" : "Test"}</span>}
+        <a className="link back" href="#/projects">
+          ‹ Projects
+        </a>
+        <div className="title-row">
+          <h1 className="h1">{project?.name ?? " "}</h1>
+          {project ? project.paused ? <span className="badge tone-warn">Paused</span> : <span className="badge tone-ok">{live() ? "Live" : "Test"}</span> : null}
         </div>
+        {project ? (
+          <p className="muted">
+            {project.domain} · settles {project.settlement.symbol} on {project.settlement.chainName}
+          </p>
+        ) : null}
       </div>
+      <nav className="subtabs" aria-label="Project">
+        {tabs.map((t) => (
+          <a key={t.id} href={`#/projects/${id}/${t.id}`} className={on === t.id ? "on" : undefined} aria-current={on === t.id ? "page" : undefined}>
+            {t.label}
+          </a>
+        ))}
+      </nav>
       <Problem error={error} />
       {d === null && !error ? <div className="panel skeleton" aria-busy="true" /> : null}
-      {d ? (
-        <>
-          <div className="stats">
-            <div className="panel stat">
-              <p className="muted small">Paid, recent</p>
-              <p className="stat-v">{usd(paid.reduce((t, s) => t + s.amountCents, 0))}</p>
-              <p className="muted small">
-                {paid.length} payment{paid.length === 1 ? "" : "s"}
-              </p>
+      {d && project ? (
+        on === "payments" ? (
+          <>
+            <div className="stat-row three">
+              <div className="stat">
+                <p className="stat-k">Paid, recent</p>
+                <p className="stat-v">{usd(paid.reduce((t, s) => t + s.amountCents, 0))}</p>
+              </div>
+              <div className="stat">
+                <p className="stat-k">Paid checkouts</p>
+                <p className="stat-v">{paid.length}</p>
+              </div>
+              <div className="stat">
+                <p className="stat-k">Pays out to</p>
+                <p className="mono break small">{project.settlement.address}</p>
+              </div>
             </div>
-            <div className="panel stat">
-              <p className="muted small">Pays out to</p>
-              <p className="mono break small">{project.settlement.address}</p>
-              <p className="muted small">
-                {project.settlement.symbol} on {project.settlement.chainName}
-              </p>
-            </div>
-          </div>
-
-          <SetupGuide org={org.id} project={project} paidCount={paid.length} canDevelop={may(org.role, "projects")} canKeys={may(org.role, "keys")} apiBase={apiBase} onProject={setProject} />
-
-          {d.sessions.length === 0 ? null : (
+            {paid.length === 0 ? <SetupGuide org={org.id} project={project} paidCount={paid.length} canDevelop={canDevelop} canKeys={may(org.role, "keys")} apiBase={apiBase} onProject={setProject} /> : null}
             <div className="panel">
               <h2 className="h2">Payments</h2>
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th scope="col">Order</th>
-                    <th scope="col" className="num">
-                      Amount
-                    </th>
-                    <th scope="col">Status</th>
-                    <th scope="col">When</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {d.sessions.map((s) => (
-                    <tr key={s.id}>
-                      <td className="mono break">{s.reference}</td>
-                      <td className="num">{usd(s.amountCents)}</td>
-                      <td>
-                        <StateTag map={PAYMENT_STATE} state={s.state} />
-                      </td>
-                      <td className="muted">{when(s.createdAt)}</td>
+              {d.sessions.length === 0 ? (
+                <p className="empty-line">No payments yet.</p>
+              ) : (
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Order</th>
+                      <th scope="col" className="num">
+                        Amount
+                      </th>
+                      <th scope="col">Status</th>
+                      <th scope="col">When</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {d.sessions.map((s) => (
+                      <tr key={s.id}>
+                        <td className="mono ref">{s.reference}</td>
+                        <td className="num">{usd(s.amountCents)}</td>
+                        <td>
+                          <StateTag map={PAYMENT_STATE} state={s.state} />
+                        </td>
+                        <td className="muted">{when(s.createdAt)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
             </div>
-          )}
-
-          {d.balances.length > 0 ? (
+          </>
+        ) : on === "links" ? (
+          <PaymentLinks org={org.id} project={project} canMake={canDevelop} />
+        ) : on === "payouts" ? (
+          <>
             <div className="panel">
               <h2 className="h2">Held for payouts</h2>
-              <p className="muted small">Money from payments that waits in your company wallet until you pay it out.</p>
-              <ul className="rows">
-                {d.balances.map((b) => (
-                  <li key={`${b.chain}:${b.symbol}`} className="row between">
-                    <span>
-                      {b.symbol} on {b.chainName}
-                    </span>
-                    <span className="num">
-                      {tokens(b.available, b.decimals)} available
-                      {b.reserved !== "0" ? <span className="muted"> · {tokens(b.reserved, b.decimals)} on the way out</span> : null}
-                    </span>
-                  </li>
-                ))}
-              </ul>
+              {d.balances.length === 0 ? (
+                <p className="empty-line">Nothing waiting. Payments go straight to your payout wallet.</p>
+              ) : (
+                <ul className="rows">
+                  {d.balances.map((b) => (
+                    <li key={`${b.chain}:${b.symbol}`} className="row between">
+                      <span>
+                        {b.symbol} on {b.chainName}
+                      </span>
+                      <span className="num">
+                        {tokens(b.available, b.decimals)} available
+                        {b.reserved !== "0" ? <span className="muted"> · {tokens(b.reserved, b.decimals)} on the way out</span> : null}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
-          ) : null}
-
-          {d.payouts.length > 0 ? (
             <div className="panel">
               <h2 className="h2">Payouts</h2>
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th scope="col">Reference</th>
-                    <th scope="col" className="num">
-                      Amount
-                    </th>
-                    <th scope="col">To</th>
-                    <th scope="col">Status</th>
-                    <th scope="col">When</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {d.payouts.map((p) => (
-                    <tr key={p.id}>
-                      <td className="mono break">{p.reference}</td>
-                      <td className="num">{p.amountCents === null ? `${p.symbol}` : usd(p.amountCents)}</td>
-                      <td className="mono">{p.to.length > 16 ? `${p.to.slice(0, 8)}…${p.to.slice(-6)}` : p.to}</td>
-                      <td>
-                        <StateTag map={PAYOUT_STATE} state={p.status} />
-                      </td>
-                      <td className="muted">{when(p.createdAt)}</td>
+              {d.payouts.length === 0 ? (
+                <p className="empty-line">No payouts yet.</p>
+              ) : (
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Reference</th>
+                      <th scope="col" className="num">
+                        Amount
+                      </th>
+                      <th scope="col">To</th>
+                      <th scope="col">Status</th>
+                      <th scope="col">When</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {d.payouts.map((p) => (
+                      <tr key={p.id}>
+                        <td className="mono break">{p.reference}</td>
+                        <td className="num">{p.amountCents === null ? `${p.symbol}` : usd(p.amountCents)}</td>
+                        <td className="mono">{p.to.length > 16 ? `${p.to.slice(0, 8)}…${p.to.slice(-6)}` : p.to}</td>
+                        <td>
+                          <StateTag map={PAYOUT_STATE} state={p.status} />
+                        </td>
+                        <td className="muted">{when(p.createdAt)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
             </div>
-          ) : null}
-
-          <PaymentLinks org={org.id} project={project} canMake={may(org.role, "projects")} />
-
-          {may(org.role, "projects") ? <WebhookLog org={org.id} project={project} /> : null}
-
-          {may(org.role, "projects") && networks.length ? <CheckoutSettings org={org.id} project={project} networks={networks} onProject={setProject} /> : null}
-        </>
+          </>
+        ) : on === "developers" ? (
+          <>
+            <SetupGuide org={org.id} project={project} paidCount={paid.length} canDevelop={canDevelop} canKeys={may(org.role, "keys")} apiBase={apiBase} onProject={setProject} />
+            <div className="panel">
+              <div className="panel-head">
+                <div>
+                  <h2 className="h2">Secret key</h2>
+                  <p className="mono small">
+                    rcsk_{kind}_{project.keyId}…
+                  </p>
+                </div>
+                {may(org.role, "keys") ? (
+                  <RotateKey
+                    org={org.id}
+                    project={project}
+                    onKey={(apiKey) => (setShown({ title: `Your new ${kind} key`, secrets: [{ label: "Secret key", value: apiKey, where: "Put it in your server's settings. The old key stopped working just now." }] }), load())}
+                  />
+                ) : null}
+              </div>
+            </div>
+            {canDevelop ? <WebhookLog org={org.id} project={project} /> : null}
+          </>
+        ) : networks.length ? (
+          <CheckoutSettings org={org.id} project={project} networks={networks} onProject={setProject} />
+        ) : (
+          <div className="panel skeleton" aria-busy="true" />
+        )
       ) : null}
+      {shown ? <ShownOnce shown={shown} onDone={() => setShown(null)} /> : null}
     </section>
   );
 }

@@ -325,7 +325,7 @@ export function SetupGuide({ org, project, paidCount, canDevelop, canKeys, apiBa
           <div className="grow stack-sm">
             <p className="strong">Keys</p>
             <p className="muted small">
-              Your secret key starts <span className="mono">rcsk_{live() ? "live" : "test"}_{project.keyId}</span>. Keep it on your server. Lost it? Make a new one from Projects.
+              Your secret key starts <span className="mono">rcsk_{live() ? "live" : "test"}_{project.keyId}</span>. Keep it on your server. Lost it? Make a new one under Developers.
             </p>
           </div>
         </li>
