@@ -96,6 +96,26 @@ test("the checkout link carries its token in the fragment, which browsers never 
   assert.equal(view.state, "open");
 });
 
+test("checkout settings: networks a shop takes, how long a checkout stays open, its colour", async () => {
+  const w = await world({ aged: true });
+  const id = w.reg.merchant.id;
+  await assert.rejects(w.engine.updateMerchant(id, { settings: { networks: [] } }), /at least one network/);
+  await assert.rejects(w.engine.updateMerchant(id, { settings: { networks: ["nowhere" as ChainId] } }), /at least one network/);
+  await assert.rejects(w.engine.updateMerchant(id, { settings: { checkoutMinutes: 5 } }), /15 to 1440 minutes/);
+  await assert.rejects(w.engine.updateMerchant(id, { settings: { color: "red;}" } }), /hex code/);
+  await w.engine.updateMerchant(id, { settings: { networks: ["tron"], checkoutMinutes: 30, color: "#1A6CFF" } });
+  const s = await newCheckout(w);
+  const v = await w.engine.checkout(s.client_token);
+  assert.deepEqual(v.merchant.networks, ["tron"]);
+  assert.equal(v.merchant.color, "#1a6cff");
+  assert.equal(Date.parse(s.expires_at) - Date.parse(v.expiresAt) === 0 ? Date.parse(s.expires_at) : 0, Date.parse(v.expiresAt));
+  assert.ok(Math.abs(Date.parse(s.expires_at) - (w.engine as unknown as { ports: { clock: { now(): Date } } }).ports.clock.now().getTime() - 30 * 60_000) < 1000);
+  await assert.rejects(w.engine.quote(s.client_token, { chain: "arbitrum", token: NATIVE, mode: "wallet" }), /doesn't take payments on this network/);
+  // back to every network
+  await w.engine.updateMerchant(id, { settings: {} });
+  await w.engine.quote(s.client_token, { chain: "arbitrum", token: NATIVE, mode: "wallet" });
+});
+
 /* ---------- wallet mode, end to end ---------- */
 
 test("wallet mode: quote, payment confirms on the real router, merchant notified with a signed webhook", async () => {

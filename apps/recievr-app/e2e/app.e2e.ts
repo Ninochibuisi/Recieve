@@ -182,6 +182,16 @@ try {
     await row.waitFor();
     assert.match(await row.innerText(), /\$49\.00[\s\S]*Waiting for the customer/);
     await shot(page, "8c-project-payments");
+    // checkout settings: networks, how long it stays open, colour
+    const net = page.getByRole("checkbox").first();
+    await net.uncheck();
+    await page.getByLabel("Open for").selectOption("30");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await page.getByText("Saved", { exact: true }).waitFor();
+    const saved = (await h.engine.merchant((await h.engine.merchants())[0]!.id)).settings;
+    assert.equal(saved?.checkoutMinutes, 30);
+    assert.ok(saved?.networks && saved.networks.length > 0, "one network unticked, the rest kept");
+    await shot(page, "8d-checkout-settings");
     await page.setViewportSize({ width: 320, height: 800 });
     await noSideScroll(page, "project page");
     await page.setViewportSize({ width: 1360, height: 900 });

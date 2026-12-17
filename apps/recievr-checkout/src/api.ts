@@ -52,6 +52,8 @@ export type SessionView = {
   receipts?: { consent: string; requested?: ReceiptStatus };
   /** A payment this size asks for the customer's name and country before a token is picked. */
   payerDetails?: "needed" | "given";
+  /** The shop's accent colour, as #rrggbb. */
+  brandColor?: string;
 };
 
 /** Where the customer's receipt goes (masked) and how far it got. */

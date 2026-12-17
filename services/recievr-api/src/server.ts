@@ -334,7 +334,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   app.get("/v1/checkout", async (req) => {
     const v = await deps.engine.checkout(checkoutToken(req));
-    const options = currentOptions();
+    const allowed = v.merchant.networks;
+    const options = allowed ? currentOptions().filter((o) => allowed.includes(o.chain)) : currentOptions();
     const networks = [...new Set(options.map((o) => o.chain))].map((id) => ({ id, name: CHAINS[id].name, walletMode: deps.walletChains.includes(id), fee: FEE_LEVEL[id], etaSeconds: etaSeconds(id, confirmationsFor(id, v.amountCents)) }));
     return {
       id: v.id,
@@ -353,6 +354,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       // Emailed receipts: offered with the exact promise the customer agrees to.
       ...(v.receipts ? { receipts: { consent: RECEIPT_CONSENT, ...(v.receipt ? { requested: v.receipt } : {}) } } : {}),
       ...(v.payerDetails ? { payerDetails: v.payerDetails } : {}),
+      ...(v.merchant.color ? { brandColor: v.merchant.color } : {}),
     };
   });
 

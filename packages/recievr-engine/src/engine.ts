@@ -326,7 +326,16 @@ export type Merchant = {
    * so a business can't pass its limit by making more projects.
    */
   limits?: BusinessLimits;
+  /** The project's checkout settings. Unset fields keep the defaults. */
+  settings?: CheckoutSettings;
 };
+
+/**
+ * What a business can choose for its checkout: the networks customers may pay on (all when unset), how long a
+ * checkout stays open, and an accent colour.
+ */
+export type CheckoutSettings = { networks?: ChainId[]; checkoutMinutes?: number; color?: string };
+export const CHECKOUT_MINUTES = { min: 15, max: 1440 };
 
 export type BusinessLimits = { perCheckoutCents?: number; monthlyCents?: number; group: string[] };
 const MONTH_MS = 30 * 86_400_000;
@@ -421,7 +430,7 @@ export class EngineError extends Error {
 /** What the hosted checkout may see. No merchant secrets, no other sessions. */
 export type CheckoutView = {
   id: string;
-  merchant: { name: string; domain: string };
+  merchant: { name: string; domain: string; networks?: ChainId[]; color?: string };
   /** Link to Recievr's site carrying this project's referral code, when the server has a public site. */
   poweredBy?: string;
   /** Show the invitation line on the receipt, after the payment is done. Only with poweredBy. */
@@ -651,9 +660,27 @@ export class RecievrEngine {
     return next;
   }
 
-  async updateMerchant(merchantId: string, input: { name?: string; webhookUrl?: string; allowedOrigins?: string[]; receiptInvite?: boolean; useCase?: UseCase }): Promise<Merchant> {
+  async updateMerchant(merchantId: string, input: { name?: string; webhookUrl?: string; allowedOrigins?: string[]; receiptInvite?: boolean; useCase?: UseCase; settings?: CheckoutSettings }): Promise<Merchant> {
     const m = await this.merchant(merchantId);
     const next: Merchant = { ...m };
+    if (input.settings !== undefined) {
+      const { networks, checkoutMinutes, color } = input.settings;
+      const clean: CheckoutSettings = {};
+      if (networks !== undefined) {
+        const list = [...new Set(networks)];
+        if (!list.length || list.some((c) => !CHAINS[c] || !isCheckoutChain(c))) throw new EngineError("INVALID_REQUEST", "pick at least one network customers can pay on");
+        clean.networks = list.sort();
+      }
+      if (checkoutMinutes !== undefined) {
+        if (!Number.isSafeInteger(checkoutMinutes) || checkoutMinutes < CHECKOUT_MINUTES.min || checkoutMinutes > CHECKOUT_MINUTES.max) throw new EngineError("INVALID_REQUEST", `checkouts stay open ${CHECKOUT_MINUTES.min} to ${CHECKOUT_MINUTES.max} minutes`);
+        clean.checkoutMinutes = checkoutMinutes;
+      }
+      if (color !== undefined) {
+        if (!/^#[0-9a-f]{6}$/i.test(color)) throw new EngineError("INVALID_REQUEST", "the colour is a hex code like #1a6cff");
+        clean.color = color.toLowerCase();
+      }
+      next.settings = clean;
+    }
     if (input.useCase !== undefined) {
       if (!USE_CASES.includes(input.useCase)) throw new EngineError("INVALID_REQUEST", "unknown use case");
       next.useCase = input.useCase;
@@ -870,7 +897,7 @@ export class RecievrEngine {
       settlementToken: asset,
       state: "open",
       createdAt: now,
-      expiresAt: new Date(now.getTime() + this.cfg.sessionSeconds * 1000),
+      expiresAt: new Date(now.getTime() + (m.settings?.checkoutMinutes ? m.settings.checkoutMinutes * 60 : this.cfg.sessionSeconds) * 1000),
       clientTokenHash: tok.hash,
       ref: sessionRef(id),
       payTo: m.settlementXpub && this.ports.payTo ? await this.ports.payTo(m) : m.settlement.address,
@@ -928,7 +955,7 @@ export class RecievrEngine {
     const m = (await this.store.getMerchant(s.merchantId)) as Merchant;
     const view: CheckoutView = {
       id: s.id,
-      merchant: { name: m.name, domain: m.domain },
+      merchant: { name: m.name, domain: m.domain, ...(m.settings?.networks ? { networks: m.settings.networks } : {}), ...(m.settings?.color ? { color: m.settings.color } : {}) },
       ...(this.cfg.siteUrl ? { poweredBy: `${this.cfg.siteUrl.replace(/\/+$/, "")}/?ref=${this.referralCode(m)}`, ...(m.receiptInvite !== false ? { receiptInvite: true } : {}) } : {}),
       reference: s.reference,
       amountCents: s.amountCents,
@@ -982,6 +1009,7 @@ export class RecievrEngine {
     if (pick.mode === "wallet" && (!c.walletMode || !this.cfg.routers[pick.chain])) throw new EngineError("QUOTE_REFUSED", "Paying from a connected wallet isn't available on this network. Send to an address instead.");
     if (!isCheckoutChain(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This network isn't available for payments. Pick another one.");
     const m = (await this.store.getMerchant(s.merchantId)) as Merchant;
+    if (m.settings?.networks && !m.settings.networks.includes(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This shop doesn't take payments on this network. Pick another one.");
     // A wallet payment goes straight to the payout address in the customer's own transaction, so it waits out
     // a just-changed address exactly like a forwarder does. Paying to an address still works: that money is held.
     if (pick.mode === "wallet" && !canForwardTo(m.settlement, now)) throw new EngineError("QUOTE_REFUSED", "Paying from a connected wallet isn't available for this checkout right now. Send to an address instead.");

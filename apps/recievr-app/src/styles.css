@@ -286,3 +286,8 @@ p { margin: 0; text-wrap: pretty; }
 .qr { width: 180px; height: 180px; border-radius: var(--r-md); }
 .banner.tone-test { background: #e8f0ff; color: #1d3f8f; }
 button.mode-off { border: 0; background: transparent; font: inherit; cursor: pointer; }
+
+.checks-inline { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.check { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; }
+.input.color { width: 64px; padding: 4px; height: 44px; }
+fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }

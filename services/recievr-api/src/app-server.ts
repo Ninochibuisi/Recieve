@@ -18,7 +18,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { API_SCOPES, BoundedMap, CHAINS, SETTLEMENT_ASSETS, findVerified, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
+import { API_SCOPES, BoundedMap, CHAINS, SETTLEMENT_ASSETS, findVerified, isCheckoutChain, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
 import { EngineError, USE_CASES, type Merchant, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { LIMITS, ROLES, VOLUMES, isNo, levelLimits, type Accounts, type Action, type No, type Review } from "./accounts.js";
@@ -100,6 +100,7 @@ function projectView(m: Merchant) {
     useCase: m.useCase ?? null,
     webhookCheckedAt: m.webhookCheckedAt ?? null,
     createdAt: m.createdAt ?? null,
+    settings: { networks: m.settings?.networks ?? null, checkoutMinutes: m.settings?.checkoutMinutes ?? null, color: m.settings?.color ?? null },
   };
 }
 
@@ -458,7 +459,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     return { org: { id: r.org.id, name: r.org.name, mode: r.org.mode }, role: r.role };
   });
 
-  app.get("/app/api/options", async () => ({ mode: A.mode, otherDashboard: deps.otherDashboard ?? null, testMode: !!deps.testLink?.url, volumes: VOLUMES, publicUrl: deps.publicUrl ?? null, settlement: SETTLEMENT_ASSETS.map((a) => ({ chain: a.chain, chainName: CHAINS[a.chain].name, symbol: a.symbol })) }));
+  app.get("/app/api/options", async () => ({ mode: A.mode, otherDashboard: deps.otherDashboard ?? null, testMode: !!deps.testLink?.url, volumes: VOLUMES, publicUrl: deps.publicUrl ?? null, settlement: SETTLEMENT_ASSETS.map((a) => ({ chain: a.chain, chainName: CHAINS[a.chain].name, symbol: a.symbol })), networks: (Object.keys(CHAINS) as ChainId[]).filter((c) => isCheckoutChain(c)).map((c) => ({ id: c, name: CHAINS[c].name })) }));
 
   /* ----- an organisation ----- */
 
@@ -627,6 +628,28 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     const m = await deps.engine.updateMerchant(g.merchant.id, { useCase: (req.body as { useCase: UseCase }).useCase });
     return { project: projectView(m) };
   });
+
+  // Checkout settings: what customers see and can pay with. Changes nothing about where money goes.
+  app.post(
+    "/app/api/orgs/:org/projects/:id/settings",
+    {
+      schema: {
+        ...projParams,
+        body: obj({
+          networks: { type: "array", minItems: 1, maxItems: 20, items: { type: "string", maxLength: 20 } },
+          checkoutMinutes: { type: "integer", minimum: 15, maximum: 1440 },
+          color: { type: "string", pattern: "^#[0-9a-fA-F]{6}$" },
+        }),
+      },
+    },
+    async (req) => {
+      const g = await project(req, "projects.develop");
+      const b = req.body as { networks?: ChainId[]; checkoutMinutes?: number; color?: string };
+      const m = await deps.engine.updateMerchant(g.merchant.id, { settings: { ...(b.networks ? { networks: b.networks } : {}), ...(b.checkoutMinutes ? { checkoutMinutes: b.checkoutMinutes } : {}), ...(b.color ? { color: b.color } : {}) } });
+      await audit(req, g.account.id, g.org.id, "checkout settings changed", g.merchant.id);
+      return { project: projectView(m) };
+    },
+  );
 
   // Where payment updates go. A change is audited and needs a fresh passkey touch, like a key.
   app.post("/app/api/orgs/:org/projects/:id/webhook", { schema: { ...projParams, body: obj({ webhookUrl: { type: "string", minLength: 8, maxLength: 2048 }, proof: PROOF }, ["webhookUrl", "proof"]) } }, async (req) => {

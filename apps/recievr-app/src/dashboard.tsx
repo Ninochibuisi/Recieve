@@ -677,12 +677,13 @@ function ProjectScreen({ org, project: initial, onBack }: { org: OrgRef; project
   const [d, setD] = useState<ProjectDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [apiBase, setApiBase] = useState<string>("");
+  const [networks, setNetworks] = useState<{ id: string; name: string }[]>([]);
   const load = useCallback(() => {
     api.project(org.id, project.id).then((r) => (setD(r), setProject(r.project)), (e) => setError(errText(e, "Couldn't load this project.")));
   }, [org.id, project.id]);
   useEffect(() => {
     load();
-    api.options().then((o) => setApiBase(o.publicUrl ?? ""), () => {});
+    api.options().then((o) => (setApiBase(o.publicUrl ?? ""), setNetworks(o.networks ?? [])), () => {});
     // Payments change while the page is open; a quiet refresh every 15 seconds keeps it current.
     const t = setInterval(load, 15_000);
     return () => clearInterval(t);
@@ -806,8 +807,82 @@ function ProjectScreen({ org, project: initial, onBack }: { org: OrgRef; project
               </table>
             </div>
           ) : null}
+
+          {may(org.role, "projects") && networks.length ? <CheckoutSettings org={org.id} project={project} networks={networks} onProject={setProject} /> : null}
         </>
       ) : null}
     </section>
+  );
+}
+
+const MINUTES = [15, 30, 60, 120, 360, 1440];
+const minutesWords = (m: number) => (m < 60 ? `${m} minutes` : m === 60 ? "1 hour" : m === 1440 ? "1 day" : `${m / 60} hours`);
+
+/** What customers see and can pay with at this project's checkout. */
+function CheckoutSettings({ org, project, networks, onProject }: { org: string; project: Project; networks: { id: string; name: string }[]; onProject: (p: Project) => void }) {
+  const cur = project.settings;
+  const [picked, setPicked] = useState<string[]>(cur.networks ?? networks.map((n) => n.id));
+  const [minutes, setMinutes] = useState(cur.checkoutMinutes ?? 60);
+  const [color, setColor] = useState(cur.color ?? "#111111");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const toggle = (id: string) => (setSaved(false), setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id])));
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const all = picked.length === networks.length;
+      const r = await api.saveSettings(org, project.id, { ...(all ? {} : { networks: picked }), checkoutMinutes: minutes, color });
+      onProject(r.project);
+      setSaved(true);
+    } catch (e) {
+      setError(errText(e, "Couldn't save the settings."));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form
+      className="panel stack"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+    >
+      <h2 className="h2">Checkout</h2>
+      <fieldset className="stack-sm">
+        <legend className="muted small">Networks customers can pay on</legend>
+        <div className="checks-inline">
+          {networks.map((n) => (
+            <label key={n.id} className="check">
+              <input type="checkbox" checked={picked.includes(n.id)} onChange={() => toggle(n.id)} />
+              <span>{n.name}</span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <div className="row">
+        <Field label="Open for">
+          {(id, d) => (
+            <select id={id} aria-describedby={d} className="input" value={minutes} onChange={(e) => (setSaved(false), setMinutes(Number(e.target.value)))}>
+              {MINUTES.map((m) => (
+                <option key={m} value={m}>
+                  {minutesWords(m)}
+                </option>
+              ))}
+            </select>
+          )}
+        </Field>
+        <Field label="Accent colour">{(id, d) => <input id={id} aria-describedby={d} type="color" className="input color" value={color} onChange={(e) => (setSaved(false), setColor(e.target.value))} />}</Field>
+      </div>
+      <Problem error={error} />
+      <div className="row">
+        <Button kind="ink" busy={busy} type="submit" disabled={!picked.length}>
+          Save
+        </Button>
+        {saved ? <span className="muted small" role="status">Saved</span> : null}
+      </div>
+    </form>
   );
 }
