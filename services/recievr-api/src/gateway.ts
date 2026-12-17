@@ -9,14 +9,20 @@
  *   x-checkout-token cs_test_...     -> sandbox
  *   x-checkout-token cs_...          -> live
  *   /v1/... with no credential       -> refused
- *   page, assets, preflight          -> live (the same files on both)
+ *   page, assets, preflight          -> live, or the sandbox while live is down
+ *
+ * The checkout page, its assets and CORS preflights are the same on both
+ * servers and carry no credential, so when live can't answer them (refused,
+ * timed out, or a 502/503/504) the gateway asks the sandbox instead and keeps
+ * doing so for a short while. Nothing that carries a key or a checkout token,
+ * and nothing under /v1 other than a preflight, ever crosses over.
  *
  * The two servers share nothing else: own database, own keys, own process.
  */
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 
 export type Stack = "live" | "sandbox";
-export type Route = { to: Stack } | { refuse: 401 | 404; code: string; message: string };
+export type Route = { to: Stack; shared?: true } | { refuse: 401 | 404; code: string; message: string };
 
 const LIVE_KEY = /^Bearer rc(?:sk|rk)_live_\S+$/;
 const TEST_KEY = /^Bearer rc(?:sk|rk)_test_\S+$/;
@@ -38,8 +44,11 @@ export function routeFor(method: string, path: string, headers: { authorization?
     return { to: tok.startsWith("cs_test_") ? "sandbox" : "live" };
   }
   const p = path.split("?")[0] ?? "";
-  if (method === "OPTIONS") return { to: "live" };
+  if (method === "OPTIONS") return { to: "live", shared: true };
   if (p === "/v1" || p.startsWith("/v1/")) return { refuse: 401, code: "UNAUTHORIZED", message: "missing API key" };
+  // Health checks describe live itself; answering them from the sandbox would hide an outage.
+  if (p === "/healthz" || p === "/readyz") return { to: "live" };
+  if (method === "GET" || method === "HEAD") return { to: "live", shared: true };
   return { to: "live" };
 }
 
@@ -49,7 +58,13 @@ export type GatewayOptions = {
   /** Upper bound on a request body; both servers enforce their own too. */
   maxBodyBytes?: number;
   timeoutMs?: number;
+  /** How long to send shared requests straight to the sandbox after live failed one. */
+  liveDownMs?: number;
+  /** How long live gets to answer a shared request before the sandbox is asked. */
+  sharedTimeoutMs?: number;
 };
+
+const RETRY_ON = new Set([502, 503, 504]);
 
 const HOP = new Set(["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "host"]);
 
@@ -59,6 +74,9 @@ export function createGateway(opts: GatewayOptions): Server {
   if (targets.live.origin === targets.sandbox.origin) throw new TypeError("live and sandbox must be different servers");
   const maxBody = opts.maxBodyBytes ?? 1_000_000;
   const timeoutMs = opts.timeoutMs ?? 30_000;
+  const liveDownMs = opts.liveDownMs ?? 15_000;
+  const sharedTimeoutMs = opts.sharedTimeoutMs ?? 5_000;
+  let liveDownUntil = 0;
 
   const refuse = (res: ServerResponse, status: number, code: string, message: string) => {
     res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" });
@@ -75,24 +93,49 @@ export function createGateway(opts: GatewayOptions): Server {
       req.resume();
       return refuse(res, 413, "TOO_LARGE", "request too large");
     }
-    const target = targets[r.to];
     const headers: Record<string, string | string[]> = {};
     for (const [k, v] of Object.entries(req.headers)) if (v !== undefined && !HOP.has(k)) headers[k] = v;
     // Keep the visitor's address for rate limits: append the peer, as any proxy does.
     const peer = req.socket.remoteAddress ?? "";
     const prior = req.headers["x-forwarded-for"];
     headers["x-forwarded-for"] = prior ? `${Array.isArray(prior) ? prior.join(", ") : prior}, ${peer}` : peer;
-    const up = httpRequest({ protocol: target.protocol, hostname: target.hostname, port: target.port, method: req.method, path: req.url, headers, timeout: timeoutMs }, (ur) => {
-      const out: Record<string, string | string[]> = {};
-      for (const [k, v] of Object.entries(ur.headers)) if (v !== undefined && !HOP.has(k)) out[k] = v;
-      res.writeHead(ur.statusCode ?? 502, out);
-      ur.pipe(res);
-    });
-    up.on("timeout", () => up.destroy(new Error("upstream timeout")));
-    up.on("error", () => {
-      if (!res.headersSent) refuse(res, 502, "UNAVAILABLE", "try again shortly");
-      else res.destroy();
-    });
+
+    // A shared request (no body, no credential) may go to the sandbox when live can't answer it.
+    const cl = req.headers["content-length"];
+    const shared = r.shared === true && (cl === undefined || cl === "0") && req.headers["transfer-encoding"] === undefined;
+    const first: Stack = shared && Date.now() < liveDownUntil ? "sandbox" : r.to;
+    const send = (to: Stack, canRetry: boolean) => {
+      const target = targets[to];
+      const retry = () => {
+        if (to === "live") liveDownUntil = Date.now() + liveDownMs;
+        send("sandbox", false).end();
+      };
+      // A shared request that can still fall back gives live less time: a page should not hang on an outage.
+      const up = httpRequest({ protocol: target.protocol, hostname: target.hostname, port: target.port, method: req.method, path: req.url, headers, timeout: canRetry ? Math.min(timeoutMs, sharedTimeoutMs) : timeoutMs }, (ur) => {
+        if (canRetry && RETRY_ON.has(ur.statusCode ?? 502)) {
+          ur.resume();
+          return retry();
+        }
+        const out: Record<string, string | string[]> = {};
+        for (const [k, v] of Object.entries(ur.headers)) if (v !== undefined && !HOP.has(k)) out[k] = v;
+        res.writeHead(ur.statusCode ?? 502, out);
+        ur.pipe(res);
+      });
+      up.on("timeout", () => up.destroy(new Error("upstream timeout")));
+      up.on("error", () => {
+        if (canRetry && !res.headersSent) return retry();
+        if (!res.headersSent) refuse(res, 502, "UNAVAILABLE", "try again shortly");
+        else res.destroy();
+      });
+      return up;
+    };
+    if (shared) {
+      // No body to forward: GET, HEAD and preflights only.
+      req.resume();
+      send(first, first === "live").end();
+      return;
+    }
+    const up = send(r.to, false);
     let seen = 0;
     req.on("data", (c: Buffer) => {
       seen += c.length;
