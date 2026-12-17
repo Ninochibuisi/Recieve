@@ -416,6 +416,19 @@ export type CheckoutView = {
 /* Engine                                                              */
 /* ------------------------------------------------------------------ */
 
+/**
+ * A merchant's reference (their order id) on a checkout or payout. It comes back in API responses, webhooks
+ * and both dashboards, so only plain characters are taken: anyone who shows it, however they build their
+ * page, can't be caught out by markup in it.
+ */
+export const REFERENCE_RE = /^[A-Za-z0-9 _.:#\/@+=,()-]{1,100}$/;
+
+export function checkReference(reference: unknown): asserts reference is string {
+  if (typeof reference !== "string" || !REFERENCE_RE.test(reference)) {
+    throw new EngineError("INVALID_REQUEST", "reference must be 1 to 100 characters: letters, digits, spaces and - _ . : # / @ + = , ( )");
+  }
+}
+
 export class RecievrEngine {
   private readonly cfg: EngineConfig;
   // Per worker, not shared: rate-limit counters and the screening cache.
@@ -746,7 +759,7 @@ export class RecievrEngine {
     if (prior.kind === "replay") return prior.response as Awaited<ReturnType<RecievrEngine["createSession"]>>;
     if (prior.kind === "conflict") throw new EngineError("IDEMPOTENCY_CONFLICT", "this idempotency key was used for a different request");
     if (!Number.isSafeInteger(body.amount_cents) || body.amount_cents < 100 || body.amount_cents > 100_000_000) throw new EngineError("INVALID_REQUEST", "amount_cents must be a whole number from 100 to 100000000");
-    if (typeof body.reference !== "string" || body.reference.length < 1 || body.reference.length > 100) throw new EngineError("INVALID_REQUEST", "reference must be 1 to 100 characters");
+    checkReference(body.reference);
     // The day's limit is checked and the checkout saved one at a time per project in this process. Across
     // servers, each checkout is counted again after it is saved and withdrawn if the day is over: the last
     // checkout to count always sees every one that stayed, so together they never pass the limit.

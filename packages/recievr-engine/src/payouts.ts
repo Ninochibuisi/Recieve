@@ -39,7 +39,7 @@ import {
   type WebhookEventType,
   isSignerPending,
 } from "@recievr/core";
-import { EngineError, type RecievrEngine, type EnginePorts } from "./engine.js";
+import { EngineError, checkReference, type RecievrEngine, type EnginePorts } from "./engine.js";
 import { GENESIS, OWED, checkJournal, journal, rowHash, verifyLedger, type BalanceRow, type Journal, type LedgerHead, type LedgerRow, type PostResult } from "./ledger.js";
 import { PLAIN, decode, encode, type EngineStore, type Outbox, type Sealer, type SqlClient } from "./store.js";
 
@@ -583,7 +583,7 @@ export class PayoutService {
       const p = await this.store.getPayout(priorId as string);
       if (p) return p.value;
     }
-    if (typeof body.reference !== "string" || body.reference.length < 1 || body.reference.length > 100) throw new EngineError("INVALID_REQUEST", "reference must be 1 to 100 characters");
+    checkReference(body.reference);
     const dest = (await this.store.destinations(m.id)).find((d) => d.id === body.destination_id);
     if (!dest) throw new EngineError("NOT_FOUND", "destination not found");
     const now = this.ports.clock.now();

@@ -72,7 +72,7 @@ const recievr = new Recievr({
 // The price comes from your database, never from the browser.
 const checkout = await recievr.sessions.create({
   amountCents: order.totalCents, // whole cents, at least 100
-  reference: order.id,           // your order id, 1 to 100 characters
+  reference: order.id,           // your order id: 1 to 100 letters, digits, spaces or - _ . : # / @ + = , ( )
   idempotencyKey: `order-${order.id}`, // optional but recommended
 });
 
@@ -206,7 +206,7 @@ Scope: `sessions:write`. Requires `Idempotency-Key`.
 | Field | Type | Rules |
 | --- | --- | --- |
 | `amount_cents` | integer | 100 to 100,000,000 (that is, $1 to $1,000,000) |
-| `reference` | string | 1 to 100 characters; use your order id |
+| `reference` | string | Your order id: 1 to 100 characters, each a letter, digit, space or one of `- _ . : # / @ + = , ( )`. Anything else (quotes, `<`, `>`, `&`, accents, line breaks) is refused with `400`. Payout references follow the same rule |
 
 Returns `201`:
 
