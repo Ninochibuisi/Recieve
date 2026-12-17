@@ -122,7 +122,7 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
         ...(f.useCase ? { useCase: f.useCase } : {}),
         ...(isLive && f.payTo === "fresh" ? { settlementXpub: f.xpub.trim() } : {}),
         ...(isLive && f.payTo === "single" ? { singleAddress: true } : {}),
-        ...(ref && !isLive ? { referralCode: ref } : {}),
+        ...(ref ? { referralCode: ref } : {}),
       };
       const r = await api.createProject(org, p, await api.proof());
       if (ref) store.set("recievr.ref", null);

@@ -49,7 +49,7 @@
         </nav>
         <div class="nav-end">
           <a class="nav-signin" href="%VITE_SIGNIN_URL%" data-keep-ref>Sign in</a>
-          <a class="pill pill-sm" href="#start">Start in test mode</a>
+          <a class="pill pill-sm" href="#start">Create account</a>
         </div>
       </div>
     </header>
@@ -66,9 +66,9 @@
               <label class="sr" for="hero-email">Work email</label>
               <input id="hero-email" name="email" type="email" inputmode="email" autocomplete="email" placeholder="you@yourshop.com" required maxlength="254" />
               <input type="hidden" name="ref" value="" data-ref disabled />
-              <button class="pill pill-light" type="submit">Start in test mode<svg width="16" height="16" aria-hidden="true"><use href="#i-arrow" /></svg></button>
+              <button class="pill pill-light" type="submit">Create your account<svg width="16" height="16" aria-hidden="true"><use href="#i-arrow" /></svg></button>
             </form>
-            <p class="assure"><svg width="16" height="16" aria-hidden="true"><use href="#i-lock" /></svg>Free to build on. We never hold the keys to your payments.</p>
+            <p class="assure"><svg width="16" height="16" aria-hidden="true"><use href="#i-lock" /></svg>Free to sign up. We never hold the keys to your payments.</p>
           </div>
         </div>
 
@@ -252,8 +252,8 @@
       <!-- SECURITY -->
       <section class="security wrap ruled" id="security" aria-labelledby="sec-title">
         <div class="head head-side">
-          <h2 id="sec-title" class="h2">Built so a mistake, ours or anyone's, can't take your money</h2>
-          <p class="lede">Crypto payments can't be pulled back, so every safeguard sits where money moves, not in a promise.</p>
+          <h2 id="sec-title" class="h2">Built to keep every payment safe</h2>
+          <p class="lede">Every payment is protected at each step, from your customer's wallet to yours.</p>
         </div>
 
         <div class="sec-body">
@@ -275,22 +275,22 @@
             <li class="reveal">
               <svg width="20" height="20" aria-hidden="true"><use href="#i-refresh" /></svg>
               <div>
-                <h3>A fresh address for every payment</h3>
-                <p>Customers can't look up your other sales from the address they paid.</p>
+                <h3>Your sales stay private</h3>
+                <p>Every payment gets its own address, so your sales are yours alone.</p>
               </div>
             </li>
             <li class="reveal">
               <svg width="20" height="20" aria-hidden="true"><use href="#i-clock" /></svg>
               <div>
-                <h3>New payout addresses wait 24 hours</h3>
-                <p>If someone gets into your account and changes where money goes, you have a day to see the alert and stop it.</p>
+                <h3>Payouts always go where you expect</h3>
+                <p>Every change to where you're paid is confirmed with you and becomes active after 24 hours, with an email at each step.</p>
               </div>
             </li>
             <li class="reveal">
               <svg width="20" height="20" aria-hidden="true"><use href="#i-key" /></svg>
               <div>
-                <h3>Passkeys, not passwords</h3>
-                <p>Your dashboard opens with a passkey on your phone or laptop. There's no password to steal or guess.</p>
+                <h3>Sign-in protection you choose</h3>
+                <p>Sign in your way, and add a passkey or an authenticator app for an extra layer on every important change.</p>
               </div>
             </li>
           </ul>
@@ -311,7 +311,7 @@
       <section class="try wrap ruled" id="try" aria-labelledby="try-title">
         <div class="try-copy">
           <h2 id="try-title" class="h2">Pay a test checkout yourself</h2>
-          <p class="lede">This is the real checkout, running in test mode. Pick a coin, connect the test wallet or copy the address, and watch it go from waiting to settled. No real money moves.</p>
+          <p class="lede">This is the real checkout your customers see. Pick a coin, connect a wallet or copy the address, and watch a payment go from waiting to settled. This demo uses no real money.</p>
           <ul class="ticks">
             <li>Works on phones, right down to small screens</li>
             <li>Shows the customer exactly who they pay</li>
@@ -399,17 +399,6 @@
         </div>
 
         <div class="plans">
-          <article class="plan reveal">
-            <h3 class="plan-name">Test mode</h3>
-            <p class="plan-price num">Free</p>
-            <p class="plan-note">For building and trying every outcome</p>
-            <ul class="plan-list">
-              <li>Unlimited test checkouts</li>
-              <li>Every payment outcome, simulated</li>
-              <li>Test webhooks to your server</li>
-              <li>Test-network coins</li>
-            </ul>
-          </article>
 
           <article class="plan plan-live reveal">
             <h3 class="plan-name">Live</h3>
@@ -421,7 +410,7 @@
               <li>A fresh address for every payment</li>
               <li>Alerts for every change to your account</li>
             </ul>
-            <a class="pill pill-light" href="#start">Start in test mode</a>
+            <a class="pill pill-light" href="#start">Create your account</a>
           </article>
 
           <article class="plan reveal">
@@ -466,10 +455,6 @@
             <summary>How long does it take?</summary>
             <p>From a few seconds to a few minutes, depending on the network. Larger payments wait for more confirmations before they count.</p>
           </details>
-          <details>
-            <summary>Can I try it without real money?</summary>
-            <p>Yes. Test mode is free, has no limits and needs only an email. Every outcome a real payment can have can be played out on demand.</p>
-          </details>
         </div>
       </section>
 
@@ -477,18 +462,18 @@
       <section class="cta" aria-labelledby="cta-title">
         <div class="cta-panel wrap">
           <div>
-            <h2 id="cta-title" class="h2">Take your first test payment today</h2>
-            <p class="lede">An email is all it takes. Go live when you're ready.</p>
+            <h2 id="cta-title" class="h2">Start taking crypto payments</h2>
+            <p class="lede">Create your account, tell us about your business, and take real payments once we've checked it, usually within two working days.</p>
           </div>
           <div>
             <form class="signup" action="%VITE_SIGNUP_URL%" method="get" data-signup>
               <label class="sr" for="cta-email">Work email</label>
               <input id="cta-email" name="email" type="email" inputmode="email" autocomplete="email" placeholder="you@yourshop.com" required maxlength="254" />
               <input type="hidden" name="ref" value="" data-ref disabled />
-              <button class="pill pill-light" type="submit">Start in test mode<svg width="16" height="16" aria-hidden="true"><use href="#i-arrow" /></svg></button>
+              <button class="pill pill-light" type="submit">Create your account<svg width="16" height="16" aria-hidden="true"><use href="#i-arrow" /></svg></button>
             </form>
             <ul class="cta-points">
-              <li>Free in test mode</li>
+              <li>Free to sign up</li>
               <li>No card needed</li>
               <li>Sign in with a passkey</li>
             </ul>

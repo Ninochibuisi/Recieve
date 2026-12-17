@@ -297,7 +297,7 @@ pre.mini { overflow-x: auto; color: var(--text-2); min-height: 112px; }
 .code-win .c { color: #8a91a3; }
 
 /* ---------- pricing ---------- */
-.plans { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: stretch; }
+.plans { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: stretch; }
 .plan { display: flex; flex-direction: column; padding: 24px; border-radius: 16px; background: var(--white); box-shadow: var(--shadow-sm), 0 0 0 1px var(--line); }
 .plan-name { font-size: 15px; color: var(--text-2); }
 .plan-price { margin-top: 16px; font-size: 44px; line-height: 1; font-weight: 500; letter-spacing: -0.025em; }

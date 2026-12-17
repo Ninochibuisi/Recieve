@@ -462,8 +462,14 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
       // Locked for the whole step, so many requests at once can't pass the limit or drop each other's project.
       const r = await A.store.updateOrg(g.org.id, async (fresh) => {
         if (fresh.projects.length >= LIMITS.maxProjectsPerOrg) throw new Refusal({ refused: `An organisation can have up to ${LIMITS.maxProjectsPerOrg} projects.`, status: 400, code: "INVALID_REQUEST" });
-        const made = await deps.engine.registerMerchant({ name: b.name, domain: b.domain, webhookUrl: b.webhookUrl, allowedOrigins: b.allowedOrigins, settlement: { chain: b.chain, symbol: b.symbol, address: b.address }, ...(b.useCase ? { useCase: b.useCase } : {}), ...(b.settlementXpub ? { settlementXpub: b.settlementXpub } : {}), ...(b.singleAddress ? { singleAddress: true } : {}) });
-        // Referral codes belong to live projects, so the code the person arrived with waits on the organisation until it goes live.
+        const input = { name: b.name, domain: b.domain, webhookUrl: b.webhookUrl, allowedOrigins: b.allowedOrigins, settlement: { chain: b.chain, symbol: b.symbol, address: b.address }, ...(b.useCase ? { useCase: b.useCase } : {}), ...(b.settlementXpub ? { settlementXpub: b.settlementXpub } : {}), ...(b.singleAddress ? { singleAddress: true } : {}) };
+        // Referral codes belong to live projects: on the live dashboard the code the business arrived with goes on
+        // its first project. A code nobody here knows (a typo, or a test project's) is dropped, never a reason to refuse.
+        const code = A.mode === "live" && fresh.projects.length === 0 ? (fresh.referral ?? b.referralCode?.toUpperCase()) : undefined;
+        const made = code
+          ? await deps.engine.registerMerchant({ ...input, referralCode: code }).catch((e: unknown) => (e instanceof EngineError && /referral code/.test(e.message) ? deps.engine.registerMerchant(input) : Promise.reject(e)))
+          : await deps.engine.registerMerchant(input);
+        // On the test dashboard the code waits on the organisation, for when the business goes live.
         const referral = b.referralCode && !fresh.referral ? { referral: b.referralCode.toUpperCase() } : {};
         return { org: { ...fresh, ...referral, projects: [...fresh.projects, made.merchant.id] }, result: made };
       });
