@@ -1025,3 +1025,20 @@ test("a person Recievr pauses can't sign in or act, and their sessions end at on
   await t.accounts.setSuspended(id, false, null, "boss@recievr.example", "10.9.9.9");
   assert.equal((await t.login(owner.pk, "ada@northwind.example")).statusCode, 200);
 });
+
+test("webhook log: a developer sees each update and how it went, and can send one again; another business can't", async () => {
+  const t = await setup();
+  const owner = await t.signup("ada@northwind.example");
+  const p = await t.newProject(owner);
+  const now = new Date();
+  await t.h.store.appendOutbox([{ id: "evt_abcdefabcdef01", merchantId: p.project.id, event: { id: "evt_abcdefabcdef01", type: "checkout.session.completed", created: Math.floor(now.getTime() / 1000), livemode: false, data: { session_id: "sess_x" } }, attempts: 9, nextAt: now, status: "dead", lastError: "timeout" }]);
+  const url = `/app/api/orgs/${owner.org}/projects/${p.project.id}/webhooks`;
+  const log = (await t.get(url, owner.cookie)).json().deliveries as { id: string; status: string; problem: string }[];
+  assert.equal(log.length, 1);
+  assert.equal(log[0]!.status, "dead");
+  assert.match(log[0]!.problem, /didn't answer/);
+  assert.equal((await t.post(`${url}/evt_abcdefabcdef01/resend`, {}, owner.cookie)).statusCode, 200);
+  assert.equal((await t.get(url, owner.cookie)).json().deliveries[0].status, "pending");
+  const other = await t.signup("eve@other.example");
+  assert.equal((await t.post(`/app/api/orgs/${other.org}/projects/${p.project.id}/webhooks/evt_abcdefabcdef01/resend`, {}, other.cookie)).statusCode, 404);
+});

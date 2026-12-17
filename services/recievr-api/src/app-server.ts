@@ -629,6 +629,29 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     return { project: projectView(m) };
   });
 
+  /* ----- webhook log: what was sent, how it went, send again ----- */
+  app.get("/app/api/orgs/:org/projects/:id/webhooks", { schema: projParams }, async (req) => {
+    const g = await project(req, "projects.develop");
+    return {
+      deliveries: (await deps.engine.webhookDeliveries(g.merchant.id)).slice(0, 50).map((o) => ({
+        id: o.id,
+        type: o.event.type,
+        sessionId: (o.event.data as { session_id?: string } | undefined)?.session_id ?? null,
+        createdAt: new Date(o.event.created * 1000).toISOString(),
+        status: o.status,
+        attempts: o.attempts,
+        nextAt: o.status === "pending" ? o.nextAt : null,
+        problem: o.status === "delivered" ? null : o.lastError ? testProblem(0, o.lastError) : o.attempts > 0 ? testProblem(500, null) : null,
+      })),
+    };
+  });
+  app.post("/app/api/orgs/:org/projects/:id/webhooks/:event/resend", { schema: { params: obj({ org: ID, id: ID, event: ID }, ["org", "id", "event"]) } }, async (req) => {
+    const g = await project(req, "projects.develop");
+    await deps.engine.redeliver(g.merchant.id, (req.params as { event: string }).event);
+    await audit(req, g.account.id, g.org.id, "webhook sent again", g.merchant.id);
+    return { ok: true };
+  });
+
   /* ----- payment links and invoices ----- */
   const linkView = (l: { id: string; amountCents: number; label: string; reference: string; once: boolean; active: boolean; createdAt: Date; opened: number }) => ({
     ...l,

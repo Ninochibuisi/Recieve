@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { api, ApiError, cancelled, setTesting, type Me, type Member, type OrgRef, type PayLink, type Project, type ProjectDetail, type Role } from "./api";
+import { api, ApiError, cancelled, setTesting, type Me, type Member, type Delivery, type OrgRef, type PayLink, type Project, type ProjectDetail, type Role } from "./api";
 import { store } from "./local";
 import { CASES, NewProjectFlow, SetupGuide } from "./setup";
 import { GoLive } from "./golive";
@@ -810,6 +810,8 @@ function ProjectScreen({ org, project: initial, onBack }: { org: OrgRef; project
 
           <PaymentLinks org={org.id} project={project} canMake={may(org.role, "projects")} />
 
+          {may(org.role, "projects") ? <WebhookLog org={org.id} project={project} /> : null}
+
           {may(org.role, "projects") && networks.length ? <CheckoutSettings org={org.id} project={project} networks={networks} onProject={setProject} /> : null}
         </>
       ) : null}
@@ -1017,6 +1019,72 @@ function PaymentLinks({ org, project, canMake }: { org: string; project: Project
       ) : !making ? (
         <p className="muted small">No links yet.</p>
       ) : null}
+    </div>
+  );
+}
+
+const DELIVERY: Record<Delivery["status"], { label: string; tone: string }> = {
+  delivered: { label: "Delivered", tone: "ok" },
+  pending: { label: "Retrying", tone: "wait" },
+  dead: { label: "Gave up", tone: "warn" },
+};
+
+/** Every update sent to this project's webhook: how it went, and a way to send one again. */
+function WebhookLog({ org, project }: { org: string; project: Project }) {
+  const [list, setList] = useState<Delivery[] | null>(null);
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(() => void api.webhooks(org, project.id).then((r) => setList(r.deliveries), (e) => setError(errText(e, "Couldn't load the webhook log."))), [org, project.id]);
+  useEffect(load, [load]);
+  const resend = async (d: Delivery) => {
+    setBusy(d.id);
+    setError(null);
+    try {
+      await api.resendWebhook(org, project.id, d.id);
+      load();
+    } catch (e) {
+      setError(errText(e, "Couldn't send it again."));
+    } finally {
+      setBusy("");
+    }
+  };
+  if (!list || !list.length) return error ? <Problem error={error} /> : null;
+  return (
+    <div className="panel stack">
+      <h2 className="h2">Webhook log</h2>
+      <Problem error={error} />
+      <table className="table">
+        <thead>
+          <tr>
+            <th scope="col">Event</th>
+            <th scope="col">Status</th>
+            <th scope="col">When</th>
+            <th scope="col">
+              <span className="sr-only">Action</span>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {list.map((d) => (
+            <tr key={d.id}>
+              <td>
+                <span className="mono">{d.type}</span>
+                {d.problem ? <p className="muted small">{d.problem}</p> : null}
+              </td>
+              <td>
+                <span className={`badge tone-${DELIVERY[d.status].tone}`}>{DELIVERY[d.status].label}</span>
+                {d.attempts > 1 ? <span className="muted small"> {d.attempts} tries</span> : null}
+              </td>
+              <td className="muted">{when(d.createdAt)}</td>
+              <td className="num">
+                <Button kind="ghost" className="btn-sm" busy={busy === d.id} onClick={() => void resend(d)}>
+                  Send again
+                </Button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }
