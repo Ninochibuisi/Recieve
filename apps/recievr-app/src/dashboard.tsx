@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api, ApiError, cancelled, type Me, type Member, type OrgRef, type Project, type ProjectDetail, type Role } from "./api";
-import { referral, store } from "./local";
+import { store } from "./local";
+import { CASES, NewProjectFlow, SetupGuide } from "./setup";
 import { Logo } from "./logo";
 import { Button, CodeSheet, Dialog, Field, Problem, Secret, when } from "./ui";
 
@@ -146,7 +147,6 @@ function Banners({ me, refresh, goSecurity }: { me: Me; refresh: () => void; goS
 
 /* ---------- projects ---------- */
 
-type Options = Awaited<ReturnType<typeof api.options>>;
 
 function Projects({ org }: { org: OrgRef }) {
   const [list, setList] = useState<Project[] | null>(null);
@@ -195,7 +195,10 @@ function Projects({ org }: { org: OrgRef }) {
               <div className="row between">
                 <div>
                   <p className="h2">{p.name}</p>
-                  <p className="muted small">{p.domain}</p>
+                  <p className="muted small">
+                    {p.domain}
+                    {p.useCase ? ` · ${CASES[p.useCase].title}` : ""}
+                  </p>
                 </div>
                 {p.paused ? <span className="badge tone-warn">Paused</span> : <span className="badge">Test</span>}
               </div>
@@ -232,7 +235,7 @@ function Projects({ org }: { org: OrgRef }) {
         </ul>
       ) : null}
       {adding ? (
-        <NewProject
+        <NewProjectFlow
           org={org.id}
           onClose={() => setAdding(false)}
           onMade={(r) => {
@@ -291,84 +294,6 @@ function RotateKey({ org, project, onKey }: { org: string; project: Project; onK
       </Button>
       <Problem error={error} />
     </div>
-  );
-}
-
-function NewProject({ org, onClose, onMade }: { org: string; onClose: () => void; onMade: (r: Awaited<ReturnType<typeof api.createProject>>) => void }) {
-  const [opts, setOpts] = useState<Options | null>(null);
-  const [f, setF] = useState({ name: "", domain: "", webhookUrl: "", asset: "", address: "" });
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    api.options().then((o) => {
-      setOpts(o);
-      // USDC on Base first: low fees, and the network most shops start on.
-      const first = o.settlement.find((a) => a.chain === "base" && a.symbol === "USDC") ?? o.settlement[0];
-      setF((x) => ({ ...x, asset: x.asset || `${first?.chain}:${first?.symbol}` }));
-    }, (e) => setError(errText(e, "Couldn't load the networks.")));
-  }, []);
-  const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setF((x) => ({ ...x, [k]: e.target.value }));
-  const domain = f.domain.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
-  const chain = f.asset.split(":")[0] ?? "";
-  const shape = chain === "tron" ? { hint: "A Tron address, starting with T.", holder: "T…" } : chain === "solana" ? { hint: "A Solana address.", holder: "" } : { hint: "An address starting with 0x.", holder: "0x…" };
-  return (
-    <Dialog title="New test project" onClose={onClose}>
-      <form
-        className="stack"
-        onSubmit={async (e) => {
-          e.preventDefault();
-          setBusy(true);
-          setError(null);
-          try {
-            const [chain = "", symbol = ""] = f.asset.split(":");
-            const ref = referral();
-            const r = await api.createProject(
-              org,
-              { name: f.name.trim(), domain, webhookUrl: f.webhookUrl.trim() || `https://${domain}/recievr/webhook`, allowedOrigins: [`https://${domain}`], chain, symbol, address: f.address.trim(), ...(ref ? { referralCode: ref } : {}) },
-              await api.proof(),
-            );
-            if (ref) store.set("recievr.ref", null);
-            onMade(r);
-          } catch (err) {
-            setError(errText(err, "Couldn't create the project."));
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        <Field label="Name">{(id) => <input id={id} className="input" required maxLength={80} value={f.name} onChange={set("name")} placeholder="Northwind Audio" autoFocus />}</Field>
-        <Field label="Website" hint="Shown to customers at checkout, so they know who they're paying.">
-          {(id, d) => <input id={id} aria-describedby={d} className="input" required maxLength={253} value={f.domain} onChange={set("domain")} placeholder="northwind.example" inputMode="url" />}
-        </Field>
-        <Field label="Webhook address" hint="Where Recievr tells your server about payments. You can leave it for now.">
-          {(id, d) => <input id={id} aria-describedby={d} className="input" type="url" maxLength={2048} value={f.webhookUrl} onChange={set("webhookUrl")} placeholder={domain ? `https://${domain}/recievr/webhook` : "https://"} />}
-        </Field>
-        <Field label="Get paid in">
-          {(id) => (
-            <select id={id} className="input" value={f.asset} onChange={set("asset")} disabled={!opts}>
-              {opts?.settlement.slice().sort((a, b) => a.chainName.localeCompare(b.chainName) || a.symbol.localeCompare(b.symbol)).map((a) => (
-                <option key={`${a.chain}:${a.symbol}`} value={`${a.chain}:${a.symbol}`}>
-                  {a.symbol} on {a.chainName}
-                </option>
-              ))}
-            </select>
-          )}
-        </Field>
-        <Field label="Your wallet address" hint={`${shape.hint} Payouts go here, straight to you. In test mode nothing real is sent.`}>
-          {(id, d) => <input id={id} aria-describedby={d} className="input mono" required maxLength={100} spellCheck={false} autoComplete="off" value={f.address} onChange={set("address")} placeholder={shape.holder} />}
-        </Field>
-        <Problem error={error} />
-        <div className="row end">
-          <Button kind="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button kind="ink" busy={busy} type="submit">
-            Create project
-          </Button>
-        </div>
-        <p className="field-hint">You'll confirm with your passkey.</p>
-      </form>
-    </Dialog>
   );
 }
 
@@ -623,12 +548,13 @@ function StateTag({ map, state }: { map: Record<string, { label: string; tone: s
   return <span className={`badge tone-${s.tone}`}>{s.label}</span>;
 }
 
-function ProjectScreen({ org, project, onBack }: { org: OrgRef; project: Project; onBack: () => void }) {
+function ProjectScreen({ org, project: initial, onBack }: { org: OrgRef; project: Project; onBack: () => void }) {
+  const [project, setProject] = useState(initial);
   const [d, setD] = useState<ProjectDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [apiBase, setApiBase] = useState<string>("");
   const load = useCallback(() => {
-    api.project(org.id, project.id).then(setD, (e) => setError(errText(e, "Couldn't load this project.")));
+    api.project(org.id, project.id).then((r) => (setD(r), setProject(r.project)), (e) => setError(errText(e, "Couldn't load this project.")));
   }, [org.id, project.id]);
   useEffect(() => {
     load();
@@ -673,18 +599,9 @@ function ProjectScreen({ org, project, onBack }: { org: OrgRef; project: Project
             </div>
           </div>
 
-          {d.sessions.length === 0 ? (
-            <div className="panel empty">
-              <h2 className="h2">Take your first test payment</h2>
-              <p className="muted">Your server asks Recievr for a checkout with your secret key, then sends the customer to the link it gets back. In test mode nothing real is paid.</p>
-              <pre className="code">{`curl ${apiBase || "https://pay.recievr.com"}/v1/sessions \\
-  -H "Authorization: Bearer rcsk_test_${project.keyId}_…" \\
-  -H "Idempotency-Key: order-1001" \\
-  -H "Content-Type: application/json" \\
-  -d '{"amount_cents": 4900, "reference": "order-1001"}'`}</pre>
-              <p className="muted small">Open the checkout_url from the reply to see what your customer sees.</p>
-            </div>
-          ) : (
+          <SetupGuide org={org.id} project={project} paidCount={paid.length} canDevelop={may(org.role, "projects")} canKeys={may(org.role, "keys")} apiBase={apiBase} onProject={setProject} />
+
+          {d.sessions.length === 0 ? null : (
             <div className="panel">
               <h2 className="h2">Payments</h2>
               <table className="table">

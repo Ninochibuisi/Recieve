@@ -15,8 +15,8 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { API_SCOPES, CHAINS, SETTLEMENT_ASSETS, findVerified, type ApiScope, type ChainId } from "@recievr/core";
-import { EngineError, type Merchant, type PayoutService, type RecievrEngine } from "@recievr/engine";
+import { API_SCOPES, BoundedMap, CHAINS, SETTLEMENT_ASSETS, findVerified, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
+import { EngineError, USE_CASES, type Merchant, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { LIMITS, ROLES, isNo, type Accounts, type Action, type No } from "./accounts.js";
 import { SHIELD, type Shield, type ShieldVerdict } from "./shield.js";
@@ -72,9 +72,24 @@ function projectView(m: Merchant) {
     restrictedKeys: (m.restrictedKeys ?? []).map((k) => ({ keyId: k.keyId, label: k.label, scopes: k.scopes, revoked: !!k.revokedAt })),
     settlement: { chain: m.settlement.chain, chainName: CHAINS[m.settlement.chain].name, symbol: symbolOf(m.settlement.chain, m.settlement.token), address: m.settlement.address },
     paused: !!m.pausedAt,
+    useCase: m.useCase ?? null,
+    webhookCheckedAt: m.webhookCheckedAt ?? null,
     createdAt: m.createdAt ?? null,
   };
 }
+
+/** What went wrong with a test send, in words a developer can act on. */
+function testProblem(status: number, error: string | null): string {
+  if (error?.startsWith("url refused")) return "That webhook address can't be used. It must be a public https address.";
+  if (error?.startsWith("host resolves")) return "That address doesn't lead to a public server we can reach.";
+  if (status === 0) return "Your server didn't answer in time, or refused the connection.";
+  if (status === 401 || status === 403) return "Your server turned the event away. Check that it checks the signature with this project's webhook signing secret.";
+  if (status === 404) return "Your server says that page doesn't exist. Check the path of the webhook address.";
+  return "Your server answered, but not with success. It should answer with success once it has checked the signature.";
+}
+
+/** Test sends to a project's own webhook: a few in a row, then one every 12 seconds, so the button can't be used to hammer a server. */
+const TEST_SEND = { burst: 5, perSecond: 1 / 12 };
 
 const json = (v: unknown) => JSON.parse(JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x)));
 
@@ -386,6 +401,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
             symbol: { type: "string", enum: ["USDC", "USDT"] },
             address: { type: "string", maxLength: 100 },
             referralCode: { type: "string", pattern: "^[A-Za-z0-9_-]{3,40}$" },
+            useCase: { type: "string", enum: [...USE_CASES] },
             proof: PROOF,
           },
           ["name", "domain", "webhookUrl", "allowedOrigins", "chain", "symbol", "address", "proof"],
@@ -394,11 +410,11 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     },
     async (req, reply) => {
       const g = await allow(req, "projects.create");
-      const b = req.body as { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: ChainId; symbol: string; address: string; referralCode?: string };
+      const b = req.body as { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: ChainId; symbol: string; address: string; referralCode?: string; useCase?: UseCase };
       // Locked for the whole step, so many requests at once can't pass the limit or drop each other's project.
       const r = await A.store.updateOrg(g.org.id, async (fresh) => {
         if (fresh.projects.length >= LIMITS.maxProjectsPerOrg) throw new Refusal({ refused: `An organisation can have up to ${LIMITS.maxProjectsPerOrg} projects.`, status: 400, code: "INVALID_REQUEST" });
-        const made = await deps.engine.registerMerchant({ name: b.name, domain: b.domain, webhookUrl: b.webhookUrl, allowedOrigins: b.allowedOrigins, settlement: { chain: b.chain, symbol: b.symbol, address: b.address } });
+        const made = await deps.engine.registerMerchant({ name: b.name, domain: b.domain, webhookUrl: b.webhookUrl, allowedOrigins: b.allowedOrigins, settlement: { chain: b.chain, symbol: b.symbol, address: b.address }, ...(b.useCase ? { useCase: b.useCase } : {}) });
         // Referral codes belong to live projects, so the code the person arrived with waits on the organisation until it goes live.
         const referral = b.referralCode && !fresh.referral ? { referral: b.referralCode.toUpperCase() } : {};
         return { org: { ...fresh, ...referral, projects: [...fresh.projects, made.merchant.id] }, result: made };
@@ -419,6 +435,30 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
       destinations: money.destinations.map((d) => ({ id: d.id, chain: d.chain, symbol: d.symbol, address: d.address, label: d.label, usableFrom: d.usableFrom })),
       payouts: money.payouts.map((p) => ({ id: p.id, status: p.status, chain: p.chain, symbol: p.symbol, to: p.to, amountCents: p.amountCents, reference: p.reference, createdAt: p.createdAt, requestedBy: p.requestedBy ?? null, approvedBy: p.approvedBy ?? null })),
     });
+  });
+
+  app.post("/app/api/orgs/:org/projects/:id/use-case", { schema: { ...projParams, body: obj({ useCase: { type: "string", enum: [...USE_CASES] } }, ["useCase"]) } }, async (req) => {
+    const g = await project(req, "projects.develop");
+    const m = await deps.engine.updateMerchant(g.merchant.id, { useCase: (req.body as { useCase: UseCase }).useCase });
+    return { project: projectView(m) };
+  });
+
+  // Where payment updates go. A change is audited and needs a fresh passkey touch, like a key.
+  app.post("/app/api/orgs/:org/projects/:id/webhook", { schema: { ...projParams, body: obj({ webhookUrl: { type: "string", minLength: 8, maxLength: 2048 }, proof: PROOF }, ["webhookUrl", "proof"]) } }, async (req) => {
+    const g = await project(req, "keys.manage");
+    const m = await deps.engine.updateMerchant(g.merchant.id, { webhookUrl: (req.body as { webhookUrl: string }).webhookUrl });
+    await audit(req, g.account.id, g.org.id, "webhook address changed", g.merchant.id);
+    return { project: projectView(m) };
+  });
+
+  const testSends = new BoundedMap<string, Bucket>(10_000);
+  app.post("/app/api/orgs/:org/projects/:id/webhook/test", { schema: projParams }, async (req) => {
+    const g = await project(req, "projects.develop");
+    const t = take(testSends.get(g.merchant.id), TEST_SEND, Date.now());
+    testSends.set(g.merchant.id, t.bucket);
+    if (!t.allowed) throw new Refusal({ refused: `Wait ${Math.ceil(t.retryAfterMs / 1000)} seconds before sending another test.`, status: 429, code: "RATE_LIMITED" });
+    const r = await deps.engine.sendTestWebhook(g.merchant.id);
+    return { delivered: r.delivered, status: r.status, problem: r.delivered ? null : testProblem(r.status, r.error), eventId: r.eventId, ms: r.ms };
   });
 
   app.post("/app/api/orgs/:org/projects/:id/rotate-key", { schema: { ...projParams, body: obj({ proof: PROOF }, ["proof"]) } }, async (req) => {

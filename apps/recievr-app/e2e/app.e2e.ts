@@ -107,9 +107,19 @@ try {
   await step("a first test project: passkey touch, keys shown once, referral kept", async () => {
     await page.getByRole("button", { name: "Create a test project" }).click();
     const d = page.getByRole("dialog");
+    const next = d.getByRole("button", { name: "Continue" });
+    assert.equal(await next.isDisabled(), true, "pick what it's for first");
+    await shot(page, "6a-what-for");
+    await d.getByText("Invoices for clients").click();
+    await next.click();
     await d.getByLabel("Name").fill("Northwind");
     await d.getByLabel("Website").fill("northwind.example");
+    await shot(page, "6b-about");
+    await next.click();
     await d.getByLabel("Your wallet address").fill(ADDR);
+    await shot(page, "6c-paid");
+    await next.click();
+    assert.match(await d.locator(".review").innerText(), /Northwind[\s\S]*Invoices for clients[\s\S]*0x90F79bf6/);
     await shot(page, "6-new-project");
     await d.getByRole("button", { name: "Create project" }).click();
     await page.getByRole("heading", { name: "Northwind is ready" }).waitFor();
@@ -128,8 +138,11 @@ try {
 
   await step("a project's own page: how to take a first payment, then the payment itself", async () => {
     await page.getByRole("button", { name: "Payments and payouts" }).first().click();
-    await page.getByRole("heading", { name: "Take your first test payment" }).waitFor();
-    assert.match(await page.locator("pre.code").innerText(), /\/v1\/sessions[\s\S]*rcsk_test_/, "shows the call to make, with this project's key id");
+    await page.getByRole("heading", { name: "Finish setting up" }).waitFor();
+    assert.match(await page.locator("pre.code").first().innerText(), /rcsk_test_[\s\S]*invoice\.number/, "a sample for invoices, with this project's key id");
+    assert.match(await page.locator("pre.code").nth(1).innerText(), /\/v1\/sessions[\s\S]*rcsk_test_/, "and the call to make");
+    await page.getByRole("button", { name: "Send test event" }).click();
+    await page.getByText(/Your server took the test event/).waitFor();
     await shot(page, "8b-project-empty");
     const key = firstKey;
     await h.engine.createSession(key, { amount_cents: 4900, reference: "order-1001" }, "e2e-order-1001");

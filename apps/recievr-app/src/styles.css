@@ -237,6 +237,29 @@ p { margin: 0; text-wrap: pretty; }
 .secret { display: flex; flex-direction: column; gap: 8px; padding: 14px; border-radius: var(--r-md); background: var(--raised); }
 .secret-v { display: block; word-break: break-all; font-size: 13px; }
 
+/* ---------- project setup ---------- */
+.wizard-steps { list-style: none; margin: 0; padding: 0; display: flex; gap: 6px 14px; flex-wrap: wrap; font-size: 13px; color: var(--text-3); }
+.wizard-steps li { display: inline-flex; gap: 6px; align-items: baseline; }
+.wizard-steps .step-n { color: inherit; }
+.wizard-steps li.now { color: var(--text-1); font-weight: 500; }
+.wizard-steps li.done { color: var(--text-2); }
+.cases { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; }
+.cases legend { padding: 0; margin-bottom: 8px; font-size: 14px; }
+@media (min-width: 560px) { .cases { grid-template-columns: 1fr 1fr; } }
+.case { display: flex; flex-direction: column; gap: 2px; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--white); cursor: pointer; transition: border-color 0.15s var(--ease), background 0.15s var(--ease); }
+.case:hover { background: var(--raised); }
+.case.on { border-color: var(--text-1); box-shadow: inset 0 0 0 1px var(--text-1); }
+.case input { position: absolute; opacity: 0; pointer-events: none; }
+.case:has(input:focus-visible) { outline: 2px solid var(--text-1); outline-offset: 2px; }
+.review { padding: 12px 14px; background: var(--raised); border-radius: var(--r-md); }
+.setup { display: flex; flex-direction: column; gap: 16px; }
+.checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.checks > li { display: flex; gap: 14px; padding: 16px 0; border-top: 1px solid var(--line); }
+.check-mark { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font: 500 12px/1 var(--mono); border: 1px solid var(--line-strong); color: var(--text-2); }
+.checks > li.done .check-mark { background: var(--ok-bg); border-color: transparent; color: var(--ok); }
+.stack-sm { display: flex; flex-direction: column; gap: 8px; }
+.sample { display: flex; flex-direction: column; gap: 6px; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }

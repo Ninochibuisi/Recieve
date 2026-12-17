@@ -33,8 +33,11 @@ export type Project = {
   restrictedKeys: { keyId: string; label: string; scopes: string[]; revoked: boolean }[];
   settlement: { chain: string; chainName: string; symbol: string; address: string };
   paused: boolean;
+  useCase: UseCase | null;
+  webhookCheckedAt: string | null;
   createdAt: string | null;
 };
+export type UseCase = "store" | "invoices" | "subscriptions" | "donations" | "platform" | "custom";
 export type ProjectDetail = {
   project: Project;
   sessions: { id: string; reference: string; amountCents: number; state: string; createdAt: string }[];
@@ -42,7 +45,7 @@ export type ProjectDetail = {
   payouts: { id: string; status: string; chain: string; symbol: string; to: string; amountCents: number | null; reference: string; createdAt: string }[];
 };
 export type Member = { id: string; email: string; role: Role; addedAt: string };
-export type NewProject = { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: string; symbol: string; address: string; referralCode?: string };
+export type NewProject = { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: string; symbol: string; address: string; referralCode?: string; useCase?: UseCase };
 
 let onSignedOut: () => void = () => {};
 export const whenSignedOut = (fn: () => void) => (onSignedOut = fn);
@@ -145,5 +148,8 @@ export const api = {
   projects: (org: string) => call<Project[]>("GET", `/orgs/${org}/projects`),
   project: (org: string, id: string) => call<ProjectDetail>("GET", `/orgs/${org}/projects/${id}`),
   createProject: (org: string, p: NewProject, proof: string) => call<{ project: Project; apiKey: string; webhookSecret: string }>("POST", `/orgs/${org}/projects`, { ...p, proof }),
+  setUseCase: (org: string, id: string, useCase: UseCase) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/use-case`, { useCase }),
+  setWebhook: (org: string, id: string, webhookUrl: string, proof: string) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/webhook`, { webhookUrl, proof }),
+  testWebhook: (org: string, id: string) => call<{ delivered: boolean; status: number; problem: string | null; eventId: string; ms: number }>("POST", `/orgs/${org}/projects/${id}/webhook/test`),
   rotateKey: (org: string, id: string, proof: string) => call<{ apiKey: string }>("POST", `/orgs/${org}/projects/${id}/rotate-key`, { proof }),
 };

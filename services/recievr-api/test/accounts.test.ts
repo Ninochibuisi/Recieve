@@ -513,3 +513,73 @@ test("PEN: junk, oversized and prototype-poisoning bodies on every route never c
   }
   assert.equal(({} as Record<string, unknown>).polluted, undefined, "Object.prototype was polluted");
 });
+
+/* ---------- project setup ---------- */
+
+test("project setup: use case, webhook address and a signed test send", async () => {
+  const t = await setup();
+  const owner = await t.signup("ada@northwind.example");
+  const proof = await t.proof(owner.cookie, owner.pk);
+  const made = await t.post(`/app/api/orgs/${owner.org}/projects`, { name: "Northwind", domain: "northwind.example", webhookUrl: "https://northwind.example/hooks", allowedOrigins: ["https://northwind.example"], chain: "arbitrum", symbol: "USDC", address: ADDR, useCase: "invoices", proof }, owner.cookie);
+  assert.equal(made.statusCode, 201, made.body);
+  const id = (made.json() as { project: { id: string; useCase: string } }).project.id;
+  assert.equal(made.json().project.useCase, "invoices");
+  const url = `/app/api/orgs/${owner.org}/projects/${id}`;
+
+  // an unknown use case is refused by the schema
+  assert.equal((await t.post(`${url}/use-case`, { useCase: "casino" }, owner.cookie)).statusCode, 400);
+  const uc = await t.post(`${url}/use-case`, { useCase: "store" }, owner.cookie);
+  assert.equal(uc.statusCode, 200, uc.body);
+  assert.equal(uc.json().project.useCase, "store");
+
+  // what the test send delivers: one signed webhook.test event to the project's own address
+  const sent: { url: string; headers: Record<string, string>; body: string }[] = [];
+  let answer = 200;
+  (t.h.engine as unknown as { ports: { webhooks: { post: (u: URL, ip: string, h: Record<string, string>, b: string) => Promise<number> } } }).ports.webhooks.post = async (u, _ip, headers, body) => {
+    sent.push({ url: u.toString(), headers, body });
+    return answer;
+  };
+  const ok = await t.post(`${url}/webhook/test`, {}, owner.cookie);
+  assert.equal(ok.statusCode, 200, ok.body);
+  assert.equal(ok.json().delivered, true);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]?.url, "https://northwind.example/hooks");
+  assert.ok(sent[0]?.headers["recievr-signature"], "signed like a real event");
+  const ev = JSON.parse(sent[0]?.body ?? "{}") as { type: string; livemode: boolean; data: Record<string, unknown> };
+  assert.equal(ev.type, "webhook.test");
+  assert.equal(ev.livemode, false);
+  assert.deepEqual(Object.keys(ev.data).sort(), ["message", "project_id"], "no payment in a test event");
+  // not queued: nothing is retried or shown as a payment event
+  assert.equal((await t.h.engine.webhookLog(id)).filter((o) => o.event.type === "webhook.test").length, 0);
+
+  assert.ok((await t.get(`/app/api/orgs/${owner.org}/projects`, owner.cookie)).json()[0].webhookCheckedAt, "a working webhook is remembered");
+  answer = 401;
+  const bad = await t.post(`${url}/webhook/test`, {}, owner.cookie);
+  assert.equal(bad.json().delivered, false);
+  assert.match(bad.json().problem, /signing secret/);
+
+  // changing the address needs a passkey touch
+  assert.equal((await t.post(`${url}/webhook`, { webhookUrl: "https://northwind.example/new" }, owner.cookie)).statusCode, 400);
+  const moved = await t.post(`${url}/webhook`, { webhookUrl: "https://northwind.example/new", proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
+  assert.equal(moved.statusCode, 200, moved.body);
+  assert.equal(moved.json().project.webhookUrl, "https://northwind.example/new");
+  assert.equal(moved.json().project.webhookCheckedAt, null, "a new address needs a new test");
+
+  // the button can't be used to hammer a server
+  let limited = 0;
+  for (let i = 0; i < 6; i++) if ((await t.post(`${url}/webhook/test`, {}, owner.cookie)).statusCode === 429) limited++;
+  assert.ok(limited >= 3, `test sends are limited (${limited})`);
+});
+
+test("project setup: a viewer can't send tests or change the webhook, and other organisations can't reach it", async () => {
+  const t = await setup();
+  const owner = await t.signup("ada@northwind.example");
+  const p = await t.newProject(owner);
+  const viewer = await t.join(owner, "vi@northwind.example", "viewer");
+  const url = `/app/api/orgs/${owner.org}/projects/${p.project.id}`;
+  assert.equal((await t.post(`${url}/webhook/test`, {}, viewer.cookie)).statusCode, 403);
+  assert.equal((await t.post(`${url}/use-case`, { useCase: "store" }, viewer.cookie)).statusCode, 403);
+  assert.equal((await t.post(`${url}/webhook`, { webhookUrl: "https://evil.example/x", proof: await t.proof(viewer.cookie, viewer.pk) }, viewer.cookie)).statusCode, 403);
+  const other = await t.signup("bo@southwind.example", "10.8.0.1");
+  assert.equal((await t.post(`/app/api/orgs/${other.org}/projects/${p.project.id}/webhook/test`, {}, other.cookie)).statusCode, 404);
+});

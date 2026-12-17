@@ -389,6 +389,7 @@ Every checkout event's `data` carries `session_id`, `reference` and `amount_cent
 | `payout.sent`, `payout.failed` | A payout you created was sent or failed | |
 | `balance.credited` | A top-up reached your balance | |
 | `project.payout_address_changed`, `project.payout_destination_added`, `project.api_key_created`, `project.api_key_revoked` | Security alerts about your project. Treat any you didn't expect as a takeover attempt | |
+| `webhook.test` | Someone pressed Send test event in the dashboard. Signed like any other event; never queued or retried, and carries no payment, so never fulfil anything from it | `message` |
 
 ### Verifying a webhook
 

@@ -43,10 +43,12 @@ import { cleanRecoveryCode, normalizeEmail, recoveryCodes, sha, validEmail, wait
 export const ROLES = ["owner", "admin", "developer", "finance", "viewer"] as const;
 export type Role = (typeof ROLES)[number];
 
-export type Action = "view" | "projects.create" | "keys.manage" | "addresses.manage" | "payouts.create" | "payouts.approve" | "members.manage";
+export type Action = "view" | "projects.develop" | "projects.create" | "keys.manage" | "addresses.manage" | "payouts.create" | "payouts.approve" | "members.manage";
 
 const CAN: Record<Action, readonly Role[]> = {
   view: ROLES,
+  /** Setting up an integration: the project's use case and test sends to its own webhook. Moves nothing and reveals no secret. */
+  "projects.develop": ["owner", "admin", "developer"],
   "projects.create": ["owner", "admin", "developer"],
   "keys.manage": ["owner", "admin", "developer"],
   "addresses.manage": ["owner", "admin"],

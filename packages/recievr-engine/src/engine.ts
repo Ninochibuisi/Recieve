@@ -277,6 +277,13 @@ export const DEFAULT_CONFIG: Omit<EngineConfig, "pepper" | "checkoutBase" | "rou
 /* Records                                                             */
 /* ------------------------------------------------------------------ */
 
+/** What the project is for. It picks the dashboard's setup steps and code samples; it changes no money rule. */
+export const USE_CASES = ["store", "invoices", "subscriptions", "donations", "platform", "custom"] as const;
+export type UseCase = (typeof USE_CASES)[number];
+
+/** What one test delivery to a project's webhook address did. */
+export type WebhookTestResult = { delivered: boolean; status: number; error: string | null; eventId: string; ms: number };
+
 export type Merchant = {
   id: string;
   name: string;
@@ -300,6 +307,9 @@ export type Merchant = {
   pausedAt?: Date;
   /** False when the shop has turned off the line on its receipts inviting customers to take crypto payments too. */
   receiptInvite?: boolean;
+  useCase?: UseCase;
+  /** When a test event last reached the current webhook address with success. Cleared when the address changes. */
+  webhookCheckedAt?: Date;
   createdAt?: Date;
 };
 
@@ -454,7 +464,7 @@ export class RecievrEngine {
 
   /* ---------- merchants ---------- */
 
-  async registerMerchant(input: { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; settlement: { chain: ChainId; symbol: string; address: string }; settlementXpub?: string; singleAddress?: boolean; referralCode?: string }): Promise<{
+  async registerMerchant(input: { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; settlement: { chain: ChainId; symbol: string; address: string }; settlementXpub?: string; singleAddress?: boolean; referralCode?: string; useCase?: UseCase }): Promise<{
     merchant: Merchant;
     apiKey: string;
     webhookSecret: string;
@@ -493,6 +503,10 @@ export class RecievrEngine {
       createdAt: now,
     };
     if (input.settlementXpub) merchant.settlementXpub = input.settlementXpub;
+    if (input.useCase !== undefined) {
+      if (!USE_CASES.includes(input.useCase)) throw new EngineError("INVALID_REQUEST", "unknown use case");
+      merchant.useCase = input.useCase;
+    }
     if (input.referralCode) {
       // An unknown code is refused rather than dropped, so a typo is caught while the referrer is still around.
       const referrer = await this.byReferralCode(input.referralCode);
@@ -615,9 +629,13 @@ export class RecievrEngine {
     return next;
   }
 
-  async updateMerchant(merchantId: string, input: { name?: string; webhookUrl?: string; allowedOrigins?: string[]; receiptInvite?: boolean }): Promise<Merchant> {
+  async updateMerchant(merchantId: string, input: { name?: string; webhookUrl?: string; allowedOrigins?: string[]; receiptInvite?: boolean; useCase?: UseCase }): Promise<Merchant> {
     const m = await this.merchant(merchantId);
     const next: Merchant = { ...m };
+    if (input.useCase !== undefined) {
+      if (!USE_CASES.includes(input.useCase)) throw new EngineError("INVALID_REQUEST", "unknown use case");
+      next.useCase = input.useCase;
+    }
     if (input.receiptInvite !== undefined) next.receiptInvite = input.receiptInvite;
     if (input.name !== undefined) {
       if (!input.name.trim()) throw new EngineError("INVALID_REQUEST", "name can't be empty");
@@ -626,6 +644,7 @@ export class RecievrEngine {
     if (input.webhookUrl !== undefined) {
       const hook = checkWebhookUrl(input.webhookUrl, !this.cfg.livemode);
       if (!hook.ok) throw new EngineError("INVALID_REQUEST", `webhook URL ${hook.reason}`);
+      if (hook.url.toString() !== m.webhookUrl) delete next.webhookCheckedAt;
       next.webhookUrl = hook.url.toString();
     }
     if (input.allowedOrigins !== undefined) {
@@ -1898,29 +1917,9 @@ export class RecievrEngine {
       }
       const m = await this.store.getMerchant(o.merchantId);
       if (!m) continue;
-      const body = JSON.stringify(o.event);
-      let status = 0;
-      const check = checkWebhookUrl(m.webhookUrl, !this.cfg.livemode);
-      if (!check.ok) o.lastError = `url refused: ${check.reason}`;
-      else {
-        let ips: string[] = [];
-        try {
-          ips = await this.ports.resolver.resolve(check.url.hostname);
-        } catch {
-          ips = [];
-        }
-        if (!allPublic(ips)) o.lastError = "host resolves to a private or no address; not sent";
-        else {
-          const headers = {
-            "content-type": "application/json",
-            "user-agent": "Recievr-Webhooks/1",
-            "recievr-signature": signWebhook(m.webhookSecrets[0] as string, body, Math.floor(now.getTime() / 1000)),
-            "recievr-event-id": o.id,
-          };
-          status = await this.ports.webhooks.post(check.url, ips[0] as string, headers, body).catch(() => 0);
-          if (!isDelivered(status)) o.lastError = `status ${status}`;
-        }
-      }
+      const sent = await this.postWebhook(m, o.event, now);
+      const status = sent.status;
+      if (sent.error) o.lastError = sent.error;
       o.attempts++;
       if (isDelivered(status)) {
         o.status = "delivered";
@@ -1932,6 +1931,46 @@ export class RecievrEngine {
       }
       await this.store.updateOutbox(o);
     }
+  }
+
+  /** One signed delivery to the project's webhook address, with every check a real event gets. */
+  private async postWebhook(m: Merchant, event: WebhookEvent, now: Date): Promise<{ status: number; error: string | null }> {
+    const check = checkWebhookUrl(m.webhookUrl, !this.cfg.livemode);
+    if (!check.ok) return { status: 0, error: `url refused: ${check.reason}` };
+    let ips: string[] = [];
+    try {
+      ips = await this.ports.resolver.resolve(check.url.hostname);
+    } catch {
+      ips = [];
+    }
+    if (!allPublic(ips)) return { status: 0, error: "host resolves to a private or no address; not sent" };
+    const body = JSON.stringify(event);
+    const headers = {
+      "content-type": "application/json",
+      "user-agent": "Recievr-Webhooks/1",
+      "recievr-signature": signWebhook(m.webhookSecrets[0] as string, body, Math.floor(now.getTime() / 1000)),
+      "recievr-event-id": event.id,
+    };
+    const status = await this.ports.webhooks.post(check.url, ips[0] as string, headers, body).catch(() => 0);
+    return { status, error: isDelivered(status) ? null : `status ${status}` };
+  }
+
+  /**
+   * Sends one signed `webhook.test` event now, so a developer can check their endpoint and its signature check
+   * before any payment. It isn't queued or retried and carries no payment, so nothing can be fulfilled from it.
+   */
+  async sendTestWebhook(merchantId: string): Promise<WebhookTestResult> {
+    const m = await this.merchant(merchantId);
+    const now = this.ports.clock.now();
+    const event: WebhookEvent = { id: this.ports.random.id("evt"), type: "webhook.test", created: Math.floor(now.getTime() / 1000), livemode: this.cfg.livemode, data: { project_id: m.id, message: "This is a test from your Recievr dashboard. No payment is attached." } };
+    const started = Date.now();
+    const r = await this.postWebhook(m, event, now);
+    if (isDelivered(r.status)) {
+      // Read again so a change made while the test was on its way isn't overwritten, and only mark the address that was tested.
+      const fresh = await this.merchant(merchantId);
+      if (fresh.webhookUrl === m.webhookUrl) await this.store.putMerchant({ ...fresh, webhookCheckedAt: now });
+    }
+    return { delivered: isDelivered(r.status), status: r.status, error: r.error, eventId: event.id, ms: Date.now() - started };
   }
 
   /** Events for a merchant, newest last. For the merchant dashboard and tests. */

@@ -136,7 +136,9 @@ export type WebhookEventType =
   | "project.payout_address_changed"
   | "project.payout_destination_added"
   | "project.api_key_created"
-  | "project.api_key_revoked";
+  | "project.api_key_revoked"
+  /** Sent only when someone presses Send test event in the dashboard. Carries no payment. */
+  | "webhook.test";
 
 export type WebhookEvent = {
   id: string;
