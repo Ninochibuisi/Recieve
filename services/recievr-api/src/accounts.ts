@@ -18,7 +18,9 @@
  *    account's address and its recovery contact are told at once and can
  *    cancel. After the wait the person may add a passkey and nothing else.
  *  - Five roles. A large payout needs a second person to approve it.
- *  - New accounts open in test mode only.
+ *  - On the sandbox server new accounts open in test mode. On the live server
+ *    (the live dashboard) a new organisation can do nothing with money until it
+ *    has sent its business details and an owner of Recievr has approved them.
  */
 import { createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import {
@@ -43,10 +45,12 @@ import { cleanRecoveryCode, normalizeEmail, recoveryCodes, sha, validEmail, wait
 export const ROLES = ["owner", "admin", "developer", "finance", "viewer"] as const;
 export type Role = (typeof ROLES)[number];
 
-export type Action = "view" | "projects.develop" | "projects.create" | "keys.manage" | "addresses.manage" | "payouts.create" | "payouts.approve" | "members.manage";
+export type Action = "view" | "business.manage" | "projects.develop" | "projects.create" | "keys.manage" | "addresses.manage" | "payouts.create" | "payouts.approve" | "members.manage";
 
 const CAN: Record<Action, readonly Role[]> = {
   view: ROLES,
+  /** The business details Recievr reviews before live payments. */
+  "business.manage": ["owner", "admin"],
   /** Setting up an integration: the project's use case and test sends to its own webhook. Moves nothing and reveals no secret. */
   "projects.develop": ["owner", "admin", "developer"],
   "projects.create": ["owner", "admin", "developer"],
@@ -58,9 +62,12 @@ const CAN: Record<Action, readonly Role[]> = {
 };
 
 /** Actions that touch keys, money, where money goes, or who has access: a fresh passkey touch, and never during a recovery. */
-const SENSITIVE = new Set<Action>(["projects.create", "keys.manage", "addresses.manage", "payouts.create", "payouts.approve", "members.manage"]);
+const SENSITIVE = new Set<Action>(["business.manage", "projects.create", "keys.manage", "addresses.manage", "payouts.create", "payouts.approve", "members.manage"]);
 
 export const can = (role: Role, action: Action) => CAN[action].includes(role);
+
+/** On the live dashboard these wait until Recievr has approved the business. */
+const NEEDS_APPROVAL = new Set<Action>(["projects.develop", "projects.create", "keys.manage", "addresses.manage", "payouts.create", "payouts.approve"]);
 
 /* ---------- records ---------- */
 
@@ -80,10 +87,39 @@ export type Account = {
   networks: string[];
   createdAt: string;
 };
+export type Mode = "test" | "live";
+export const VOLUMES = ["under-10k", "10k-100k", "100k-1m", "over-1m"] as const;
+export type Business = {
+  legalName: string;
+  /** ISO 3166-1 alpha-2, upper case. */
+  country: string;
+  website: string;
+  /** What the business sells, in its own words. */
+  sells: string;
+  /** Expected payments a month, in US dollars. */
+  monthlyVolume: (typeof VOLUMES)[number];
+  /** The person applying: their job at the business. */
+  applicantRole: string;
+};
+export type ReviewStatus = "draft" | "submitted" | "approved" | "declined";
+export type Review = {
+  status: ReviewStatus;
+  business: Business | null;
+  submittedAt: string | null;
+  submittedBy: string | null;
+  decidedAt: string | null;
+  /** The Recievr owner who decided (their email). */
+  decidedBy: string | null;
+  /** Shown to the business with a decline, so they know what to change. */
+  note: string | null;
+};
 export type Org = {
   id: string;
   name: string;
-  mode: "test";
+  /** Older records have no mode and are test organisations. */
+  mode: Mode;
+  /** Live organisations only: the business review that unlocks live payments. */
+  review?: Review;
   projects: string[];
   /** The referral code the person arrived with, kept for when the business goes live (test projects earn nobody anything). */
   referral?: string;
@@ -220,6 +256,11 @@ export class AccountStore {
       await tx.query(`update recievr_orgs set sealed = $2 where id = $1`, [id, this.seal(org, `org:${id}`)]);
       return result;
     });
+  }
+  /** Every organisation, for the owners' review list. Small by nature: one row per business. */
+  async orgs(limit = 5000): Promise<Org[]> {
+    const r = await this.db.query<{ id: string; sealed: string }>(`select id, sealed from recievr_orgs order by id limit $1`, [limit]);
+    return r.rows.map((x) => this.open<Org>(x.sealed, `org:${x.id}`));
   }
   async putOrg(o: Org) {
     await this.db.query(`insert into recievr_orgs (id, sealed) values ($1, $2) on conflict (id) do update set sealed = excluded.sealed`, [o.id, this.seal(o, `org:${o.id}`)]);
@@ -404,6 +445,8 @@ export class Accounts {
     private readonly mail: Notifier,
     private readonly clock: () => number = Date.now,
     private readonly guard: FailureGuard = new FailureGuard(new MemoryFailureStore(), SIGN_IN_RULES, clock),
+    /** Which server this is: the sandbox (test) or the live server. */
+    readonly mode: Mode = "test",
   ) {}
 
   private now() {
@@ -551,13 +594,22 @@ export class Accounts {
     } catch {
       return no("This address already has an account. Sign in with your passkey.", 409, "CONFLICT");
     }
-    const org: Org = { id: `org_${randomBytes(9).toString("hex")}`, name: f.orgName || "My business", mode: "test", projects: [], createdAt: this.iso() };
+    const live = this.mode === "live";
+    const org: Org = {
+      id: `org_${randomBytes(9).toString("hex")}`,
+      name: f.orgName || "My business",
+      mode: this.mode,
+      ...(live ? { review: { status: "draft" as const, business: null, submittedAt: null, submittedBy: null, decidedAt: null, decidedBy: null, note: null } } : {}),
+      projects: [],
+      createdAt: this.iso(),
+    };
     await this.store.putOrg(org);
     await this.store.putMember({ orgId: org.id, accountId: account.id, role: "owner", addedAt: this.iso(), addedBy: null });
     await this.store.audit({ at: this.iso(), action: "account opened", by: account.id, org: org.id, ip });
-    this.send([account.email], "Welcome to Recievr", "Your account is open in test mode. Add a second passkey on another device, and keep your recovery codes somewhere safe and offline.", {
+    const opened = live ? "Your live account is open. Send your business details from the dashboard; once we've checked them you can take real payments." : "Your account is open in test mode.";
+    this.send([account.email], "Welcome to Recievr", `${opened} Add a second passkey on another device, and keep your recovery codes somewhere safe and offline.`, {
       heading: "Welcome to Recievr",
-      body: ["Your account is open in **test mode**.", "Add a second passkey on another device, and keep your recovery codes somewhere safe and offline."],
+      body: [live ? "Your **live** account is open. Send your business details from the dashboard; once we've checked them you can take real payments." : "Your account is open in **test mode**.", "Add a second passkey on another device, and keep your recovery codes somewhere safe and offline."],
       action: { label: "Open your dashboard", url: `${this.rp.origin}/` },
     });
     return { token: await this.startSession(account, "full"), account, org, recoveryCodes: codes.shown };
@@ -751,6 +803,9 @@ export class Accounts {
     // The person who created the organisation is exempt: nobody added them.
     if (action === "payouts.approve" && m.addedBy !== null && this.now() - Date.parse(m.roleSince ?? m.addedAt) < LIMITS.approverWaitMs) {
       return no("New team members, and people whose role just changed, can approve payouts after their first day.", 403, "FORBIDDEN");
+    }
+    if (this.mode === "live" && NEEDS_APPROVAL.has(action) && o.review?.status !== "approved") {
+      return no("Live payments open once we've approved your business details. Send them from Go live.", 403, "REVIEW_PENDING");
     }
     if (SENSITIVE.has(action)) {
       if (a.recovery) return no("A recovery is under way on your account, so keys, addresses and payouts are locked until it ends. If you didn't start it, cancel it from the email we sent or from Security.", 403, "RECOVERY_PENDING");
@@ -1041,4 +1096,97 @@ export class Accounts {
     await this.store.audit({ at: this.iso(), action: "member removed", by: ok.account.id, org: orgId, detail: `${accountId} (${target.role})`, ip });
     return { ok: true };
   }
+
+  /* ----- going live: business details and Recievr's review ----- */
+
+  /** Sends (or saves) the business details. Sending puts them in front of Recievr's owners; nothing changes once approved. */
+  async saveBusiness(ip: string, t: string | undefined, orgId: string, proof: unknown, input: unknown, submit: boolean): Promise<{ review: Review } | No> {
+    if (this.mode !== "live") return no("Business details are sent from the live dashboard.", 400);
+    const ok = await this.authorize(t, orgId, "business.manage", proof);
+    if (isNo(ok)) return ok;
+    const business = cleanBusiness(input);
+    if (!business) return no("Check the business details: every field is needed, the country as two letters and the website as an address.", 400);
+    const review = await this.store.updateOrg(orgId, async (o) => {
+      const cur = o.review ?? { status: "draft" as const, business: null, submittedAt: null, submittedBy: null, decidedAt: null, decidedBy: null, note: null };
+      if (cur.status === "approved") throw new ReviewLocked();
+      if (cur.status === "submitted" && !submit) throw new ReviewLocked();
+      const next: Review = submit ? { ...cur, status: "submitted", business, submittedAt: this.iso(), submittedBy: ok.account.id, note: null } : { ...cur, business };
+      return { org: { ...o, review: next }, result: next };
+    }).catch((e: unknown) => (e instanceof ReviewLocked ? null : Promise.reject(e)));
+    if (!review) return no("These details are already with us. Ask us if something needs to change.", 409, "CONFLICT");
+    await this.store.audit({ at: this.iso(), action: submit ? "business details sent for review" : "business details saved", by: ok.account.id, org: orgId, ip });
+    if (submit) this.send([ok.account.email], "We have your business details", "Thanks. We check every business before live payments. You'll hear from us by email, usually within two working days.", {
+      heading: "We have your business details",
+      body: ["Thanks. We check every business before live payments.", "You'll hear from us by email, usually within two working days."],
+    });
+    return { review };
+  }
+
+  /** For Recievr's owners: businesses waiting for a decision, and the ones decided. */
+  async reviews(): Promise<{ org: Org; owners: string[] }[]> {
+    const orgs = (await this.store.orgs()).filter((o) => o.review && o.review.status !== "draft");
+    return Promise.all(
+      orgs.map(async (org) => ({
+        org,
+        owners: (await Promise.all((await this.store.members(org.id)).filter((m) => m.role === "owner").map((m) => this.store.byId(m.accountId)))).flatMap((a) => (a ? [a.email] : [])),
+      })),
+    );
+  }
+
+  /** A Recievr owner's decision. The caller has checked who they are and their passkey touch. */
+  async decide(orgId: string, approve: boolean, note: string | null, by: string, ip: string): Promise<{ review: Review } | No> {
+    const clean = note === null ? null : note.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " ").trim().slice(0, 500) || null;
+    if (!approve && !clean) return no("Say why, so the business knows what to change.", 400);
+    const review = await this.store.updateOrg(orgId, async (o) => {
+      if (o.mode !== "live" || o.review?.status !== "submitted") throw new ReviewLocked();
+      const next: Review = { ...o.review, status: approve ? "approved" : "declined", decidedAt: this.iso(), decidedBy: by, note: clean };
+      return { org: { ...o, review: next }, result: next };
+    }).catch((e: unknown) => (e instanceof ReviewLocked || (e instanceof Error && e.message === "no such organisation") ? null : Promise.reject(e)));
+    if (!review) return no("That business isn't waiting for a decision.", 409, "CONFLICT");
+    await this.store.audit({ at: this.iso(), action: approve ? "business approved for live payments" : "business declined", org: orgId, detail: by, ip });
+    const owners = (await this.reviews()).find((r) => r.org.id === orgId)?.owners ?? [];
+    if (approve)
+      this.send(owners, "You can take live payments", "We've checked your business details. Open your live dashboard to make a live project and its keys.", {
+        heading: "You can take live payments",
+        body: ["We've checked your business details.", "Open your live dashboard to make a live project and its keys."],
+        action: { label: "Open your live dashboard", url: `${this.rp.origin}/` },
+      });
+    else
+      this.send(owners, "About your business details", `We couldn't approve live payments yet. ${clean} You can change your details and send them again from your live dashboard.`, {
+        heading: "About your business details",
+        body: ["We couldn't approve live payments yet.", clean ?? "", "You can change your details and send them again from your live dashboard."],
+        action: { label: "Open your live dashboard", url: `${this.rp.origin}/` },
+      });
+    return { review };
+  }
+}
+
+class ReviewLocked extends Error {}
+
+const COUNTRY = /^[A-Z]{2}$/;
+const PLAIN = /^[\p{L}\p{M}\p{N}\p{P}\p{Zs}$+<=>^`|~]+$/u;
+/** Business details as sent, or null if any field is missing or odd. */
+export function cleanBusiness(input: unknown): Business | null {
+  if (typeof input !== "object" || input === null) return null;
+  const b = input as Record<string, unknown>;
+  const text = (v: unknown, max: number) => {
+    if (typeof v !== "string") return null;
+    const t = v.replace(/\s+/g, " ").trim();
+    return t.length >= 2 && t.length <= max && PLAIN.test(t) ? t : null;
+  };
+  const legalName = text(b.legalName, 120);
+  const country = typeof b.country === "string" && COUNTRY.test(b.country.toUpperCase()) ? b.country.toUpperCase() : null;
+  const sells = text(b.sells, 500);
+  const applicantRole = text(b.applicantRole, 60);
+  const monthlyVolume = VOLUMES.find((v) => v === b.monthlyVolume) ?? null;
+  let website: string | null = null;
+  try {
+    const raw = typeof b.website === "string" ? b.website.trim() : "";
+    const u = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+    if (u.protocol === "https:" && u.hostname.includes(".") && !u.username && !u.password && u.hostname.length <= 253) website = `https://${u.hostname}${u.pathname === "/" ? "" : u.pathname}`.slice(0, 300);
+  } catch {
+    website = null;
+  }
+  if (!legalName || !country || !sells || !applicantRole || !monthlyVolume || !website) return null;
+  return { legalName, country, website, sells, monthlyVolume, applicantRole };
 }

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api, ApiError, cancelled, type Me, type Member, type OrgRef, type Project, type ProjectDetail, type Role } from "./api";
 import { store } from "./local";
 import { CASES, NewProjectFlow, SetupGuide } from "./setup";
+import { GoLive } from "./golive";
+import { live, site } from "./site";
 import { Logo } from "./logo";
 import { Button, CodeSheet, Dialog, Field, Problem, Secret, when } from "./ui";
 
@@ -24,7 +26,28 @@ const ROLE_HELP: Record<Role, string> = {
 const may = (role: Role, what: "projects" | "keys" | "members") =>
   what === "members" ? role === "owner" || role === "admin" : role === "owner" || role === "admin" || role === "developer";
 
-type Tab = "projects" | "team" | "security";
+type Tab = "projects" | "golive" | "team" | "security";
+
+/** Test or live, and the way to the other dashboard. Each has its own sign-in. */
+export function ModeSwitch() {
+  const other = site.other;
+  const item = (m: "test" | "live") =>
+    site.mode === m ? (
+      <span className="mode-on" aria-current="true">
+        {m === "test" ? "Test" : "Live"}
+      </span>
+    ) : other ? (
+      <a className="mode-off" href={other}>
+        {m === "test" ? "Test" : "Live"}
+      </a>
+    ) : null;
+  return (
+    <span className={`mode-switch is-${site.mode}`} role="group" aria-label="Test or live">
+      {item("test")}
+      {item("live")}
+    </span>
+  );
+}
 
 export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void; onOut: () => void }) {
   const [orgId, setOrgId] = useState(() => {
@@ -32,7 +55,8 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
     return me.orgs.find((o) => o.id === saved)?.id ?? me.orgs[0]?.id ?? "";
   });
   const org = me.orgs.find((o) => o.id === orgId) ?? me.orgs[0];
-  const [tab, setTab] = useState<Tab>("projects");
+  // On the live dashboard a business starts at Go live until it's approved.
+  const [tab, setTab] = useState<Tab>(() => (live() && org && org.review !== "approved" ? "golive" : "projects"));
   const pick = (id: string) => {
     setOrgId(id);
     store.set("recievr.org", id);
@@ -55,7 +79,7 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
           ) : org ? (
             <span className="org-name">{org.name}</span>
           ) : null}
-          <span className="mode-tag">Test mode</span>
+          <ModeSwitch />
           <span className="grow" />
           <span className="who">{me.email}</span>
           <Button
@@ -71,9 +95,9 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
         </div>
         <nav className="tabs" aria-label="Sections">
           <div className="tabs-in">
-            {(["projects", "team", "security"] as const).map((t) => (
+            {(["projects", "golive", "team", "security"] as const).map((t) => (
               <button key={t} type="button" className={`tab ${tab === t ? "on" : ""}`} aria-current={tab === t ? "page" : undefined} onClick={() => setTab(t)}>
-                {t === "projects" ? "Projects" : t === "team" ? "Team" : "Security"}
+                {t === "projects" ? "Projects" : t === "golive" ? (live() && org?.review === "approved" ? "Business" : "Go live") : t === "team" ? "Team" : "Security"}
               </button>
             ))}
           </div>
@@ -86,7 +110,9 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
             <p>You're not part of a business yet. Ask for an invitation, or open one from the email you were sent.</p>
           </div>
         ) : tab === "projects" ? (
-          <Projects org={org} />
+          <Projects org={org} goLive={() => setTab("golive")} />
+        ) : tab === "golive" ? (
+          <GoLive org={org} goProjects={() => (refresh(), setTab("projects"))} />
         ) : tab === "team" ? (
           <Team org={org} me={me} />
         ) : (
@@ -148,7 +174,10 @@ function Banners({ me, refresh, goSecurity }: { me: Me; refresh: () => void; goS
 /* ---------- projects ---------- */
 
 
-function Projects({ org }: { org: OrgRef }) {
+function Projects({ org, goLive }: { org: OrgRef; goLive: () => void }) {
+  const isLive = live();
+  const locked = isLive && org.review !== "approved";
+  const kind = isLive ? "live" : "test";
   const [list, setList] = useState<Project[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -158,30 +187,38 @@ function Projects({ org }: { org: OrgRef }) {
     api.projects(org.id).then(setList, (e) => setError(errText(e, "Couldn't load projects.")));
   }, [org.id]);
   useEffect(load, [load]);
-  const canMake = may(org.role, "projects");
+  const canMake = may(org.role, "projects") && !locked;
   if (open) return <ProjectScreen org={org} project={open} onBack={() => setOpen(null)} />;
   return (
     <section className="stack">
       <div className="row between">
         <div>
           <h1 className="h1">Projects</h1>
-          <p className="muted">Each project is a shop or app that takes payments, with its own keys. Everything here is in test mode: no real money moves.</p>
+          <p className="muted">{isLive ? "Each project is a shop or app that takes real payments, with its own live keys." : "Each project is a shop or app that takes payments, with its own keys. Everything here is in test mode: no real money moves."}</p>
         </div>
         {canMake && list && list.length > 0 ? (
           <Button kind="ink" onClick={() => setAdding(true)}>
-            New test project
+            New {kind} project
           </Button>
         ) : null}
       </div>
       <Problem error={error} />
       {list === null && !error ? <div className="panel skeleton" aria-busy="true" /> : null}
-      {list && list.length === 0 ? (
+      {locked ? (
         <div className="panel empty">
-          <p className="h2">Your first test project</p>
-          <p className="muted">Name your shop, say where its payouts should go, and you'll get test keys to start taking test payments.</p>
+          <p className="h2">Live projects open after we check your business</p>
+          <p className="muted">Send your business details from Go live. We usually decide within two working days, and email you.</p>
+          <Button kind="ink" onClick={goLive}>
+            Go live
+          </Button>
+        </div>
+      ) : list && list.length === 0 ? (
+        <div className="panel empty">
+          <p className="h2">Your first {kind} project</p>
+          <p className="muted">{isLive ? "Name your shop, say where its payouts should go, and you'll get live keys." : "Name your shop, say where its payouts should go, and you'll get test keys to start taking test payments."}</p>
           {canMake ? (
             <Button kind="ink" onClick={() => setAdding(true)}>
-              Create a test project
+              Create a {kind} project
             </Button>
           ) : (
             <p className="muted">Ask an owner, admin or developer to create one.</p>
@@ -200,7 +237,7 @@ function Projects({ org }: { org: OrgRef }) {
                     {p.useCase ? ` · ${CASES[p.useCase].title}` : ""}
                   </p>
                 </div>
-                {p.paused ? <span className="badge tone-warn">Paused</span> : <span className="badge">Test</span>}
+                {p.paused ? <span className="badge tone-warn">Paused</span> : <span className="badge">{isLive ? "Live" : "Test"}</span>}
               </div>
               <dl className="facts">
                 <div>
@@ -215,7 +252,9 @@ function Projects({ org }: { org: OrgRef }) {
                 </div>
                 <div>
                   <dt>Key</dt>
-                  <dd className="mono">rcsk_test_{p.keyId}…</dd>
+                  <dd className="mono">
+                    rcsk_{kind}_{p.keyId}…
+                  </dd>
                 </div>
               </dl>
               <div className="row wrap">
@@ -226,7 +265,7 @@ function Projects({ org }: { org: OrgRef }) {
                 <RotateKey
                   org={org.id}
                   project={p}
-                  onKey={(apiKey) => setShown({ title: "Your new test key", secrets: [{ label: "Secret key", value: apiKey, where: "Put it in your server's settings. The old key stopped working just now." }] })}
+                  onKey={(apiKey) => setShown({ title: `Your new ${kind} key`, secrets: [{ label: "Secret key", value: apiKey, where: "Put it in your server's settings. The old key stopped working just now." }] })}
                 />
               ) : null}
               </div>
@@ -575,7 +614,7 @@ function ProjectScreen({ org, project: initial, onBack }: { org: OrgRef; project
             <h1 className="h1">{project.name}</h1>
             <p className="muted">{project.domain}</p>
           </div>
-          {project.paused ? <span className="badge tone-warn">Paused</span> : <span className="badge">Test</span>}
+          {project.paused ? <span className="badge tone-warn">Paused</span> : <span className="badge">{live() ? "Live" : "Test"}</span>}
         </div>
       </div>
       <Problem error={error} />

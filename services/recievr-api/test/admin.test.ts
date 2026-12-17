@@ -9,6 +9,8 @@ import { buildAdminServer, passkeySpki } from "../src/admin-server.js";
 import { HttpSigner, type SignerAssertion } from "../src/adapters.js";
 import { addOwner, newEnrollLink, OwnerAuth, OwnerStore, totp, unbase32, type NewOwner } from "../src/owner.js";
 import { harness } from "./harness.js";
+import { Accounts, AccountStore } from "../src/accounts.js";
+import { pgliteClient } from "../src/runtime.js";
 import { SoftPasskey } from "./soft-passkey.js";
 
 function pglite(db: PGlite): SqlClient {
@@ -550,4 +552,35 @@ test("M6: one owner pauses money going out with a passkey; only a second owner c
   const log = (await t.get("/admin/api/activity", ada.cookie)).json() as { action: string }[];
   assert.ok(log.some((e) => e.action === "money going out paused") && log.some((e) => e.action === "money going out resumed"));
   assert.equal((await t.get("/admin/api/outflows")).statusCode, 401, "nothing without a session");
+});
+
+/* ---------- businesses waiting for live payments ---------- */
+
+test("business reviews: owners see what was sent and decide with a passkey touch", async () => {
+  const store = new AccountStore(pgliteClient(new PGlite()), new AesGcmSealer([["k1", randomBytes(32)]]), "pepper-".repeat(6));
+  await store.migrate();
+  const mails: string[] = [];
+  const accounts = new Accounts(store, { origin: "https://live.pay.example.com", rpID: "live.pay.example.com", rpName: "Recievr" }, { send: async (_to, subject) => void mails.push(subject) }, Date.now, undefined, "live");
+  const business = { legalName: "Northwind Audio Ltd", country: "GB", website: "https://northwind.example", sells: "Headphones", monthlyVolume: "10k-100k" as const, applicantRole: "Founder" };
+  const review = { status: "submitted" as const, business, submittedAt: new Date().toISOString(), submittedBy: "acct_x", decidedAt: null, decidedBy: null, note: null };
+  await store.putOrg({ id: "org_northwind01", name: "Northwind Audio", mode: "live", review, projects: [], createdAt: new Date().toISOString() });
+  await store.putOrg({ id: "org_draftonly01", name: "Not sent yet", mode: "live", review: { ...review, status: "draft", submittedAt: null }, projects: [], createdAt: new Date().toISOString() });
+  const t = await setup({ accounts });
+  const { pk, cookie } = await t.enroll();
+  assert.equal((await t.get("/admin/api/reviews")).statusCode, 401, "owners only");
+  const list = (await t.get("/admin/api/reviews", cookie)).json() as { on: boolean; reviews: { id: string; status: string; business: { legalName: string } }[] };
+  assert.equal(list.on, true);
+  assert.deepEqual(list.reviews.map((r) => r.id), ["org_northwind01"], "drafts aren't shown");
+  assert.equal(list.reviews[0]?.business.legalName, "Northwind Audio Ltd");
+  const url = "/admin/api/reviews/org_northwind01/decide";
+  assert.notEqual((await t.post(url, { approve: true, proof: "x".repeat(20) }, cookie)).statusCode, 200, "needs a real passkey touch");
+  const ok = await t.post(url, { approve: true, proof: await t.proof(cookie, pk) }, cookie);
+  assert.equal(ok.statusCode, 200, ok.body);
+  assert.equal(ok.json().review.status, "approved");
+  assert.equal((await store.org("org_northwind01"))?.review?.decidedBy, ME);
+  assert.equal((await t.post(url, { approve: false, note: "again", proof: await t.proof(cookie, pk) }, cookie)).statusCode, 409, "decided once");
+  // the sandbox's owner dashboard has no reviews
+  const sandbox = await setup();
+  const s = await sandbox.enroll();
+  assert.equal((await sandbox.get("/admin/api/reviews", s.cookie)).json().on, false);
 });

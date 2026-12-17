@@ -572,7 +572,7 @@ All settings start with `RECIEVR_`. The full annotated list is `services/recievr
 | `RECIEVR_ADMIN_DIST` | Where the built dashboard lives |
 | `RECIEVR_SMTP_URL`, `RECIEVR_ALERT_FROM` | Sign-in and change alerts by email |
 | `RECIEVR_ALERT_PUSH_URL` | Every owner alert to your phone too: `https://ntfy.sh/<topic>` (or `ntfy+https://<your server>/<topic>`), `https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>`, or a chat webhook |
-| `RECIEVR_APP_ORIGIN`, `RECIEVR_APP_PORT`, `RECIEVR_APP_SMTP_URL`, `RECIEVR_APP_MAIL_FROM` | Merchant sign-up dashboard (sandbox server only) |
+| `RECIEVR_APP_ORIGIN`, `RECIEVR_APP_PORT`, `RECIEVR_APP_SMTP_URL`, `RECIEVR_APP_MAIL_FROM`, `RECIEVR_APP_OTHER_URL` | Merchant dashboard: the test one on the sandbox server, the live one (business review first) on the live server; `RECIEVR_APP_OTHER_URL` is the other one, for the Test / Live switch |
 
 ### Recievr server: sandbox, gateway and backups
 

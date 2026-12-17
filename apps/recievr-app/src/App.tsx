@@ -2,6 +2,7 @@ import { store } from "./local";
 import { useEffect, useState, type ReactNode } from "react";
 import { api, ApiError, cancelled, passkeysWork, whenSignedOut, type Me } from "./api";
 import { Dashboard } from "./dashboard";
+import { live } from "./site";
 import { Logo } from "./logo";
 import { Button, CodeSheet, Field, Problem } from "./ui";
 
@@ -88,7 +89,7 @@ function AuthFrame({ title, lede, steps, at, children, aside }: { title: string;
         <a className="auth-brand" href="https://recievr.com" aria-label="Recievr home">
           <Logo height={22} />
         </a>
-        <span className="mode-tag">Test mode</span>
+        <span className="mode-tag">{live() ? "Live" : "Test mode"}</span>
       </header>
       <main className="auth-main">
         <section className="auth-col">
@@ -155,7 +156,13 @@ function SignUp({ onIn }: { onIn: () => void }) {
 
   if (step.at === "email")
     return (
-      <AuthFrame title="Start in test mode" lede="Take test payments today. Going live comes later, when you're ready." steps={SIGNUP_STEPS} at={0} aside={WHY}>
+      <AuthFrame
+        title={live() ? "Open your live account" : "Start in test mode"}
+        lede={live() ? "Sign up here, send your business details, and take real payments once we've checked them. It's a separate account from test, so test can never touch real money." : "Take test payments today. Going live comes later, when you're ready."}
+        steps={SIGNUP_STEPS}
+        at={0}
+        aside={WHY}
+      >
         <form
           className="stack"
           onSubmit={(e) => {
@@ -324,7 +331,7 @@ function SignIn({ onIn }: { onIn: () => void }) {
           Sign in with passkey
         </Button>
         <p className="aside-line">
-          New to Recievr? <Link to="/signup">Start in test mode</Link>
+          New to Recievr? <Link to="/signup">{live() ? "Open a live account" : "Start in test mode"}</Link>
         </p>
         <p className="aside-line">
           Lost every device with your passkey? <Link to="/recover">Recover your account</Link>

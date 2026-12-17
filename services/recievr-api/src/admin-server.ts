@@ -12,6 +12,7 @@
  * Secrets (API key, webhook secret, approval key) are shown once in the
  * response that creates them and are never readable again.
  */
+import type { Accounts } from "./accounts.js";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
@@ -49,6 +50,8 @@ export type AdminDeps = {
   reconciler?: Reconciler;
   /** Recievr's own fees. */
   revenue?: RevenueService;
+  /** Live merchant accounts, for approving businesses before live payments (live server only). */
+  accounts?: Accounts;
 };
 
 /**
@@ -405,6 +408,32 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
       return reply.code(201).send({ project: projectView(r.merchant), apiKey: r.apiKey, webhookSecret: r.webhookSecret });
     },
   );
+
+  /* ----- businesses waiting to take live payments ----- */
+
+  app.get("/admin/api/reviews", async () => {
+    if (!deps.accounts) return { on: false, reviews: [] };
+    const list = await deps.accounts.reviews();
+    const order = { submitted: 0, declined: 1, approved: 2, draft: 3 } as const;
+    return {
+      on: true,
+      reviews: list
+        .map(({ org, owners }) => ({ id: org.id, name: org.name, owners, projects: org.projects.length, createdAt: org.createdAt, ...org.review }))
+        .sort((a, b) => order[a.status ?? "draft"] - order[b.status ?? "draft"] || String(b.submittedAt).localeCompare(String(a.submittedAt))),
+    };
+  });
+
+  app.post("/admin/api/reviews/:id/decide", { schema: { ...idParams, body: obj({ approve: { type: "boolean" }, note: { type: "string", maxLength: 600 }, proof: PROOF }, ["approve", "proof"]) } }, async (req, reply) => {
+    await stepUp(req);
+    if (!deps.accounts) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "Business reviews run on the live server." } });
+    const id = (req.params as { id: string }).id;
+    const b = req.body as { approve: boolean; note?: string };
+    const by = deps.auth.session(tokenOf(req))?.email ?? "owner";
+    const r = await deps.accounts.decide(id, b.approve, b.note ?? null, by, req.ip);
+    if ("refused" in r) return reply.code(r.status).send({ error: { code: r.code, message: r.refused } });
+    await audit(req, b.approve ? "business approved for live payments" : "business declined", undefined, `${id}${b.note ? `: ${b.note}` : ""}`);
+    return { review: r.review };
+  });
 
   app.get("/admin/api/projects/:id", { schema: idParams }, async (req) => {
     const id = (req.params as { id: string }).id;

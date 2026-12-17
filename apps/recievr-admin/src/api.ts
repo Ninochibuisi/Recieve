@@ -138,7 +138,23 @@ async function create(opts: Reg) {
 }
 export const passkeysWork = () => browserSupportsWebAuthn();
 
+export type BusinessReview = {
+  id: string;
+  name: string;
+  owners: string[];
+  projects: number;
+  createdAt: string;
+  status: "submitted" | "approved" | "declined";
+  business: { legalName: string; country: string; website: string; sells: string; monthlyVolume: string; applicantRole: string } | null;
+  submittedAt: string | null;
+  decidedAt: string | null;
+  decidedBy: string | null;
+  note: string | null;
+};
+
 export const api = {
+  reviews: () => call<{ on: boolean; reviews: BusinessReview[] }>("GET", "/reviews"),
+  decideReview: (id: string, approve: boolean, note: string | null, proof: string) => call<{ review: unknown }>("POST", `/reviews/${id}/decide`, { approve, ...(note ? { note } : {}), proof }),
   me: () => call<Me>("GET", "/me"),
   signIn: async (email: string) => {
     const o = await call<Req>("POST", "/login/options", { email });

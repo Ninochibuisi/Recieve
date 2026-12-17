@@ -7,6 +7,7 @@
 import { useEffect, useState } from "react";
 import { api, ApiError, cancelled, type NewProject, type Project, type UseCase } from "./api";
 import { referral, store } from "./local";
+import { live } from "./site";
 import { Button, CopyButton, Dialog, Field, Problem } from "./ui";
 
 const errText = (e: unknown, fallback: string) => (cancelled(e) ? null : e instanceof ApiError ? e.message : fallback);
@@ -15,7 +16,7 @@ type Case = { title: string; line: string; next: string; reference: string; amou
 
 const node = (body: string, key: string) => `import { Recievr } from "@recievr/node";
 
-const recievr = new Recievr({ apiKey: process.env.RECIEVR_API_KEY! }); // rcsk_test_${key}_…
+const recievr = new Recievr({ apiKey: process.env.RECIEVR_API_KEY! }); // rcsk_${live() ? "live" : "test"}_${key}_…
 
 ${body}`;
 
@@ -86,7 +87,8 @@ const STEPS = ["What it's for", "About it", "Getting paid", "Your server"] as co
 export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose: () => void; onMade: (r: Awaited<ReturnType<typeof api.createProject>>) => void }) {
   const [step, setStep] = useState(0);
   const [opts, setOpts] = useState<Options | null>(null);
-  const [f, setF] = useState({ useCase: "" as UseCase | "", name: "", domain: "", webhookUrl: "", asset: "", address: "" });
+  const [f, setF] = useState({ useCase: "" as UseCase | "", name: "", domain: "", webhookUrl: "", asset: "", address: "", payTo: "" as "" | "fresh" | "single", xpub: "" });
+  const isLive = live();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -97,7 +99,7 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
       setF((x) => ({ ...x, asset: x.asset || `${first?.chain}:${first?.symbol}` }));
     }, (e) => setError(errText(e, "Couldn't load the networks.")));
   }, []);
-  const set = (k: "name" | "domain" | "webhookUrl" | "asset" | "address") => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setF((x) => ({ ...x, [k]: e.target.value }));
+  const set = (k: "name" | "domain" | "webhookUrl" | "asset" | "address" | "xpub") => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setF((x) => ({ ...x, [k]: e.target.value }));
   const domain = f.domain.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
   const chain = f.asset.split(":")[0] ?? "";
   const shape = chain === "tron" ? { hint: "A Tron address, starting with T.", holder: "T…" } : chain === "solana" ? { hint: "A Solana address.", holder: "" } : { hint: "An address starting with 0x.", holder: "0x…" };
@@ -118,7 +120,9 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
         symbol,
         address: f.address.trim(),
         ...(f.useCase ? { useCase: f.useCase } : {}),
-        ...(ref ? { referralCode: ref } : {}),
+        ...(isLive && f.payTo === "fresh" ? { settlementXpub: f.xpub.trim() } : {}),
+        ...(isLive && f.payTo === "single" ? { singleAddress: true } : {}),
+        ...(ref && !isLive ? { referralCode: ref } : {}),
       };
       const r = await api.createProject(org, p, await api.proof());
       if (ref) store.set("recievr.ref", null);
@@ -131,7 +135,7 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
   };
 
   return (
-    <Dialog title="New test project" onClose={onClose}>
+    <Dialog title={isLive ? "New live project" : "New test project"} onClose={onClose}>
       <ol className="wizard-steps" aria-label="Steps">
         {STEPS.map((s, i) => (
           <li key={s} className={i < step ? "done" : i === step ? "now" : ""} aria-current={i === step ? "step" : undefined}>
@@ -184,9 +188,29 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
                 </select>
               )}
             </Field>
-            <Field label="Your wallet address" hint={`${shape.hint} Payouts go here, straight to you. In test mode nothing real is sent.`}>
+            <Field label="Your wallet address" hint={`${shape.hint} Payouts go here, straight to you.${isLive ? " Check it twice: money sent to a wrong address can't be brought back." : " In test mode nothing real is sent."}`}>
               {(id, d) => <input id={id} aria-describedby={d} className="input mono" required maxLength={100} spellCheck={false} autoComplete="off" value={f.address} onChange={set("address")} placeholder={shape.holder} autoFocus />}
             </Field>
+            {isLive ? (
+              <fieldset className="cases one">
+                <legend className="muted">How should payments reach you?</legend>
+                <label className={`case ${f.payTo === "fresh" ? "on" : ""}`}>
+                  <input type="radio" name="payTo" required checked={f.payTo === "fresh"} onChange={() => setF((x) => ({ ...x, payTo: "fresh" }))} />
+                  <span className="strong">A new address of yours for every payment (recommended)</span>
+                  <span className="muted small">Nobody who pays you can follow the money to your other sales. Needs your wallet's extended public key, which can only make addresses and can never spend.</span>
+                </label>
+                <label className={`case ${f.payTo === "single" ? "on" : ""}`}>
+                  <input type="radio" name="payTo" required checked={f.payTo === "single"} onChange={() => setF((x) => ({ ...x, payTo: "single" }))} />
+                  <span className="strong">The one address above, every time</span>
+                  <span className="muted small">Simpler, but anyone who pays you once can look up that address and see all your other payments.</span>
+                </label>
+              </fieldset>
+            ) : null}
+            {isLive && f.payTo === "fresh" ? (
+              <Field label="Extended public key" hint="From your wallet's account details. It starts with xpub, and the address above must belong to the same wallet.">
+                {(id, d) => <input id={id} aria-describedby={d} className="input mono" required minLength={100} maxLength={120} spellCheck={false} autoComplete="off" value={f.xpub} onChange={set("xpub")} placeholder="xpub…" />}
+              </Field>
+            ) : null}
           </>
         ) : null}
         {step === 3 ? (
@@ -263,7 +287,7 @@ export function SetupGuide({ org, project, paidCount, canDevelop, canKeys, apiBa
       <div className="row between">
         <div>
           <h2 className="h2">{left === 0 ? "Set up and working" : "Finish setting up"}</h2>
-          <p className="muted small">{left === 0 ? "Keys, webhook and a test payment all work." : `${left} of 3 left. Everything here is test mode: no real money moves.`}</p>
+          <p className="muted small">{left === 0 ? `Keys, webhook and a ${live() ? "first" : "test"} payment all work.` : `${left} of 3 left.${live() ? " This project takes real payments." : " Everything here is test mode: no real money moves."}`}</p>
         </div>
         {canDevelop ? (
           <label className="row small">
@@ -301,7 +325,7 @@ export function SetupGuide({ org, project, paidCount, canDevelop, canKeys, apiBa
           <div className="grow stack-sm">
             <p className="strong">Keys</p>
             <p className="muted small">
-              Your secret key starts <span className="mono">rcsk_test_{project.keyId}</span>. Keep it on your server. Lost it? Make a new one from Projects.
+              Your secret key starts <span className="mono">rcsk_{live() ? "live" : "test"}_{project.keyId}</span>. Keep it on your server. Lost it? Make a new one from Projects.
             </p>
           </div>
         </li>
@@ -371,7 +395,7 @@ export function SetupGuide({ org, project, paidCount, canDevelop, canKeys, apiBa
             {done[2] ? "✓" : "3"}
           </span>
           <div className="grow stack-sm">
-            <p className="strong">First test payment</p>
+            <p className="strong">{live() ? "First live payment" : "First test payment"}</p>
             <p className="muted small">{c.next}</p>
             {!done[2] ? (
               <>
@@ -379,16 +403,16 @@ export function SetupGuide({ org, project, paidCount, canDevelop, canKeys, apiBa
                 <Sample
                   label="Or straight from a terminal"
                   code={`curl ${apiBase || "https://pay.recievr.com"}/v1/sessions \\
-  -H "Authorization: Bearer rcsk_test_${project.keyId}_…" \\
+  -H "Authorization: Bearer rcsk_${live() ? "live" : "test"}_${project.keyId}_…" \\
   -H "Idempotency-Key: ${c.reference}" \\
   -H "Content-Type: application/json" \\
   -d '{"amount_cents": ${c.amount}, "reference": "${c.reference}"}'`}
                 />
-                <p className="muted small">Open the checkout link from the reply to see what your customer sees, and finish it with a test payment.</p>
+                <p className="muted small">{live() ? "Open the checkout link from the reply to see what your customer sees. This one takes real money." : "Open the checkout link from the reply to see what your customer sees, and finish it with a test payment."}</p>
               </>
             ) : (
               <p className="muted small">
-                {paidCount} test payment{paidCount === 1 ? "" : "s"} done.
+                {paidCount} {live() ? "" : "test "}payment{paidCount === 1 ? "" : "s"} done.
               </p>
             )}
           </div>

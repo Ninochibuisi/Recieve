@@ -18,7 +18,7 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import { API_SCOPES, BoundedMap, CHAINS, SETTLEMENT_ASSETS, findVerified, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
 import { EngineError, USE_CASES, type Merchant, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
-import { LIMITS, ROLES, isNo, type Accounts, type Action, type No } from "./accounts.js";
+import { LIMITS, ROLES, VOLUMES, isNo, type Accounts, type Action, type No, type Review } from "./accounts.js";
 import { SHIELD, type Shield, type ShieldVerdict } from "./shield.js";
 
 export type AppDeps = {
@@ -34,7 +34,13 @@ export type AppDeps = {
   logger?: boolean;
   /** The abuse shield in front of sign-up, sign-in and recovery. The server always has one. */
   shield?: Shield;
+  /** The other dashboard (the live one from test, the test one from live), for the switch at the top. */
+  otherDashboard?: string;
 };
+
+/** What a business sees of its own review. Who decided stays with Recievr. */
+const reviewView = (r: Review | undefined) =>
+  r ? { status: r.status, business: r.business, submittedAt: r.submittedAt, decidedAt: r.decidedAt, note: r.status === "declined" ? r.note : null } : null;
 
 /** Routes anyone can call without an account: where floods, stuffing and guessing land. */
 const GUARDED = new Set(["/app/api/signup/start", "/app/api/signup/verify", "/app/api/login/options", "/app/api/login/finish", "/app/api/recover/code", "/app/api/recover/start"]);
@@ -285,7 +291,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
       recoveryCodesLeft: a.recoveryCodes.length,
       recoveryContact: a.recoveryContact ? maskEmail(a.recoveryContact) : null,
       recovery: a.recovery ? { readyAt: a.recovery.readyAt, startedAt: a.recovery.startedAt } : null,
-      orgs: r.session.kind === "full" ? r.orgs.map((o) => ({ id: o.org.id, name: o.org.name, mode: o.org.mode, role: o.role })) : [],
+      orgs: r.session.kind === "full" ? r.orgs.map((o) => ({ id: o.org.id, name: o.org.name, mode: o.org.mode ?? "test", role: o.role, review: o.org.review?.status ?? null })) : [],
     };
   });
 
@@ -346,7 +352,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     return { org: { id: r.org.id, name: r.org.name, mode: r.org.mode }, role: r.role };
   });
 
-  app.get("/app/api/options", async () => ({ publicUrl: deps.publicUrl ?? null, settlement: SETTLEMENT_ASSETS.map((a) => ({ chain: a.chain, chainName: CHAINS[a.chain].name, symbol: a.symbol })) }));
+  app.get("/app/api/options", async () => ({ mode: A.mode, otherDashboard: deps.otherDashboard ?? null, volumes: VOLUMES, publicUrl: deps.publicUrl ?? null, settlement: SETTLEMENT_ASSETS.map((a) => ({ chain: a.chain, chainName: CHAINS[a.chain].name, symbol: a.symbol })) }));
 
   /* ----- an organisation ----- */
 
@@ -373,6 +379,45 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     const p = req.params as { org: string; id: string };
     return ok(await A.removeMember(req.ip, tokenOf(req), p.org, (req.body as { proof: string }).proof, p.id));
   });
+
+  /* ----- going live (live dashboard only) ----- */
+
+  app.get("/app/api/orgs/:org/review", { schema: orgParams }, async (req) => {
+    const g = await allow(req, "view");
+    return { mode: g.org.mode ?? "test", review: reviewView(g.org.review) };
+  });
+
+  app.post(
+    "/app/api/orgs/:org/review",
+    {
+      schema: {
+        ...orgParams,
+        body: obj(
+          {
+            business: obj(
+              {
+                legalName: { type: "string", maxLength: 200 },
+                country: { type: "string", maxLength: 2 },
+                website: { type: "string", maxLength: 300 },
+                sells: { type: "string", maxLength: 600 },
+                monthlyVolume: { type: "string", enum: [...VOLUMES] },
+                applicantRole: { type: "string", maxLength: 100 },
+              },
+              ["legalName", "country", "website", "sells", "monthlyVolume", "applicantRole"],
+            ),
+            submit: { type: "boolean" },
+            proof: PROOF,
+          },
+          ["business", "submit", "proof"],
+        ),
+      },
+    },
+    async (req) => {
+      const b = req.body as { business: unknown; submit: boolean; proof: string };
+      const r = ok(await A.saveBusiness(req.ip, tokenOf(req), (req.params as { org: string }).org, b.proof, b.business, b.submit));
+      return { review: reviewView(r.review) };
+    },
+  );
 
   app.get("/app/api/orgs/:org/activity", { schema: orgParams }, async (req) => {
     const g = await allow(req, "view");
@@ -402,6 +447,9 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
             address: { type: "string", maxLength: 100 },
             referralCode: { type: "string", pattern: "^[A-Za-z0-9_-]{3,40}$" },
             useCase: { type: "string", enum: [...USE_CASES] },
+            // Live projects: a fresh payout address for every payment (an extended public key), or one address chosen knowingly.
+            settlementXpub: { type: "string", minLength: 100, maxLength: 120, pattern: "^[A-Za-z0-9]+$" },
+            singleAddress: { type: "boolean" },
             proof: PROOF,
           },
           ["name", "domain", "webhookUrl", "allowedOrigins", "chain", "symbol", "address", "proof"],
@@ -410,11 +458,11 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     },
     async (req, reply) => {
       const g = await allow(req, "projects.create");
-      const b = req.body as { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: ChainId; symbol: string; address: string; referralCode?: string; useCase?: UseCase };
+      const b = req.body as { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: ChainId; symbol: string; address: string; referralCode?: string; useCase?: UseCase; settlementXpub?: string; singleAddress?: boolean };
       // Locked for the whole step, so many requests at once can't pass the limit or drop each other's project.
       const r = await A.store.updateOrg(g.org.id, async (fresh) => {
         if (fresh.projects.length >= LIMITS.maxProjectsPerOrg) throw new Refusal({ refused: `An organisation can have up to ${LIMITS.maxProjectsPerOrg} projects.`, status: 400, code: "INVALID_REQUEST" });
-        const made = await deps.engine.registerMerchant({ name: b.name, domain: b.domain, webhookUrl: b.webhookUrl, allowedOrigins: b.allowedOrigins, settlement: { chain: b.chain, symbol: b.symbol, address: b.address }, ...(b.useCase ? { useCase: b.useCase } : {}) });
+        const made = await deps.engine.registerMerchant({ name: b.name, domain: b.domain, webhookUrl: b.webhookUrl, allowedOrigins: b.allowedOrigins, settlement: { chain: b.chain, symbol: b.symbol, address: b.address }, ...(b.useCase ? { useCase: b.useCase } : {}), ...(b.settlementXpub ? { settlementXpub: b.settlementXpub } : {}), ...(b.singleAddress ? { singleAddress: true } : {}) });
         // Referral codes belong to live projects, so the code the person arrived with waits on the organisation until it goes live.
         const referral = b.referralCode && !fresh.referral ? { referral: b.referralCode.toUpperCase() } : {};
         return { org: { ...fresh, ...referral, projects: [...fresh.projects, made.merchant.id] }, result: made };

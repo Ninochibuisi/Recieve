@@ -119,10 +119,12 @@ export type Config = {
   admin: { port: number; host: string; origin: string; rpID: string; allowIps: string[]; smtpUrl: string | null; alertFrom: string | null; alertPushUrl: string | null };
   /**
    * Merchant dashboard (sign-up and sign-in). Off unless RECIEVR_APP_ORIGIN is
-   * set, and only on the sandbox server: new accounts open in test mode.
+   * set. On the sandbox server accounts open in test mode; on the live server
+   * (a different address, such as live.recievr.com) a business can take live
+   * payments only after an owner approves its details.
    * Sign-up codes go out by email through `mailUrl` (SMTP) from `mailFrom`.
    */
-  app: { port: number; host: string; origin: string | null; rpID: string | null; mailUrl: string | null; mailFrom: string | null };
+  app: { port: number; host: string; origin: string | null; rpID: string | null; mailUrl: string | null; mailFrom: string | null; otherDashboard: string | null };
   /**
    * Emailed receipts for customers who ask for one at checkout. Off unless an
    * SMTP address and a sender are set: RECIEVR_RECEIPT_SMTP_URL (or the
@@ -323,6 +325,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         rpID: origin ? new URL(origin).hostname : null,
         mailUrl: env.RECIEVR_APP_SMTP_URL || env.RECIEVR_SMTP_URL || null,
         mailFrom: env.RECIEVR_APP_MAIL_FROM || null,
+        /** The other merchant dashboard (live from the sandbox, test from live), for the switch at the top. */
+        otherDashboard: env.RECIEVR_APP_OTHER_URL ? env.RECIEVR_APP_OTHER_URL.replace(/\/+$/, "") : null,
       };
     })(),
     receipts: (() => {

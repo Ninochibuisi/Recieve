@@ -12,7 +12,10 @@ export class ApiError extends Error {
 }
 
 export type Role = "owner" | "admin" | "developer" | "finance" | "viewer";
-export type OrgRef = { id: string; name: string; mode: "test"; role: Role };
+export type OrgRef = { id: string; name: string; mode: "test" | "live"; role: Role; review: ReviewStatus | null };
+export type ReviewStatus = "draft" | "submitted" | "approved" | "declined";
+export type Business = { legalName: string; country: string; website: string; sells: string; monthlyVolume: string; applicantRole: string };
+export type Review = { status: ReviewStatus; business: Business | null; submittedAt: string | null; decidedAt: string | null; note: string | null };
 export type Me = {
   email: string;
   session: "full" | "recovery";
@@ -45,7 +48,7 @@ export type ProjectDetail = {
   payouts: { id: string; status: string; chain: string; symbol: string; to: string; amountCents: number | null; reference: string; createdAt: string }[];
 };
 export type Member = { id: string; email: string; role: Role; addedAt: string };
-export type NewProject = { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: string; symbol: string; address: string; referralCode?: string; useCase?: UseCase };
+export type NewProject = { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: string; symbol: string; address: string; referralCode?: string; useCase?: UseCase; settlementXpub?: string; singleAddress?: boolean };
 
 let onSignedOut: () => void = () => {};
 export const whenSignedOut = (fn: () => void) => (onSignedOut = fn);
@@ -101,7 +104,7 @@ export const api = {
   async signupPasskey(ticket: string, orgName: string) {
     const o = await call<Flow<PublicKeyCredentialCreationOptionsJSON>>("POST", "/signup/passkey/options", { ticket, ...(orgName ? { orgName } : {}) });
     const response = await startRegistration({ optionsJSON: o.options });
-    return call<{ email: string; org: { id: string; name: string; mode: "test" }; recoveryCodes: string[] }>("POST", "/signup/passkey/finish", { ticket, flow: o.flow, response, name: deviceName() });
+    return call<{ email: string; org: { id: string; name: string; mode: "test" | "live" }; recoveryCodes: string[] }>("POST", "/signup/passkey/finish", { ticket, flow: o.flow, response, name: deviceName() });
   },
 
   /* sign-in */
@@ -137,7 +140,7 @@ export const api = {
   recoverFinish: (resume: string) => call<{ session: "recovery" }>("POST", "/recover/finish", { resume }),
   recoverCancel: (cancel: string) => call<{ ok: true }>("POST", "/recover/cancel", { cancel }),
 
-  options: () => call<{ publicUrl: string | null; settlement: { chain: string; chainName: string; symbol: string }[] }>("GET", "/options"),
+  options: () => call<{ mode: "test" | "live"; otherDashboard: string | null; volumes: string[]; publicUrl: string | null; settlement: { chain: string; chainName: string; symbol: string }[] }>("GET", "/options"),
 
   /* organisations */
   acceptInvite: (token: string) => call<{ org: { id: string; name: string }; role: Role }>("POST", "/invites/accept", { token }),
@@ -145,6 +148,8 @@ export const api = {
   invite: (org: string, email: string, role: Role, proof: string) => call<{ invited: string }>("POST", `/orgs/${org}/invites`, { email, role, proof }),
   setRole: (org: string, id: string, role: Role, proof: string) => call<{ ok: true }>("POST", `/orgs/${org}/members/${id}/role`, { role, proof }),
   removeMember: (org: string, id: string, proof: string) => call<{ ok: true }>("POST", `/orgs/${org}/members/${id}/remove`, { proof }),
+  review: (org: string) => call<{ mode: "test" | "live"; review: Review | null }>("GET", `/orgs/${org}/review`),
+  saveReview: (org: string, business: Business, submit: boolean, proof: string) => call<{ review: Review }>("POST", `/orgs/${org}/review`, { business, submit, proof }),
   projects: (org: string) => call<Project[]>("GET", `/orgs/${org}/projects`),
   project: (org: string, id: string) => call<ProjectDetail>("GET", `/orgs/${org}/projects/${id}`),
   createProject: (org: string, p: NewProject, proof: string) => call<{ project: Project; apiKey: string; webhookSecret: string }>("POST", `/orgs/${org}/projects`, { ...p, proof }),

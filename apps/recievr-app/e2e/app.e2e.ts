@@ -27,8 +27,17 @@ await store.migrate();
 const inbox: { to: string[]; subject: string; text: string }[] = [];
 const accounts = new Accounts(store, { origin: ORIGIN, rpID: "localhost", rpName: "Recievr" }, { send: async (to, subject, text) => void inbox.push({ to, subject, text }) });
 const shield = new Shield();
-const app = buildAppServer({ engine: h.engine, payouts: h.payouts, accounts, shield, dist: new URL("../dist", import.meta.url).pathname });
+const LIVE_PORT = PORT + 1;
+const LIVE = `http://localhost:${LIVE_PORT}`;
+const app = buildAppServer({ engine: h.engine, payouts: h.payouts, accounts, shield, otherDashboard: LIVE, dist: new URL("../dist", import.meta.url).pathname });
 await app.listen({ port: PORT, host: "127.0.0.1" });
+// The live dashboard: its own server, engine, database and accounts. Nothing is shared with test.
+const lh = await harness({ livemode: true });
+const liveStore = new AccountStore(pgliteClient(new PGlite()), new AesGcmSealer([["k1", Buffer.alloc(32, 9)]]), "e2e-live-pepper-".repeat(3));
+await liveStore.migrate();
+const liveAccounts = new Accounts(liveStore, { origin: LIVE, rpID: "localhost", rpName: "Recievr" }, { send: async (to, subject, text) => void inbox.push({ to, subject, text }) }, Date.now, undefined, "live");
+const liveApp = buildAppServer({ engine: lh.engine, payouts: lh.payouts, accounts: liveAccounts, shield: new Shield(), otherDashboard: ORIGIN, dist: new URL("../dist", import.meta.url).pathname });
+await liveApp.listen({ port: LIVE_PORT, host: "127.0.0.1" });
 const codeFor = (email: string) => [...inbox].reverse().find((m) => m.to.includes(email) && /code is \d{6}/.test(m.subject))?.subject.match(/\d{6}/)?.[0] ?? "";
 
 const problems: string[] = [];
@@ -57,7 +66,8 @@ async function passkeyDevice(page: Page) {
 
 const noSideScroll = async (page: Page, where: string) => {
   const w = await page.evaluate(() => document.documentElement.scrollWidth);
-  assert.ok(w <= 320, `${where}: content is ${w}px wide at 320px`);
+  const wide = w <= 320 ? [] : await page.evaluate(() => [...document.querySelectorAll("body *")].filter((e) => e.getBoundingClientRect().right > 321 && !e.closest("pre")).slice(0, 5).map((e) => `${e.tagName.toLowerCase()}.${String(e.className).replace(/ /g, ".")}`));
+  assert.ok(w <= 320, `${where}: content is ${w}px wide at 320px (${wide.join(", ")})`);
 };
 
 let recoveryCodes: string[] = [];
@@ -232,6 +242,78 @@ try {
     await phone.close();
   });
 
+  await step("test dashboard: Go live shows what's done and the way to the live dashboard", async () => {
+    await page.getByRole("button", { name: "Go live" }).click();
+    await page.getByRole("heading", { name: "Go live" }).waitFor();
+    await page.locator(".checks li.done").nth(1).waitFor();
+    assert.equal(await page.locator(".checks li.done").count(), 2, "project and webhook done; the test checkout was never paid");
+    assert.equal(await page.getByRole("link", { name: "Open the live dashboard" }).getAttribute("href"), `${LIVE}/signup`);
+    assert.equal(await page.locator(".mode-switch a").getAttribute("href"), LIVE);
+    await shot(page, "9a-test-go-live");
+  });
+
+  await step("live dashboard: its own sign-up, business details, Recievr's approval, then a live project with live keys", async () => {
+    await page.goto(`${LIVE}/signup?email=${encodeURIComponent(ME)}`);
+    await page.getByRole("heading", { name: "Open your live account" }).waitFor();
+    await page.getByRole("button", { name: "Email me a code" }).click();
+    await page.getByRole("heading", { name: "Check your inbox" }).waitFor();
+    await page.getByLabel("Code").fill(codeFor(ME));
+    await page.getByRole("button", { name: "Continue" }).click();
+    await page.getByRole("heading", { name: "Create your passkey" }).waitFor();
+    await page.getByLabel("Business name").fill("Northwind Audio");
+    await page.getByRole("button", { name: "Create passkey" }).click();
+    await page.getByRole("heading", { name: "Save your recovery codes" }).waitFor();
+    await page.getByLabel(/saved these somewhere safe/).check();
+    await page.getByRole("button", { name: "Continue" }).click();
+    await page.getByRole("button", { name: "Later" }).click();
+    // a new live business starts at Go live, and can't make projects yet
+    await page.getByRole("heading", { name: "Go live" }).waitFor();
+    assert.equal(await page.locator(".mode-switch .mode-on").innerText(), "Live");
+    await page.getByLabel("Legal business name").fill("Northwind Audio Ltd");
+    await page.getByLabel("Country").selectOption("GB");
+    await page.getByLabel("Website").fill("northwind.example");
+    await page.getByLabel("What you sell").fill("Headphones and speakers, shipped in the UK");
+    await page.getByLabel("Payments you expect").selectOption("10k-100k");
+    await page.getByLabel("Your role").fill("Founder");
+    await shot(page, "9b-live-business");
+    await page.getByRole("button", { name: "Send for review" }).click();
+    await page.getByText(/We have your details/).waitFor();
+    await page.getByRole("button", { name: "Projects" }).click();
+    await page.getByText("Live projects open after we check your business").waitFor();
+    await shot(page, "9c-live-waiting");
+    // a Recievr owner approves (the owner dashboard's button calls this)
+    const org = (await liveAccounts.reviews())[0]?.org.id as string;
+    const decided = await liveAccounts.decide(org, true, null, "owner@recievr.example", "127.0.0.1");
+    assert.ok(!("refused" in decided));
+    await page.reload();
+    await page.getByRole("button", { name: "Projects" }).click();
+    await page.getByRole("button", { name: "Business" }).click();
+    await page.getByText("You can take live payments").waitFor();
+    await page.getByRole("button", { name: "Make a live project" }).click();
+    await page.getByRole("button", { name: "Create a live project" }).click();
+    const d = page.getByRole("dialog");
+    await d.getByText("Online store").click();
+    await d.getByRole("button", { name: "Continue" }).click();
+    await d.getByLabel("Name").fill("Northwind");
+    await d.getByLabel("Website").fill("northwind.example");
+    await d.getByRole("button", { name: "Continue" }).click();
+    await d.getByLabel("Your wallet address").fill(ADDR);
+    await d.getByText("The one address above, every time").click();
+    await shot(page, "9d-live-paid");
+    await d.getByRole("button", { name: "Continue" }).click();
+    await d.getByRole("button", { name: "Create project" }).click();
+    await page.getByRole("heading", { name: "Northwind is ready" }).waitFor();
+    assert.match((await page.locator(".secret-v").first().textContent()) ?? "", /^rcsk_live_/);
+    await page.getByRole("button", { name: "I've saved them" }).click();
+    await page.locator(".badge", { hasText: "Live" }).first().waitFor();
+    await shot(page, "9e-live-projects");
+    // Locally both dashboards are "localhost", so they share one cookie jar and the live sign-in replaced the
+    // test one. In production they are different names with __Host- cookies, each with its own session.
+    await page.goto(`${ORIGIN}/signin`);
+    await page.getByRole("button", { name: "Sign in with passkey" }).click();
+    await page.getByRole("heading", { name: "Projects" }).waitFor();
+  });
+
   await step("after repeated failures the browser proves its work, then signs in as usual", async () => {
     let asked = 0;
     const bodies: Promise<unknown>[] = [];
@@ -270,4 +352,5 @@ try {
 } finally {
   await browser.close();
   await app.close();
+  await liveApp.close();
 }

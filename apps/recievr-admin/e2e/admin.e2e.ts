@@ -11,6 +11,8 @@ import { AesGcmSealer, MemoryControlStore, MemoryRevenueStore, Outflows, Revenue
 import { chromium, type CDPSession, type Page } from "playwright";
 import { buildAdminServer } from "../../../services/recievr-api/src/admin-server.ts";
 import { addOwner, OwnerAuth, OwnerStore, totp, unbase32 } from "../../../services/recievr-api/src/owner.ts";
+import { Accounts, AccountStore } from "../../../services/recievr-api/src/accounts.ts";
+import { pgliteClient } from "../../../services/recievr-api/src/runtime.ts";
 import { harness } from "../../../services/recievr-api/test/harness.ts";
 
 const PORT = 5391;
@@ -60,7 +62,20 @@ const revenueStore = new MemoryRevenueStore();
 await revenueStore.putEarning({ sessionId: "sess_fee_1", merchantId: "m", chain: "arbitrum", token: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", symbol: "USDC", decimals: 6, amount: 645_000n, held: "wallet", from: "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65", at: new Date() });
 await revenueStore.putEarning({ sessionId: "sess_fee_2", merchantId: "m", chain: "arbitrum", token: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", symbol: "USDC", decimals: 6, amount: 1_250_000n, held: "treasury", at: new Date() });
 const revenue = new RevenueService(h.store, revenueStore, { convert: async () => ({ txHash: "0x" }), forward: async () => ({ txHash: "0x" }) } as never, { treasuries: {}, hotWallets: {}, minimumDollars: 100, maxSignerAttempts: 1, now: () => new Date(), id: () => "x", lookup: async () => [] });
-const admin = buildAdminServer({ revenue, outflows, signer, approverSite: { origin: ORIGIN, rpId: "localhost" }, engine: h.engine, payouts: h.payouts, auth, owner, publicUrl: "https://pay.example.com", dist: new URL("../dist", import.meta.url).pathname, alertsOn: true });
+// Live merchant accounts, with one business waiting for a decision.
+const accountStore = new AccountStore(pgliteClient(new PGlite()), new AesGcmSealer([["k1", Buffer.alloc(32, 5)]]), "e2e-accounts-".repeat(4));
+await accountStore.migrate();
+const merchantMail: string[] = []; // approval emails are checked in the account tests; this business has no members
+const accounts = new Accounts(accountStore, { origin: "https://live.example.com", rpID: "live.example.com", rpName: "Recievr" }, { send: async (_to, subject) => void merchantMail.push(subject) }, Date.now, undefined, "live");
+await accountStore.putOrg({
+  id: "org_northwind01",
+  name: "Northwind Audio",
+  mode: "live",
+  review: { status: "submitted", business: { legalName: "Northwind Audio Ltd", country: "GB", website: "https://northwind.example", sells: "Headphones and speakers, shipped in the UK", monthlyVolume: "10k-100k", applicantRole: "Founder" }, submittedAt: new Date().toISOString(), submittedBy: "acct_1", decidedAt: null, decidedBy: null, note: null },
+  projects: [],
+  createdAt: new Date().toISOString(),
+});
+const admin = buildAdminServer({ accounts, revenue, outflows, signer, approverSite: { origin: ORIGIN, rpId: "localhost" }, engine: h.engine, payouts: h.payouts, auth, owner, publicUrl: "https://pay.example.com", dist: new URL("../dist", import.meta.url).pathname, alertsOn: true });
 await admin.listen({ port: PORT, host: "127.0.0.1" });
 
 // some history: one existing project with checkouts
@@ -224,6 +239,18 @@ try {
     await page.getByRole("button", { name: "Approve with passkey" }).click();
     await page.getByText("Nothing waiting").waitFor();
     assert.deepEqual(signerState.decided, [`approve:${held.id}`]);
+  });
+
+  await step("businesses: a business's details, approved with a passkey touch", async () => {
+    await page.getByRole("link", { name: "Businesses" }).first().click();
+    await page.getByRole("heading", { name: "Northwind Audio Ltd" }).waitFor();
+    await page.getByText("United Kingdom").waitFor();
+    await shot(page, "10c-businesses");
+    await page.getByRole("button", { name: "Approve", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Approve" }).click();
+    await page.getByText("Nobody waiting").waitFor();
+    await page.getByRole("cell", { name: /Northwind Audio Ltd/ }).waitFor();
+    assert.equal((await accountStore.org("org_northwind01"))?.review?.status, "approved");
   });
 
   await step("customer reports: what the check found, their words as plain text, closed with a note", async () => {
