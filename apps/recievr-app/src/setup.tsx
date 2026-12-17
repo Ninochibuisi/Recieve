@@ -153,7 +153,7 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
       >
         {step === 0 ? (
           <fieldset className="cases">
-            <legend className="muted">What are you building? This sets up the guide and code samples for you. You can change it later.</legend>
+            <legend className="muted">What are you building?</legend>
             {ORDER.map((k) => (
               <label key={k} className={`case ${f.useCase === k ? "on" : ""}`}>
                 <input type="radio" name="useCase" value={k} checked={f.useCase === k} onChange={() => setF((x) => ({ ...x, useCase: k }))} />
@@ -166,14 +166,14 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
         {step === 1 ? (
           <>
             <Field label="Name">{(id) => <input id={id} className="input" required maxLength={80} value={f.name} onChange={set("name")} placeholder="Northwind Audio" autoFocus />}</Field>
-            <Field label="Website" hint="Shown to customers at checkout, so they know who they're paying. Only this site can open your checkout.">
+            <Field label="Website" hint="Shown at checkout. Only this site can open it.">
               {(id, d) => <input id={id} aria-describedby={d} className="input" required maxLength={253} value={f.domain} onChange={set("domain")} placeholder="northwind.example" inputMode="url" />}
             </Field>
           </>
         ) : null}
         {step === 2 ? (
           <>
-            <p className="muted">Customers pay with the coin they hold. You always receive the one dollar coin you pick here, straight to your own wallet.</p>
+            <p className="muted">Customers pay in any supported coin. You receive this one, straight to your wallet.</p>
             <Field label="Get paid in">
               {(id) => (
                 <select id={id} className="input" value={f.asset} onChange={set("asset")} disabled={!opts}>
@@ -197,12 +197,12 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
                 <label className={`case ${f.payTo === "fresh" ? "on" : ""}`}>
                   <input type="radio" name="payTo" required checked={f.payTo === "fresh"} onChange={() => setF((x) => ({ ...x, payTo: "fresh" }))} />
                   <span className="strong">A new address of yours for every payment (recommended)</span>
-                  <span className="muted small">Nobody who pays you can follow the money to your other sales. Needs your wallet's extended public key, which can only make addresses and can never spend.</span>
+                  <span className="muted small">Keeps your sales private. Needs your extended public key, which can't spend.</span>
                 </label>
                 <label className={`case ${f.payTo === "single" ? "on" : ""}`}>
                   <input type="radio" name="payTo" required checked={f.payTo === "single"} onChange={() => setF((x) => ({ ...x, payTo: "single" }))} />
                   <span className="strong">The one address above, every time</span>
-                  <span className="muted small">Simpler, but anyone who pays you once can look up that address and see all your other payments.</span>
+                  <span className="muted small">Simpler, but payers can see your other payments.</span>
                 </label>
               </fieldset>
             ) : null}
@@ -215,7 +215,7 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
         ) : null}
         {step === 3 ? (
           <>
-            <Field label="Webhook address" hint="Where Recievr tells your server a payment is done. Leave it for now if your server isn't ready: you can change it and send a test from the project page.">
+            <Field label="Webhook address" hint="Where we tell your server a payment is done. You can add it later.">
               {(id, d) => <input id={id} aria-describedby={d} className="input" type="url" maxLength={2048} value={f.webhookUrl} onChange={set("webhookUrl")} placeholder={domain ? `https://${domain}/recievr/webhook` : "https://"} autoFocus />}
             </Field>
             <dl className="facts review">

@@ -147,7 +147,7 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
           <div className="banner tone-test" role="status">
             <div className="grow">
               <p className="strong">Test mode</p>
-              <p>Build and try your integration with test keys and test coins that have no value. Nothing here touches your live account, money or customers.</p>
+              <p>Test keys and test coins only. Your live account is untouched.</p>
             </div>
             <Button kind="ink" onClick={() => void toggleTest(false)}>
               Back to live
@@ -216,7 +216,7 @@ function Banners({ me, refresh, goSecurity }: { me: Me; refresh: () => void; goS
       <div className="banner tone-warn" role="status">
         <div className="grow">
           <p className="strong">Money changes are paused until {when(me.holdUntil)}</p>
-          <p>Your password was reset recently. As a precaution, keys, payout addresses and payouts stay paused for 24 hours. Everything else works as normal.</p>
+          <p>Keys, payout addresses and payouts unlock 24 hours after a password reset.</p>
         </div>
       </div>
     );
@@ -277,7 +277,7 @@ function Projects({ org, goLive }: { org: OrgRef; goLive: () => void }) {
       <div className="row between">
         <div>
           <h1 className="h1">Projects</h1>
-          <p className="muted">{isLive ? "Each project is a shop or app that takes real payments, with its own live keys." : "Each project is a shop or app that takes payments, with its own keys. Everything here is in test mode: no real money moves."}</p>
+          <p className="muted">{isLive ? "One project per shop or app, each with its own keys." : "Test projects. No real money moves."}</p>
         </div>
         {canMake && list && list.length > 0 ? (
           <Button kind="ink" onClick={() => setAdding(true)}>
@@ -298,7 +298,7 @@ function Projects({ org, goLive }: { org: OrgRef; goLive: () => void }) {
       ) : list && list.length === 0 ? (
         <div className="panel empty">
           <p className="h2">Your first {kind} project</p>
-          <p className="muted">{isLive ? "Name your shop, say where its payouts should go, and you'll get live keys." : "Name your shop, say where its payouts should go, and you'll get test keys to start taking test payments."}</p>
+          <p className="muted">{isLive ? "Name it, set your payout wallet, get live keys." : "Name it, set a wallet, get test keys."}</p>
           {canMake ? (
             <Button kind="ink" onClick={() => setAdding(true)}>
               Create a {kind} project
@@ -566,7 +566,7 @@ function Security({ me, refresh, onOut }: { me: Me; refresh: () => void; onOut: 
       <Problem error={error} />
       <PasswordCard me={me} refresh={refresh} Card={Card} />
       <AuthenticatorCard me={me} refresh={refresh} Card={Card} />
-      <Card title="Passkeys" note={me.passkeys.length ? "Sign in with any of these. Keep at least two, on different devices." : "Recommended. Sign in with your face, fingerprint or device PIN instead of typing anything."}>
+      <Card title="Passkeys" note={me.passkeys.length ? "Sign in with any of these. Keep at least two, on different devices." : "Recommended. Sign in with your face, fingerprint or device PIN."}>
         <ul className="rows">
           {me.passkeys.map((p) => (
             <li key={p.id} className="row between">
@@ -590,7 +590,7 @@ function Security({ me, refresh, onOut }: { me: Me; refresh: () => void; onOut: 
         </Button>
       </Card>
 
-      <Card title="Recovery codes" note={`${me.recoveryCodesLeft} of 10 left. If you lose your phone or every passkey, one of these and your email get you back in.`}>
+      <Card title="Recovery codes" note={`${me.recoveryCodesLeft} of 10 left. Use one with your email if you lose your devices.`}>
         {codes ? <CodeSheet codes={codes} /> : null}
         <Button kind="soft" busy={busy === "codes"} onClick={() => confirm("Make new recovery codes? The old ones stop working.") && void run("codes", async () => (setCodes((await api.newRecoveryCodes(await api.proof())).codes), refresh()), "Couldn't make new codes.")}>
           Make new codes

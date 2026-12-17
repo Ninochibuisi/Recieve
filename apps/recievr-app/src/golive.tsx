@@ -38,72 +38,7 @@ function countries(): { code: string; name: string }[] {
 }
 
 export function GoLive({ org, goProjects }: { org: OrgRef; goProjects: () => void }) {
-  return site.mode === "live" ? <LiveReview org={org} goProjects={goProjects} /> : <TestProgress org={org} />;
-}
-
-/* ---------- test dashboard ---------- */
-
-function TestProgress({ org }: { org: OrgRef }) {
-  const [state, setState] = useState<{ projects: number; webhook: boolean; paid: boolean } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    (async () => {
-      const list = await api.projects(org.id);
-      const details = await Promise.all(list.slice(0, 20).map((p) => api.project(org.id, p.id)));
-      setState({
-        projects: list.length,
-        webhook: list.some((p) => !!p.webhookCheckedAt),
-        paid: details.some((d) => d.sessions.some((s) => ["paid", "converting", "forwarding", "settled"].includes(s.state))),
-      });
-    })().catch((e) => setError(errText(e, "Couldn't load your progress.")));
-  }, [org.id]);
-  const steps = [
-    { done: !!state && state.projects > 0, title: "Make a test project", line: "From Projects. It gives you test keys." },
-    { done: !!state?.webhook, title: "Check your webhook", line: "Send test event on the project page, and see your server take it." },
-    { done: !!state?.paid, title: "Finish a test payment", line: "Start a checkout from your server and pay it in test mode." },
-  ];
-  return (
-    <section className="stack">
-      <div>
-        <h1 className="h1">Go live</h1>
-        <p className="muted">Real payments run on a separate live dashboard with its own sign-in, so nothing in test can ever reach real money. Get your integration working here first.</p>
-      </div>
-      <Problem error={error} />
-      <div className="panel setup">
-        <ol className="checks">
-          {steps.map((s, i) => (
-            <li key={s.title} className={s.done ? "done" : ""}>
-              <span className="check-mark" aria-hidden>
-                {s.done ? "✓" : i + 1}
-              </span>
-              <div className="grow stack-sm">
-                <p className="strong">{s.title}</p>
-                <p className="muted small">{s.line}</p>
-              </div>
-            </li>
-          ))}
-          <li>
-            <span className="check-mark" aria-hidden>
-              4
-            </span>
-            <div className="grow stack-sm">
-              <p className="strong">Open your live account and send your business details</p>
-              <p className="muted small">Sign up on the live dashboard with the same email. Tell us who you are and what you sell. We check every business, usually within two working days, and email you when you can take real payments.</p>
-              {site.other ? (
-                <div className="row">
-                  <a className="btn btn-ink btn-sm" href={`${site.other}/signup`}>
-                    <span>Open the live dashboard</span>
-                  </a>
-                </div>
-              ) : (
-                <p className="muted small">The live dashboard isn't open yet. Ask us for its address.</p>
-              )}
-            </div>
-          </li>
-        </ol>
-      </div>
-    </section>
-  );
+  return <LiveReview org={org} goProjects={goProjects} />;
 }
 
 /* ---------- live dashboard ---------- */
@@ -150,7 +85,7 @@ function LiveReview({ org, goProjects }: { org: OrgRef; goProjects: () => void }
     <section className="stack">
       <div>
         <h1 className="h1">{status === "approved" ? "Your business" : "Go live"}</h1>
-        <p className="muted">We check every business before it takes real payments. It protects your customers, and it's what lets us keep payments flowing for everyone.</p>
+        <p className="muted">We review every business before its first real payment, usually within two working days.</p>
       </div>
       {status === "submitted" ? (
         <div className="notice tone-wait" role="status">
