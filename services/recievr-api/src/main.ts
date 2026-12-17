@@ -315,6 +315,7 @@ async function main() {
   // Onboarding over HTTP is off unless asked for: projects are added with the CLI (pnpm recievr projects add).
   const adminToken = !cfg.allowOnboarding ? null : (process.env.RECIEVR_ADMIN_TOKEN ?? (cfg.production ? null : randomBytes(24).toString("base64url")));
   const app = buildServer({
+    ...(cfg.aml.countryHeader ? { geo: { header: cfg.aml.countryHeader, blocked: cfg.aml.blockedCountries } } : {}),
     // Ready to take traffic: the database answers and this process's loop is alive. A load balancer stops sending to it otherwise.
     ready: async () => {
       const problems: string[] = [];

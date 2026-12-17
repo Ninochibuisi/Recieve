@@ -109,10 +109,10 @@ export function SignInSecondStep({ first, email, onIn, onBack }: { first: SignIn
     >
       <p className="muted">
         {auth ? (
-          "Enter the 6-digit code from your authenticator app. Lost your phone? A recovery code works here too."
+          "Enter the code from your authenticator app, or a recovery code."
         ) : (
           <>
-            {step.sent ?? <>We emailed a code and a sign-in link to <strong>{email}</strong>.</>} Enter the code here, or tap the link in the email.
+            Enter the code sent to <strong>{email}</strong>, or open the link in that email.
           </>
         )}
       </p>
@@ -194,7 +194,7 @@ export function ResetPassword({ email: start, onDone }: { email: string; onDone:
     <form className="stack" onSubmit={(e) => (e.preventDefault(), void run(async () => setDone((await api.reset(email.trim(), code.trim(), password, authCode.trim())).lockedUntil), "Couldn't reset the password."))}>
       <p className="muted">{sent}</p>
       <Field label="Code from the email">{(id) => <input id={id} className="input code-input num" inputMode="numeric" autoComplete="one-time-code" maxLength={7} required value={code} onChange={(e) => setCode(e.target.value)} placeholder="000000" autoFocus />}</Field>
-      <Field label="New password" hint="At least 10 characters. A few unrelated words together work well.">
+      <Field label="New password" hint="At least 10 characters.">
         {(id, d) => <input id={id} aria-describedby={d} className="input" type="password" autoComplete="new-password" required minLength={10} maxLength={128} value={password} onChange={(e) => setPassword(e.target.value)} />}
       </Field>
       <Field label="Authenticator code" hint="Only if you added an authenticator app.">
@@ -259,7 +259,7 @@ export function PasswordCard({ me, refresh, Card }: { me: Me; refresh: () => voi
       <Problem error={error} />
       {open ? (
         <form className="stack" onSubmit={(e) => (e.preventDefault(), void save(password))}>
-          <Field label={me.password ? "New password" : "Password"} hint="At least 10 characters. A few unrelated words together work well.">
+          <Field label={me.password ? "New password" : "Password"} hint="At least 10 characters.">
             {(id, d) => <input id={id} aria-describedby={d} className="input" type="password" autoComplete="new-password" required minLength={10} maxLength={128} value={password} onChange={(e) => setPassword(e.target.value)} autoFocus />}
           </Field>
           <div className="row wrap">
@@ -308,7 +308,7 @@ export function AuthenticatorCard({ me, refresh, Card }: { me: Me; refresh: () =
       <Problem error={error} />
       {setup ? (
         <form className="stack" onSubmit={(e) => (e.preventDefault(), void run(async () => (await api.totpFinish(code.trim()), setSetup(null), setCode(""), refresh()), "Couldn't check the code."))}>
-          <p className="muted small">Scan this with your authenticator app, then enter the 6-digit code it shows.</p>
+          <p className="muted small">Scan, then enter the code shown.</p>
           <Qr text={setup.otpauth} />
           <div className="secret">
             <div className="row between">

@@ -59,8 +59,15 @@ const confirmByEmail = async (page: Page, email: string) => {
   await c.getByLabel("Code").fill(codeFor(email));
   await c.getByRole("button", { name: "Confirm" }).click();
 };
+let current: Page | null = null;
 const step = async (name: string, fn: () => Promise<void>) => {
-  await fn();
+  try {
+    await fn();
+  } catch (e) {
+    // What the page showed when the step failed, for the log.
+    if (current) console.error(`page at failure: ${current.url()}\n${(await current.locator("main").innerText().catch(() => "")).slice(0, 800)}`);
+    throw e;
+  }
   passed++;
   console.log(`ok   ${name}`);
 };
@@ -85,6 +92,7 @@ let firstKey = "";
 try {
   const ctx = await browser.newContext({ viewport: { width: 1360, height: 900 }, deviceScaleFactor: SHOTS ? 2 : 1 });
   const page = await ctx.newPage();
+  current = page;
   // 401s and 403s from deliberately refused steps are expected; anything else is a problem
   page.on("console", (m) => m.type() === "error" && !/status of (40[13]|428)/.test(m.text()) && problems.push(`console: ${m.text()}`));
   page.on("pageerror", (e) => problems.push(`page: ${e.message}`));
@@ -216,7 +224,7 @@ try {
 
   await step("recovery starts a 72-hour wait, and the emailed link cancels it", async () => {
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
-    await page.getByRole("link", { name: "Recover your account" }).click();
+    await page.getByRole("link", { name: "Lost access" }).click();
     await page.getByRole("heading", { name: "Recover your account" }).waitFor();
     await page.getByRole("button", { name: "Email me a code" }).click();
     await page.getByLabel("Code from the email").fill(codeFor(ME));
@@ -425,6 +433,7 @@ try {
     await page.getByRole("button", { name: "Turn off" }).waitFor();
     assert.ok((await store.byEmail(PW))?.totp, "saved on the account");
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await page.getByRole("heading", { name: "Sign in" }).waitFor();
     await page.getByLabel("Email").fill(ME);
     await page.getByLabel("Password", { exact: true }).fill(PASS);
     await page.getByRole("button", { name: "Sign in", exact: true }).click();

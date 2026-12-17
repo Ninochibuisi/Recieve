@@ -53,6 +53,11 @@ export type ServerDeps = {
    * don't exist at all.
    */
   sandbox?: SandboxSimulator;
+  /**
+   * Blocked countries for customers, read from the edge's country header (for example cf-ipcountry).
+   * Without a header name nothing is read, and the country the customer gives is still checked.
+   */
+  geo?: { header: string; blocked: readonly string[] };
 };
 
 /** What the customer's wallet sends: exact allowances first (never unlimited), then the payment. */
@@ -192,6 +197,10 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       return reply.code(429).send({ error: { code: "RATE_LIMITED", message: "too many requests" } });
     }
     const origin = req.headers.origin;
+    if (checkoutRoute(req.url) && deps.geo) {
+      const c = String(req.headers[deps.geo.header] ?? "").toUpperCase();
+      if (c && deps.geo.blocked.includes(c)) return reply.code(451).send({ error: { code: "FORBIDDEN", message: "Payments aren't available in your region." } });
+    }
     if (checkoutRoute(req.url)) {
       if (origin === deps.checkoutOrigin) {
         reply.header("access-control-allow-origin", origin);
@@ -343,7 +352,14 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       ...(v.poweredBy && v.receiptInvite ? { receiptInvite: true } : {}),
       // Emailed receipts: offered with the exact promise the customer agrees to.
       ...(v.receipts ? { receipts: { consent: RECEIPT_CONSENT, ...(v.receipt ? { requested: v.receipt } : {}) } } : {}),
+      ...(v.payerDetails ? { payerDetails: v.payerDetails } : {}),
     };
+  });
+
+  app.post("/v1/checkout/payer", { schema: { body: S.obj({ name: { type: "string", minLength: 1, maxLength: 100 }, country: { type: "string", minLength: 2, maxLength: 2 } }, ["name", "country"]) } }, async (req) => {
+    const b = req.body as { name: string; country: string };
+    const v = await deps.engine.setPayer(checkoutToken(req), b);
+    return { payerDetails: v.payerDetails ?? "given" };
   });
 
   app.post("/v1/checkout/quote", { schema: { body: S.obj({ option_id: { type: "string", maxLength: 120 }, mode: { type: "string", enum: ["wallet", "deposit"] } }, ["option_id", "mode"]) } }, async (req) => {

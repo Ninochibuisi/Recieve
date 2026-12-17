@@ -50,6 +50,8 @@ export type SessionView = {
   testMode?: boolean;
   /** This checkout can email a receipt, on the customer's agreement to `consent`, shown word for word. */
   receipts?: { consent: string; requested?: ReceiptStatus };
+  /** A payment this size asks for the customer's name and country before a token is picked. */
+  payerDetails?: "needed" | "given";
 };
 
 /** Where the customer's receipt goes (masked) and how far it got. */
@@ -112,6 +114,8 @@ export interface CheckoutApi {
   report(input: ReportInput): Promise<ReportAnswer>;
   /** Asks for an emailed receipt. `consent` must be true: the customer ticked the box. */
   emailReceipt(email: string, consent: true): Promise<ReceiptStatus>;
+  /** The customer's name and country, for payments of $1,000 or more. */
+  setPayer(name: string, country: string): Promise<void>;
   /** One rating, after paying. */
   feedback(rating: number, comment?: string): Promise<void>;
   /** Wallet mode: any token, by contract address. */

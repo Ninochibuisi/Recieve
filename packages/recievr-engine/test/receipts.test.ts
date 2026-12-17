@@ -119,3 +119,21 @@ test("without a mail setup, receipts aren't offered", async () => {
   assert.equal((await w.engine.checkout(c.client_token)).receipts, undefined);
   await assert.rejects(w.engine.requestReceipt(c.client_token, { email: "alex@example.com", consent: true }), (e) => e instanceof EngineError && e.code === "INVALID_REQUEST");
 });
+
+test("$1,000 or more: the customer gives a name and country before picking a token; sanctioned countries can't pay", async () => {
+  const w = await sandboxWorld();
+  const p = await w.project();
+  const small = await w.engine.createSession(p.apiKey, { amount_cents: 99_999, reference: "Small" }, "idem-payer-small-1");
+  assert.equal((await w.engine.checkout(small.client_token)).payerDetails, undefined);
+  const big = await w.engine.createSession(p.apiKey, { amount_cents: 100_000, reference: "Big" }, "idem-payer-big-001");
+  assert.equal((await w.engine.checkout(big.client_token)).payerDetails, "needed");
+  await assert.rejects(w.engine.quote(big.client_token, { chain: "arbitrum", token: usdc.address, mode: "wallet" }), (e) => e instanceof EngineError && e.code === "QUOTE_REFUSED");
+  await assert.rejects(w.engine.setPayer(big.client_token, { name: "A", country: "GB" }), (e) => e instanceof EngineError && e.code === "INVALID_REQUEST");
+  await assert.rejects(w.engine.setPayer(big.client_token, { name: "Alex Doe", country: "IR" }), (e) => e instanceof EngineError && e.code === "FORBIDDEN");
+  const v = await w.engine.setPayer(big.client_token, { name: "  Alex   Doe ", country: "gb" });
+  assert.equal(v.payerDetails, "given");
+  const q = await w.engine.quote(big.client_token, { chain: "arbitrum", token: usdc.address, mode: "deposit" });
+  assert.ok(q.quote);
+  const stored = await w.store.getSession(big.id);
+  assert.deepEqual([stored!.value.payer?.name, stored!.value.payer?.country], ["Alex Doe", "GB"]);
+});

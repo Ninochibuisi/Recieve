@@ -836,3 +836,106 @@ test("test mode: the live dashboard reaches the person's test projects through a
     await testApp.close();
   }
 });
+
+/* ---------- PEN: sign-in and sign-up attacked ---------- */
+
+test("PEN: emailed sign-in codes can't be guessed across many sign-ins or many networks", async () => {
+  const t = await setup();
+  await signupPw(t, "gus@northwind.example", "harbour cedar pebble 5");
+  let refused = 0;
+  for (let i = 0; i < 6; i++) {
+    const ip = `10.9.${i}.1`;
+    const p = (await t.post("/app/api/signin/password", { email: "gus@northwind.example", password: "harbour cedar pebble 5" }, "", ip)).json() as { flow: string };
+    for (let j = 0; j < 3; j++) {
+      const r = await t.post("/app/api/signin/code", { flow: p.flow, code: String(100000 + i * 10 + j) }, "", ip);
+      if (r.statusCode === 429) refused++;
+    }
+  }
+  assert.ok(refused > 0, "the account stops taking guesses after 10 wrong codes, wherever they come from");
+  // even the right code is refused while the limit holds
+  const p = (await t.post("/app/api/signin/password", { email: "gus@northwind.example", password: "harbour cedar pebble 5" }, "", "10.9.99.1")).json() as { flow: string };
+  assert.equal((await t.post("/app/api/signin/code", { flow: p.flow, code: t.lastCode("gus@northwind.example") }, "", "10.9.99.1")).statusCode, 429);
+  t.tick(LIMITS.wrongCodeWindowMs + 1000);
+  const p2 = (await t.post("/app/api/signin/password", { email: "gus@northwind.example", password: "harbour cedar pebble 5" }, "", "10.9.99.2")).json() as { flow: string };
+  assert.equal((await t.post("/app/api/signin/code", { flow: p2.flow, code: t.lastCode("gus@northwind.example") }, "", "10.9.99.2")).statusCode, 200);
+});
+
+test("PEN: a sign-in's code only finishes that sign-in; codes, links and flows can't cross accounts", async () => {
+  const t = await setup();
+  await signupPw(t, "hal@northwind.example", "harbour cedar pebble 5");
+  await signupPw(t, "ivy@northwind.example", "copper meadow violin 7");
+  const h = (await t.post("/app/api/signin/password", { email: "hal@northwind.example", password: "harbour cedar pebble 5" })).json() as { flow: string };
+  const i = (await t.post("/app/api/signin/password", { email: "ivy@northwind.example", password: "copper meadow violin 7" })).json() as { flow: string };
+  const ivyCode = t.lastCode("ivy@northwind.example");
+  assert.equal((await t.post("/app/api/signin/code", { flow: h.flow, code: ivyCode })).statusCode, 401, "ivy's code doesn't open hal's sign-in");
+  // a made-up flow, an empty one and a passkey step that doesn't exist
+  assert.equal((await t.post("/app/api/signin/code", { flow: "00000000-0000-0000-0000-000000000000", code: "123456" })).statusCode, 401);
+  assert.equal((await t.post("/app/api/signin/passkey", { flow: i.flow, response: { id: "x", rawId: "x", type: "public-key", response: {} } })).statusCode, 401, "an email step isn't a passkey step");
+  assert.equal((await t.post("/app/api/signin/email-instead", { flow: i.flow })).statusCode, 401, "email-instead only from a passkey step");
+  assert.equal((await t.post("/app/api/signin/link", { link: "A".repeat(43) })).statusCode, 401);
+});
+
+test("PEN: a session can't guess its way to a confirmation, and the last way in can't be removed", async () => {
+  const t = await setup();
+  const s = await signupPw(t, "joy@northwind.example", "harbour cedar pebble 5");
+  let limited = false;
+  for (let i = 0; i < 12; i++) {
+    const r = await t.post("/app/api/step-up/code", { method: "email", code: String(200000 + i) }, s.cookie);
+    if (r.statusCode === 429) limited = true;
+  }
+  assert.ok(limited, "wrong confirmation codes are limited per account");
+  const t2 = await setup();
+  const pkUser = await t2.signup("kit@northwind.example");
+  const me = (await t2.get("/app/api/me", pkUser.cookie)).json() as { passkeys: { id: string }[] };
+  const r = await t2.post("/app/api/security/passkeys/remove", { id: me.passkeys[0]!.id, proof: await t2.proof(pkUser.cookie, pkUser.pk) }, pkUser.cookie);
+  assert.equal(r.statusCode, 400, "a passkey-only account keeps its only passkey");
+  const t3 = await setup();
+  const pw = await signupPw(t3, "lea@northwind.example", "harbour cedar pebble 5");
+  const removing = await t3.post("/app/api/security/password", { password: null, proof: await emailProof(t3, pw.cookie) }, pw.cookie);
+  assert.equal(removing.statusCode, 400, "a password-only account keeps its password");
+});
+
+test("PEN: the new sign-in routes refuse other sites, and never say whether an address has an account", async () => {
+  const t = await setup();
+  await signupPw(t, "max@northwind.example", "harbour cedar pebble 5");
+  for (const url of ["/app/api/signin/password", "/app/api/signin/code", "/app/api/signin/link", "/app/api/signin/passkey", "/app/api/signin/email-instead", "/app/api/signup/password", "/app/api/reset/code", "/app/api/reset", "/app/api/step-up/code", "/app/api/security/password"]) {
+    const evil = await t.app.inject({ method: "POST", url, payload: {}, headers: { origin: "https://evil.example", "x-recievr-app": "1" } });
+    assert.equal(evil.statusCode, 403, url);
+    const noHeader = await t.app.inject({ method: "POST", url, payload: {}, headers: { origin: ORIGIN } });
+    assert.equal(noHeader.statusCode, 403, url);
+  }
+  const a = await t.post("/app/api/reset/code", { email: "max@northwind.example" });
+  const b = await t.post("/app/api/reset/code", { email: "nobody@northwind.example" });
+  assert.equal(a.body, b.body);
+  const w1 = await t.post("/app/api/signin/password", { email: "max@northwind.example", password: "wrong wrong wrong" }, "", "10.7.0.1");
+  const w2 = await t.post("/app/api/signin/password", { email: "nobody@northwind.example", password: "wrong wrong wrong" }, "", "10.7.0.2");
+  assert.equal(w1.body, w2.body);
+  assert.equal(w1.statusCode, w2.statusCode);
+  // stored passwords are slow hashes, never the password
+  const acct = await t.store.byEmail("max@northwind.example");
+  assert.match(acct!.password!, /^s1\$[A-Za-z0-9_-]{22}\$[A-Za-z0-9_-]{43}$/);
+  const raw = await t.db.query<{ sealed: string }>("select sealed from recievr_accounts");
+  assert.ok(raw.rows.every((r) => !r.sealed.includes("harbour")));
+});
+
+test("PEN: password guessing slows down per network and per address, and a reset can't be locked by strangers", async () => {
+  const t = await setup();
+  await signupPw(t, "ned@northwind.example", "harbour cedar pebble 5");
+  let slowed = false;
+  for (let i = 0; i < 12; i++) {
+    const r = await t.post("/app/api/signin/password", { email: "ned@northwind.example", password: `guess number ${i} x` }, "", "10.6.0.1");
+    if (r.statusCode === 429) slowed = true;
+  }
+  assert.ok(slowed, "repeated wrong passwords are slowed");
+  // the owner, from the network they signed up on, still gets in
+  const p = await t.post("/app/api/signin/password", { email: "ned@northwind.example", password: "harbour cedar pebble 5" }, "", "10.0.0.1");
+  assert.equal(p.statusCode, 200, p.body);
+  // a stranger sending wrong reset codes doesn't use up the owner's code allowance
+  for (let i = 0; i < 12; i++) await t.post("/app/api/reset", { email: "ned@northwind.example", code: "000000", password: "silver orchard kettle 9" }, "", `10.4.${i}.1`);
+  const flow = (p.json() as { flow: string }).flow;
+  assert.equal((await t.post("/app/api/signin/code", { flow, code: t.lastCode("ned@northwind.example") }, "", "10.0.0.1")).statusCode, 200);
+  // a guesser spread across new networks is slowed at the address
+  let spread = false;
+  for (let i = 0; i < 10; i++) if ((await t.post("/app/api/signin/password", { email: "ned@northwind.example", password: `spread ${i} guess x` }, "", `10.3.${i}.1`)).statusCode === 429) spread = true;
+  assert.ok(spread, "many networks guessing one address are slowed");
+});

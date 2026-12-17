@@ -198,6 +198,13 @@ export type EngineConfig = {
   stableSwapToleranceBps: number;
   /** Live projects must give an xpub for fresh payout addresses, or opt in to a single address explicitly. */
   privatePayoutsByDefault: boolean;
+  /**
+   * Checkouts at or above this many cents ask the customer for their name and country before a token can be
+   * picked, as money laundering rules expect for one-off payments of $1,000 or more. 0 turns it off.
+   */
+  payerDetailsCents: number;
+  /** Countries (two letters) whose customers can't pay: the comprehensively sanctioned ones by default. */
+  blockedCountries: readonly string[];
   maxPriceImpactBps: number;
   walletQuoteSeconds: number;
   depositQuoteSeconds: number;
@@ -257,6 +264,8 @@ export const DEFAULT_CONFIG: Omit<EngineConfig, "pepper" | "checkoutBase" | "rou
   slippageBps: 50,
   stableSwapToleranceBps: 30,
   privatePayoutsByDefault: true,
+  payerDetailsCents: 100_000,
+  blockedCountries: ["CU", "IR", "KP", "SY"],
   maxPriceImpactBps: 100,
   walletQuoteSeconds: 120,
   depositQuoteSeconds: 900,
@@ -375,6 +384,8 @@ export type Session = {
   feedback?: Feedback;
   /** The customer asked for an emailed receipt. The address is kept only until it is sent. */
   receipt?: SessionReceipt;
+  /** Who paid, for payments at or above `payerDetailsCents`. Kept with the payment record. */
+  payer?: { name: string; country: string; at: string };
 };
 
 /** A report a person still has to look at. */
@@ -420,6 +431,8 @@ export type CheckoutView = {
   receipts?: boolean;
   /** The customer asked for one: where it goes (masked) and how far it got. */
   receipt?: { to: string; status: "waiting" | "queued" | "sent" | "failed" };
+  /** A payment this size asks for the customer's name and country first. */
+  payerDetails?: "needed" | "given";
 };
 
 /* ------------------------------------------------------------------ */
@@ -888,6 +901,7 @@ export class RecievrEngine {
       const received = s.receivedCents ?? 0;
       view.short = { receivedCents: received, missingCents: Math.max(0, s.amountCents - received) };
     }
+    if (this.cfg.payerDetailsCents > 0 && s.amountCents >= this.cfg.payerDetailsCents) view.payerDetails = s.payer ? "given" : "needed";
     if (this.ports.receipts) view.receipts = true;
     if (s.receipt) view.receipt = { to: s.receipt.masked, status: s.receipt.sentAt ? "sent" : s.receipt.failedAt ? "failed" : s.receipt.queuedAt ? "queued" : "waiting" };
     return view;
@@ -907,6 +921,7 @@ export class RecievrEngine {
     if (s.state !== "open" && s.state !== "awaiting_payment") throw new EngineError("SESSION_CLOSED", "this checkout can no longer change token");
     if (now >= s.expiresAt) throw new EngineError("SESSION_CLOSED", "this checkout has expired");
     if (s.deposits.length > 0 || s.routerEvents.length > 0) throw new EngineError("SESSION_CLOSED", "a payment has already been seen for this checkout");
+    if (this.cfg.payerDetailsCents > 0 && s.amountCents >= this.cfg.payerDetailsCents && !s.payer) throw new EngineError("QUOTE_REFUSED", "For a payment this size, add your name and country first.");
 
     const c = CHAINS[pick.chain];
     if (!c) throw new EngineError("INVALID_REQUEST", "unknown network");
@@ -1136,6 +1151,24 @@ export class RecievrEngine {
    * Before the payment is final the address waits in the session; once it is
    * final (or straight away, if it already is) the receipt is queued.
    */
+  /** The customer's name and country, for payments at or above `payerDetailsCents`. */
+  async setPayer(clientToken: string, input: { name: string; country: string }): Promise<CheckoutView> {
+    const id = await this.sessionIdByToken(clientToken);
+    this.limit(`payer:${id}`, RECEIPT_LIMITS);
+    const name = String(input.name ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim();
+    const country = String(input.country ?? "").trim().toUpperCase();
+    if (name.length < 2 || name.length > 100 || !/\p{L}/u.test(name)) throw new EngineError("INVALID_REQUEST", "Enter your full name.");
+    if (!/^[A-Z]{2}$/.test(country)) throw new EngineError("INVALID_REQUEST", "Pick your country.");
+    if (this.cfg.blockedCountries.includes(country)) throw new EngineError("FORBIDDEN", "We can't take payments from this country.");
+    const s = await this.mutate(id, (s) => {
+      if (s.state !== "open" && s.state !== "awaiting_payment") throw new EngineError("SESSION_CLOSED", "This checkout can no longer change.");
+      if (s.deposits.length > 0 || s.routerEvents.length > 0) throw new EngineError("SESSION_CLOSED", "A payment has already been seen for this checkout.");
+      s.payer = { name, country, at: this.ports.clock.now().toISOString() };
+    });
+    if (!s) throw new EngineError("NOT_FOUND", "checkout not found");
+    return this.view(s);
+  }
+
   async requestReceipt(clientToken: string, input: { email: string; consent: boolean }): Promise<CheckoutView> {
     const id = await this.sessionIdByToken(clientToken);
     if (!this.ports.receipts) throw new EngineError("INVALID_REQUEST", "Emailed receipts aren't available for this payment.");

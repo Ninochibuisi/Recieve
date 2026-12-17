@@ -438,6 +438,9 @@ export const LIMITS = Object.freeze({
   approverWaitMs: 24 * HOUR,
   maxPasskeys: 10,
   signInMs: 10 * MIN,
+  /** Wrong sign-in, confirmation or authenticator codes an account can take in this window, from anywhere. */
+  wrongCodesPerAccount: 10,
+  wrongCodeWindowMs: 6 * HOUR,
   holdAfterResetMs: 24 * HOUR,
   maxProjectsPerOrg: 20,
 });
@@ -792,6 +795,18 @@ export class Accounts {
     return { token: await this.startSession(fresh, "full"), account: fresh };
   }
 
+  /* ----- guessable codes: a limit per account, whatever network the guesses come from ----- */
+
+  private async wrongCodes(accountId: string): Promise<number> {
+    return (await this.store.kvGet<number>(`cf:${this.store.tag(accountId)}`, this.now())) ?? 0;
+  }
+  private async wrongCode(accountId: string) {
+    await this.store.kvPut(`cf:${this.store.tag(accountId)}`, (await this.wrongCodes(accountId)) + 1, this.now() + LIMITS.wrongCodeWindowMs);
+  }
+  private tooManyWrong(): No {
+    return no("Too many wrong codes on this account. Try again in a few hours, or reset your password.", 429, "RATE_LIMITED", LIMITS.wrongCodeWindowMs);
+  }
+
   /* ----- sign-in without a passkey ----- */
 
   private async newSignIn(x: SignIn): Promise<string> {
@@ -822,15 +837,18 @@ export class Accounts {
   /** Email and password. Then an authenticator code if the account has one, otherwise an emailed code or link. */
   async signInPassword(ip: string, emailIn: unknown, password: unknown): Promise<SignInStep | No> {
     const email = normalizeEmail(String(emailIn ?? ""));
-    const account = `pw:${this.store.tag(email)}`;
+    const a = validEmail(email) ? await this.store.byEmail(email) : null;
+    // Guesses at one address from many networks slow that address down, except from networks the
+    // account has signed in from before: a stranger can't lock the owner out of their own sign-in.
+    const known = !!a && a.networks.includes(this.store.tag(`net:${networkOf(ip)}`));
+    const account = known ? undefined : `pw:${this.store.tag(email)}`;
     const g = await this.gate(ip, account);
     if (g) return g;
-    const a = validEmail(email) ? await this.store.byEmail(email) : null;
     // The hash always runs, so an unknown address takes as long as a wrong password.
     const right = await checkPassword(a?.password, typeof password === "string" ? password.slice(0, 128) : "");
     if (!a || !a.password || !right) {
       await this.guard.failed(ip, account);
-      return no("That email and password don't match. If you signed up with a passkey or emailed links, use that instead.", 401, "UNAUTHORIZED");
+      return no("That email and password don't match.", 401, "UNAUTHORIZED");
     }
     await this.guard.succeeded(ip, account);
     const expires = this.now() + LIMITS.signInMs;
@@ -884,6 +902,7 @@ export class Accounts {
     const x = id ? await this.store.kvTake<SignIn>(`signin:${id}`, this.now()) : null;
     if (!x) return no("This sign-in has expired. Start again.", 401, "UNAUTHORIZED");
     const a = x.accountId ? await this.store.byId(x.accountId) : null;
+    if (a && (await this.wrongCodes(a.id)) >= LIMITS.wrongCodesPerAccount) return this.tooManyWrong();
     const code = String(codeIn ?? "").replace(/\s/g, "");
     let right = false;
     let used: Partial<Account> = {};
@@ -905,6 +924,7 @@ export class Accounts {
     }
     if (!a || !right) {
       await this.guard.failed(ip, account);
+      if (a) await this.wrongCode(a.id);
       if (x.tries + 1 < LIMITS.codeTries) await this.store.kvPut(`signin:${id}`, { ...x, tries: x.tries + 1 }, x.expires);
       return no(x.step === "email" ? "That code isn't right, or it has expired. Check the newest email." : "That code isn't right. Check the time on your phone, or use a recovery code.", 401, "UNAUTHORIZED");
     }
@@ -957,10 +977,13 @@ export class Accounts {
     if (p) return no(p);
     const a = validEmail(email) ? await this.store.byEmail(email) : null;
     const codeOk = validEmail(email) ? await this.checkCode(email, "reset", String(code ?? "")) : false;
+    if (a?.totp && (await this.wrongCodes(a.id)) >= LIMITS.wrongCodesPerAccount) return this.tooManyWrong();
     const step = a?.totp ? matchTotp(unbase32(a.totp.secret), String(authCode ?? ""), this.now()) : null;
     const authOk = !a?.totp || (step !== null && step > a.totp.lastStep);
     if (!a || !a.password || !codeOk || !authOk) {
       await this.guard.failed(ip, account);
+      // Only a wrong authenticator code after a right emailed one counts: nobody without the inbox can lock this.
+      if (a && codeOk) await this.wrongCode(a.id);
       return no(a?.totp && codeOk ? "Enter the code from your authenticator app too." : "That code isn't right, or it has expired.", 401, "UNAUTHORIZED");
     }
     await this.guard.succeeded(ip, account);
@@ -1098,9 +1121,13 @@ export class Accounts {
     const a = await this.store.byId(s.accountId);
     if (!a) return no("Sign in again.", 401, "UNAUTHORIZED");
     const code = String(codeIn ?? "").replace(/\s/g, "");
+    if (await this.wrongCodes(a.id) >= LIMITS.wrongCodesPerAccount) return this.tooManyWrong();
     if (method === "authenticator" && a.totp) {
       const step = matchTotp(unbase32(a.totp.secret), code, this.now());
-      if (step === null || step <= a.totp.lastStep) return no("That code isn't right. Check the time on your phone.", 401, "UNAUTHORIZED");
+      if (step === null || step <= a.totp.lastStep) {
+        await this.wrongCode(a.id);
+        return no("That code isn't right. Check the time on your phone.", 401, "UNAUTHORIZED");
+      }
       await this.store.put({ ...a, totp: { ...a.totp, lastStep: step } });
       return { proof: await this.newProof(t!) };
     }
@@ -1109,6 +1136,7 @@ export class Accounts {
       const c = await this.store.kvTake<Code>(k, this.now());
       const ok = !!c && /^\d{6}$/.test(code) && same(c.hash, this.store.tag(`confirm:${t}:${code}`));
       if (!ok) {
+        await this.wrongCode(a.id);
         if (c && c.tries + 1 < LIMITS.codeTries) await this.store.kvPut(k, { ...c, tries: c.tries + 1 }, c.expires);
         return no("That code isn't right, or it has expired.", 401, "UNAUTHORIZED");
       }
@@ -1134,7 +1162,7 @@ export class Accounts {
     if (password !== null) {
       const p = passwordProblem(password, a.email);
       if (p) return no(p);
-    }
+    } else if (!a.passkeys.length) return no("Add a passkey before removing your password.");
     if (!(await this.useProof(t, proof))) return no("Confirm it's you first.", 403, "STEP_UP_REQUIRED");
     await this.store.put({ ...((await this.store.byId(a.id)) ?? a), password: password === null ? null : await hashPassword(password as string) });
     await this.store.dropSessionsOf(a.id, this.store.tag(`s:${t}`));
@@ -1283,6 +1311,7 @@ export class Accounts {
     if (!(await this.useProof(t, proof))) return no("Confirm it's you first.", 403, "STEP_UP_REQUIRED");
     const a = await this.store.byId(s.accountId);
     if (!a || !a.passkeys.some((p) => p.id === id)) return no("That passkey isn't on this account.", 404, "NOT_FOUND");
+    if (a.passkeys.length <= 1 && !a.password) return no("Add a password or another passkey before removing your last one.");
     await this.store.put({ ...a, passkeys: a.passkeys.filter((p) => p.id !== id) });
     await this.store.dropSessionsOf(a.id, this.store.tag(`s:${t}`));
     this.tell(a, "A passkey was removed from your Recievr account", `A passkey was removed from ${a.email}. Other sessions were signed out.`);
@@ -1515,6 +1544,7 @@ export class Accounts {
     if (isNo(ok)) return ok;
     const business = cleanBusiness(input);
     if (!business) return no("Check the business details: every field is needed, the country as two letters and the website as an address.", 400);
+    if (BLOCKED_COUNTRIES.includes(business.country)) return no("We can't offer payments to businesses in this country.", 400);
     const review = await this.store.updateOrg(orgId, async (o) => {
       const cur = o.review ?? { status: "draft" as const, business: null, submittedAt: null, submittedBy: null, decidedAt: null, decidedBy: null, note: null };
       if (cur.status === "approved") throw new ReviewLocked();
@@ -1573,6 +1603,8 @@ export class Accounts {
 class ReviewLocked extends Error {}
 
 const COUNTRY = /^[A-Z]{2}$/;
+/** Comprehensively sanctioned countries: no business there can take payments. */
+export const BLOCKED_COUNTRIES = ["CU", "IR", "KP", "SY"];
 const PLAIN = /^[\p{L}\p{M}\p{N}\p{P}\p{Zs}$+<=>^`|~]+$/u;
 /** Business details as sent, or null if any field is missing or odd. */
 export function cleanBusiness(input: unknown): Business | null {

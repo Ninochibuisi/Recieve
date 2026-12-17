@@ -1,3 +1,4 @@
+import { PayerDetails } from "./Payer";
 import { formatUsd } from "@recievr/core/amounts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CheckoutApi, Network, PayOption, SessionView } from "../api";
@@ -55,6 +56,7 @@ export function shortList(assets: Asset[], last: string | null, max = 5): Asset[
 
 /** First screen: the amount, who it goes to, and the coin. The network comes next. */
 export function Choose({ session, onChoose, busy, api }: { session: SessionView; onChoose: (o: PayOption) => void; busy: string | null; api: CheckoutApi }) {
+  const [needsPayer, setNeedsPayer] = useState(session.payerDetails === "needed");
   const assets = useMemo(() => groupAssets(session.options), [session.options]);
   const [sheet, setSheet] = useState<null | { asset: Asset | null }>(null);
   const [last] = useState(readLast);
@@ -79,7 +81,8 @@ export function Choose({ session, onChoose, busy, api }: { session: SessionView;
         <div className="hero-sub">{session.reference}</div>
       </div>
 
-      <div className="sheet-card pay-card">
+      {needsPayer ? <PayerDetails api={api} onDone={() => setNeedsPayer(false)} /> : null}
+      <div className="sheet-card pay-card" hidden={needsPayer}>
         <h2 className="card-label">Pay with</h2>
         <ul className="coin-list">
           {shown.map((a) => {

@@ -653,3 +653,4 @@ p { margin: 0; }
 .receipt-mail-done { gap: 4px; text-align: center; animation: enter 0.35s var(--ease); }
 .receipt-mail-done b { font-family: var(--display); font-size: 15px; color: var(--text-1); }
 .receipt-mail-done span { font-size: 13px; color: var(--text-3); }
+.payer .payer-note { margin: 0; font-size: 13px; line-height: 1.45; color: var(--text-2); }

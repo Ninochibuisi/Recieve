@@ -82,7 +82,7 @@ function Routes() {
   if (path === "/recover") return <Recover onIn={refresh} />;
   if (path === "/reset")
     return (
-      <AuthFrame title="Reset your password" lede="We'll email you a code. If you added an authenticator app, you'll need it too.">
+      <AuthFrame title="Reset your password">
         <ResetPassword email={store.get("recievr.email") ?? ""} onDone={() => nav("/signin")} />
       </AuthFrame>
     );
@@ -96,7 +96,6 @@ function Routes() {
 
 /* ---------- the frame every signed-out page shares ---------- */
 
-const SIGNUP_STEPS = ["Your details", "The code we send", "Recovery codes"];
 
 function AuthFrame({ title, lede, steps, at, children, aside }: { title: string; lede?: ReactNode; steps?: string[]; at?: number; children: ReactNode; aside?: ReactNode }) {
   return (
@@ -133,13 +132,6 @@ function AuthFrame({ title, lede, steps, at, children, aside }: { title: string;
   );
 }
 
-const WHY = (
-  <div className="why">
-    <p className="why-h">Safe by design</p>
-    <p>Every sign-in is your password plus a second check: your passkey, or a code we email you. Payments go straight to your own wallet.</p>
-  </div>
-);
-
 /* ---------- sign-up ---------- */
 
 type SignUpStep = { at: "details" } | { at: "code"; email: string } | { at: "codes"; codes: string[] } | { at: "protect" };
@@ -168,7 +160,7 @@ function SignUp({ onIn }: { onIn: () => void }) {
 
   if (step.at === "details")
     return (
-      <AuthFrame title="Create your Recievr account" lede="Accept crypto payments from customers anywhere, paid straight to your own wallet. It takes about two minutes." steps={SIGNUP_STEPS} at={0} aside={WHY}>
+      <AuthFrame title="Create your Recievr account">
         <form
           className="stack"
           onSubmit={(e) => {
@@ -182,11 +174,11 @@ function SignUp({ onIn }: { onIn: () => void }) {
           }}
         >
           <Field label="Work email">{(id) => <input id={id} className="input" type="email" inputMode="email" autoComplete="email" required maxLength={254} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@yourshop.com" autoFocus />}</Field>
-          <Field label="Password" hint="At least 10 characters. A few unrelated words together work well.">
+          <Field label="Password" hint="At least 10 characters.">
             {(id, d) => <input id={id} aria-describedby={d} className="input" type="password" autoComplete="new-password" required minLength={10} maxLength={128} value={password} onChange={(e) => setPassword(e.target.value)} />}
           </Field>
-          <Field label="Business name" hint="Shown to your team and in invitations.">
-            {(id, d) => <input id={id} aria-describedby={d} className="input" autoComplete="organization" maxLength={60} value={business} onChange={(e) => setBusiness(e.target.value)} placeholder="Northwind Audio" />}
+          <Field label="Business name">
+            {(id) => <input id={id} className="input" autoComplete="organization" maxLength={60} value={business} onChange={(e) => setBusiness(e.target.value)} placeholder="Northwind Audio" />}
           </Field>
           <Problem error={error} />
           <Button kind="light" busy={busy} type="submit">
@@ -201,7 +193,7 @@ function SignUp({ onIn }: { onIn: () => void }) {
 
   if (step.at === "code")
     return (
-      <AuthFrame title="Check your inbox" lede={<>We sent a 6-digit code to <strong>{step.email}</strong>. It works for 10 minutes.</>} steps={SIGNUP_STEPS} at={1} aside={WHY}>
+      <AuthFrame title="Check your inbox" lede={<>Enter the code sent to <strong>{step.email}</strong>.</>}>
         <form
           className="stack"
           onSubmit={(e) => {
@@ -236,7 +228,7 @@ function SignUp({ onIn }: { onIn: () => void }) {
 
   if (step.at === "codes")
     return (
-      <AuthFrame title="Save your recovery codes" lede="If you ever lose access, one of these codes and your email get you back in. Each code works once." steps={SIGNUP_STEPS} at={2}>
+      <AuthFrame title="Save your recovery codes" lede="Each works once if you lose access. Keep them offline.">
         <div className="stack">
           <CodeSheet codes={step.codes} />
           <label className="check">
@@ -251,7 +243,7 @@ function SignUp({ onIn }: { onIn: () => void }) {
     );
 
   return (
-    <AuthFrame title="Add a passkey" lede="Recommended. Next time, confirm it's you with your face, fingerprint or device PIN instead of waiting for an email.">
+    <AuthFrame title="Add a passkey" lede="Sign in with your fingerprint, face or device PIN.">
       <div className="stack">
         <Problem error={error} />
         {passkeysWork() ? (
@@ -271,7 +263,6 @@ function SignUp({ onIn }: { onIn: () => void }) {
         <Button kind="ghost-ink" onClick={onIn}>
           Skip for now
         </Button>
-        <p className="aside-line">You can add a passkey or an authenticator app any time from Security.</p>
       </div>
     </AuthFrame>
   );
@@ -304,7 +295,7 @@ function SignIn({ onIn }: { onIn: () => void }) {
   if (link.state === "checking") return <AuthFrame title="Signing you in">{null}</AuthFrame>;
   if (step?.next === "passkey")
     return (
-      <AuthFrame title="Confirm it's you" lede="Use your passkey: your face, fingerprint or device PIN.">
+      <AuthFrame title="Confirm it's you">
         <div className="stack">
           <Problem error={error} />
           <Button kind="light" busy={busy} onClick={() => void run(async () => (await api.signInPasskeyStep(step), onIn()), "That passkey wasn't accepted.")}>
@@ -323,7 +314,7 @@ function SignIn({ onIn }: { onIn: () => void }) {
       </AuthFrame>
     );
   return (
-    <AuthFrame title="Sign in" aside={WHY}>
+    <AuthFrame title="Sign in">
       <form
         className="stack"
         onSubmit={(e) => {
@@ -375,10 +366,10 @@ function SignIn({ onIn }: { onIn: () => void }) {
           </Button>
         ) : null}
         <p className="aside-line">
-          Forgot your password? <Link to="/reset">Reset it</Link>. Lost access entirely? <Link to="/recover">Recover your account</Link>
+          <Link to="/reset">Forgot password</Link> · <Link to="/recover">Lost access</Link>
         </p>
         <p className="aside-line">
-          New to Recievr? <Link to="/signup">Create an account</Link>
+          No account? <Link to="/signup">Create one</Link>
         </p>
       </form>
     </AuthFrame>
@@ -468,7 +459,7 @@ function Recover({ onIn }: { onIn: () => void }) {
   }
 
   return (
-    <AuthFrame title="Recover your account" lede="For when you've lost every device with your passkey. You'll need one of your recovery codes and your email.">
+    <AuthFrame title="Recover your account" lede="You'll need your email and a recovery code.">
       {!sent ? (
         <form
           className="stack"
@@ -521,7 +512,7 @@ function RecoveryAddPasskey({ onDone }: { onDone: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   return (
-    <AuthFrame title="Add a passkey to finish" lede="This is the only thing recovery can do. Once it's saved, every other session ends and you sign in with the new passkey.">
+    <AuthFrame title="Add a passkey to finish" lede="Other sessions end once it's saved.">
       <div className="stack">
         <Problem error={error} />
         <Button
@@ -560,14 +551,14 @@ function RecoverCancel() {
   const [error, setError] = useState<string | null>(token ? null : "This link is missing its code. Open it again from the email.");
   if (state === "done")
     return (
-      <AuthFrame title="Recovery cancelled" lede="Nobody can use it now. Sign in with your passkey and make new recovery codes in Security, because the one used is gone.">
+      <AuthFrame title="Recovery cancelled" lede="Sign in and make new recovery codes in Security.">
         <Link to="/signin" className="btn btn-light">
           Sign in
         </Link>
       </AuthFrame>
     );
   return (
-    <AuthFrame title="Cancel this recovery?" lede="Someone started recovering your Recievr account. If it wasn't you, cancel it. Your passkeys keep working either way.">
+    <AuthFrame title="Cancel this recovery?" lede="Someone started recovering your account. Cancel it if it wasn't you.">
       <div className="stack">
         <Problem error={error} />
         <Button
@@ -598,7 +589,7 @@ function RecoverCancel() {
 
 function InviteGate() {
   return (
-    <AuthFrame title="You're invited" lede="Sign in, or start an account, with the address the invitation was sent to. You'll join the team right after.">
+    <AuthFrame title="You're invited" lede="Sign in or create an account with the invited address.">
       <div className="stack">
         <Link to="/signin" className="btn btn-light">
           Sign in

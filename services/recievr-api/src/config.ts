@@ -68,6 +68,8 @@ export type Config = {
    * RECIEVR_LIMIT_DAILY_CENTS change them, and 0 turns one off. Off elsewhere unless set.
    */
   limits: { maxCheckoutCents?: number; dailyCheckoutCents?: number };
+  /** Anti-money-laundering rules at the checkout: the payer-details line and blocked countries. */
+  aml: { payerDetailsCents: number; blockedCountries: string[]; countryHeader: string | null };
   /**
    * Where Recievr's fees go, per chain (RECIEVR_TREASURY_<CHAIN>): a multisig the owners control. The payment
    * contracts were deployed paying it; fees left in Recievr's wallets are moved there once a wallet holds
@@ -277,6 +279,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       const daily = read("RECIEVR_LIMIT_DAILY_CENTS", 2_500_000);
       return { ...(max ? { maxCheckoutCents: max } : {}), ...(daily ? { dailyCheckoutCents: daily } : {}) };
     })(),
+    aml: (() => {
+      const raw = env.RECIEVR_PAYER_DETAILS_CENTS?.trim();
+      const payerDetailsCents = raw ? Number(raw) : 100_000;
+      if (!Number.isSafeInteger(payerDetailsCents) || payerDetailsCents < 0) throw new Error("RECIEVR_PAYER_DETAILS_CENTS must be a whole number of cents (0 turns it off)");
+      const list = (env.RECIEVR_BLOCKED_COUNTRIES ?? "CU,IR,KP,SY").split(",").map((c) => c.trim().toUpperCase()).filter(Boolean);
+      if (list.some((c) => !/^[A-Z]{2}$/.test(c))) throw new Error("RECIEVR_BLOCKED_COUNTRIES is a comma-separated list of two-letter country codes");
+      const header = env.RECIEVR_COUNTRY_HEADER?.trim().toLowerCase() || null;
+      return { payerDetailsCents, blockedCountries: list, countryHeader: header };
+    })(),
     forwardDelaySeconds: (() => {
       const v = env.RECIEVR_FORWARD_DELAY_SECONDS?.trim();
       if (!v) return null;
@@ -397,6 +408,8 @@ export function engineSettings(cfg: Config): Pick<EngineConfig, "pepper" | "chec
     livemode: cfg.livemode,
     sandbox: cfg.sandbox,
     ...cfg.limits,
+    payerDetailsCents: cfg.aml.payerDetailsCents,
+    blockedCountries: cfg.aml.blockedCountries,
     ...(cfg.siteUrl ? { siteUrl: cfg.siteUrl } : {}),
     ...(cfg.feeMinCents !== null ? { feeMinCents: cfg.feeMinCents } : {}),
     ...(cfg.sandbox ? { forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0 } : cfg.forwardDelaySeconds ? { forwardDelayMinSeconds: cfg.forwardDelaySeconds[0], forwardDelayMaxSeconds: cfg.forwardDelaySeconds[1] } : {}),
