@@ -48,7 +48,6 @@ services:
     environment:
       NODE_ENV: production
       RECIEVR_ADMIN_HOST: 0.0.0.0
-      RECIEVR_APP_HOST: 0.0.0.0
       RECIEVR_TRUST_PROXY: "1"
       RECIEVR_BACKUP_DIR: /backups
     volumes:
@@ -56,8 +55,8 @@ services:
       - ./sanctions:/sanctions:ro
     ports:
       # Published to this machine only; the edge proxy is the way in from outside.
+      # 8788 is the owner dashboard. The merchant dashboard (8789) runs on the sandbox server below.
       - "127.0.0.1:8788:8788"
-      - "127.0.0.1:8789:8789"
 
   sandbox:
     <<: *recievr
@@ -68,6 +67,12 @@ services:
       RECIEVR_SANDBOX: "1"
       RECIEVR_SANDBOX_CONFIRM: no-real-money
       RECIEVR_TRUST_PROXY: "1"
+      # The merchant dashboard (sign-up and sign-in, app.recievr.com) runs here, because new accounts open
+      # in test mode; the live server refuses to start it. Set RECIEVR_APP_ORIGIN, RECIEVR_APP_SMTP_URL and
+      # RECIEVR_APP_MAIL_FROM in sandbox.env, not live.env.
+      RECIEVR_APP_HOST: 0.0.0.0
+    ports:
+      - "127.0.0.1:8789:8789"
 
   gateway:
     <<: *recievr
