@@ -17,7 +17,7 @@ Any number of live servers can answer requests; one at a time runs the timed job
 
 ## Steps
 
-1. **Build the image.** `docker build -f deploy/Dockerfile -t recievr .` It runs as an unprivileged user on a read-only filesystem, with a health check on `/readyz`.
+1. **Build the image.** `docker build -f deploy/Dockerfile -t recievr .` It runs as an unprivileged user on a read-only filesystem, with a health check on `/readyz`, and includes `pg_dump` for backups. It builds with the classic builder too (`DOCKER_BUILDKIT=0`), so a host without BuildKit should build this file rather than detect the app on its own. The public site has its own image, `deploy/site.Dockerfile`: a static server that sends the security headers written in `apps/recievr-site/public/_headers`. Use it wherever the host doesn't read `_headers` files.
 2. **Settings.** Copy `services/recievr-api/.env.example` to `deploy/live.env` and `deploy/sandbox.env` and fill them in. Secrets stay in those files or your secret store; `deploy/*.env` is never committed.
 3. **Database.** One Postgres per server kind. Run schema changes as the owner login: `docker compose -f deploy/compose.yml run --rm live cli migrate`. For the separate logins (the server can only add ledger rows, never change them) see `docs/sql/recievr-roles.sql`.
 4. **Owners.** `... run --rm live cli owner add --email <owner>` for each of the two owners, then restart the live server so the owner dashboard starts. Each owner opens their link within 30 minutes and adds a passkey on the device they'll use, then a second passkey on another device.

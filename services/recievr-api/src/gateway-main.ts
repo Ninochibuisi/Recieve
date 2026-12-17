@@ -13,4 +13,4 @@ const need = (k: string) => {
 };
 const server = createGateway({ live: need("RECIEVR_GATEWAY_LIVE_URL"), sandbox: need("RECIEVR_GATEWAY_SANDBOX_URL") });
 const port = Number(process.env.RECIEVR_GATEWAY_PORT ?? 8080);
-server.listen(port, process.env.RECIEVR_GATEWAY_HOST ?? "127.0.0.1", () => console.log(`[recievr] gateway on ${port}: test keys and test checkouts go to the sandbox, everything else to live`));
+server.listen(port, process.env.RECIEVR_GATEWAY_HOST ?? "127.0.0.1", () => console.log(`[recievr] gateway on ${port}: test keys and test checkouts go to the sandbox, everything else to live; the checkout page falls back to the sandbox while live is down`));

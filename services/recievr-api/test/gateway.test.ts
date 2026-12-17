@@ -13,8 +13,11 @@ test("routes by credential and fails closed", () => {
   assert.deepEqual(routeFor("GET", "/v1/sessions/x", { authorization: K("test", "rk") }), { to: "sandbox" });
   assert.deepEqual(routeFor("GET", "/v1/checkout", { "x-checkout-token": "cs_test_" + "b".repeat(38) }), { to: "sandbox" });
   assert.deepEqual(routeFor("GET", "/v1/checkout", { "x-checkout-token": "cs_" + "b".repeat(43) }), { to: "live" });
-  assert.deepEqual(routeFor("GET", "/pay?session=x", {}), { to: "live" });
-  assert.deepEqual(routeFor("OPTIONS", "/v1/checkout", {}), { to: "live" });
+  assert.deepEqual(routeFor("GET", "/pay?session=x", {}), { to: "live", shared: true });
+  assert.deepEqual(routeFor("GET", "/assets/index-abc.js", {}), { to: "live", shared: true });
+  assert.deepEqual(routeFor("OPTIONS", "/v1/checkout", {}), { to: "live", shared: true });
+  assert.deepEqual(routeFor("GET", "/readyz", {}), { to: "live" });
+  assert.deepEqual(routeFor("POST", "/pay", {}), { to: "live" });
   for (const bad of ["Bearer rcsk_prod_x", "Basic abc", "Bearer ", "rcsk_test_abc", K("test") + " extra"]) assert.ok("refuse" in routeFor("GET", "/v1/balance", { authorization: bad }), bad);
   assert.ok("refuse" in routeFor("GET", "/v1/balance", {}));
   assert.ok("refuse" in routeFor("GET", "/v1/test/sessions/x/simulate", {}));
@@ -98,4 +101,59 @@ test("a dead upstream is a 502, never the other server", async () => {
     await new Promise((r) => other.close(r));
   }
   assert.throws(() => createGateway({ live: "http://127.0.0.1:1", sandbox: "http://127.0.0.1:1" }));
+});
+
+test("the checkout page, assets and preflights come from the sandbox while live is down; keyed calls never do", async () => {
+  const dead = createServer();
+  await new Promise<void>((r) => dead.listen(0, "127.0.0.1", r));
+  const deadPort = (dead.address() as { port: number }).port;
+  await new Promise((r) => dead.close(r));
+  const hits: string[] = [];
+  const sandbox = createServer((q, s) => {
+    hits.push(`${q.method} ${q.url}`);
+    s.end("sandbox page");
+  });
+  await new Promise<void>((r) => sandbox.listen(0, "127.0.0.1", r));
+  const gw = createGateway({ live: `http://127.0.0.1:${deadPort}`, sandbox: `http://127.0.0.1:${(sandbox.address() as { port: number }).port}` });
+  await new Promise<void>((r) => gw.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(gw.address() as { port: number }).port}`;
+  try {
+    const page = await fetch(`${base}/?session=sess_abc12345`);
+    assert.equal(page.status, 200);
+    assert.equal(await page.text(), "sandbox page");
+    const asset = await fetch(`${base}/assets/index-abc.js`);
+    assert.equal(asset.status, 200);
+    const pre = await fetch(`${base}/v1/checkout`, { method: "OPTIONS" });
+    assert.equal(pre.status, 200);
+    // Health checks, keyed calls and checkout calls with a live token stay with live and fail.
+    assert.equal((await fetch(`${base}/readyz`)).status, 502);
+    assert.equal((await fetch(`${base}/v1/balance`, { headers: { authorization: K("live") } })).status, 502);
+    assert.equal((await fetch(`${base}/v1/checkout`, { headers: { "x-checkout-token": "cs_" + "b".repeat(43) } })).status, 502);
+    assert.equal((await fetch(`${base}/pay`, { method: "POST", body: "x" })).status, 502);
+    assert.deepEqual(hits, ["GET /?session=sess_abc12345", "GET /assets/index-abc.js", "OPTIONS /v1/checkout"]);
+  } finally {
+    await new Promise((r) => gw.close(r));
+    await new Promise((r) => sandbox.close(r));
+  }
+});
+
+test("a 503 from live sends the page to the sandbox, and a healthy live keeps it", async () => {
+  let liveStatus = 503;
+  const live = createServer((_q, s) => {
+    s.statusCode = liveStatus;
+    s.end("live");
+  });
+  const sandbox = createServer((_q, s) => s.end("sandbox"));
+  for (const srv of [live, sandbox]) await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  const port = (s: Server) => (s.address() as { port: number }).port;
+  const gw = createGateway({ live: `http://127.0.0.1:${port(live)}`, sandbox: `http://127.0.0.1:${port(sandbox)}`, liveDownMs: 0 });
+  await new Promise<void>((r) => gw.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${port(gw)}`;
+  try {
+    assert.equal(await (await fetch(`${base}/pay`)).text(), "sandbox");
+    liveStatus = 200;
+    assert.equal(await (await fetch(`${base}/pay`)).text(), "live");
+  } finally {
+    for (const srv of [gw, live, sandbox]) await new Promise((r) => srv.close(r));
+  }
 });
