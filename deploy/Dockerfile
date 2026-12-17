@@ -1,11 +1,11 @@
-# syntax=docker/dockerfile:1
 # One image for every Recievr process. Which one runs is the command:
 #   api (default)   the API, checkout endpoints, owner dashboard and merchant dashboard listeners
 #   gateway         sends test keys and test checkouts to the sandbox, everything else to live
 #   cli ...         the owner tools (recievr doctor, migrate, backup, revenue report, ...)
 # Build from the repository root:  docker build -f deploy/Dockerfile -t recievr .
-# Behind a proxy with its own certificate, add: --secret id=extra_ca,src=<ca.pem> (used while building only,
-# never left in the image).
+# Builds with the classic builder too (DOCKER_BUILDKIT=0), so hosts without BuildKit can use it: no RUN --mount.
+# Behind a proxy with its own certificate, add: --build-arg EXTRA_CA="$(cat ca.pem)". It is used in the build
+# stage only, deleted in the same step, and the build stage is never shipped, so it is not in the image.
 
 ARG NODE_IMAGE=node:22-bookworm-slim
 ARG POSTGRES_IMAGE=postgres:16-bookworm
@@ -13,10 +13,11 @@ ARG POSTGRES_IMAGE=postgres:16-bookworm
 FROM ${NODE_IMAGE} AS build
 WORKDIR /app
 COPY . .
+ARG EXTRA_CA=""
 # The lockfile decides every version; install scripts stay off except the two the repository allows.
-RUN --mount=type=secret,id=extra_ca,required=false \
-    if [ -s /run/secrets/extra_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/extra_ca; fi; \
-    corepack enable && pnpm install --frozen-lockfile && pnpm build
+RUN if [ -n "$EXTRA_CA" ]; then printf '%s\n' "$EXTRA_CA" > /tmp/extra_ca.pem; export NODE_EXTRA_CA_CERTS=/tmp/extra_ca.pem; fi; \
+    ok=0; corepack enable && pnpm install --frozen-lockfile && pnpm build || ok=$?; \
+    rm -f /tmp/extra_ca.pem; exit $ok
 
 # The runtime is the official Postgres 16 image, for pg_dump and pg_restore that match the server exactly
 # (backups), with Node copied in. No package manager runs here, so nothing is fetched at this stage.
