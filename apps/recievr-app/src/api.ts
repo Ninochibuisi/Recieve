@@ -12,6 +12,7 @@ export class ApiError extends Error {
 }
 
 export type Role = "owner" | "admin" | "developer" | "finance" | "viewer";
+export type Limits = { level: { tier: "basic" | "verified" | "enhanced"; perCheckoutCents: number; monthlyCents: number } | null; usedCents: number; raise: { at: string; monthlyCents: number } | null };
 export type OrgRef = { id: string; name: string; mode: "test" | "live"; role: Role; review: ReviewStatus | null };
 export type ReviewStatus = "draft" | "submitted" | "approved" | "declined";
 export type Business = { legalName: string; country: string; website: string; sells: string; monthlyVolume: string; applicantRole: string };
@@ -194,6 +195,8 @@ export const api = {
   setRole: (org: string, id: string, role: Role, proof: string) => call<{ ok: true }>("POST", `/orgs/${org}/members/${id}/role`, { role, proof }),
   removeMember: (org: string, id: string, proof: string) => call<{ ok: true }>("POST", `/orgs/${org}/members/${id}/remove`, { proof }),
   review: (org: string) => call<{ mode: "test" | "live"; review: Review | null }>("GET", `/orgs/${org}/review`),
+  limits: (org: string) => call<Limits>("GET", `/orgs/${org}/limits`),
+  raiseLimits: (org: string, monthlyCents: number, note: string, proof: string) => call<{ raise: { at: string; monthlyCents: number } }>("POST", `/orgs/${org}/limits/raise`, { monthlyCents, note, proof }),
   saveReview: (org: string, business: Business, submit: boolean, proof: string) => call<{ review: Review }>("POST", `/orgs/${org}/review`, { business, submit, proof }),
   projects: (org: string) => call<Project[]>("GET", `/orgs/${org}/projects`),
   project: (org: string, id: string) => call<ProjectDetail>("GET", `/orgs/${org}/projects/${id}`),

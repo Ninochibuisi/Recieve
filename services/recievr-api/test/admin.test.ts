@@ -579,6 +579,17 @@ test("business reviews: owners see what was sent and decide with a passkey touch
   assert.equal(ok.json().review.status, "approved");
   assert.equal((await store.org("org_northwind01"))?.review?.decidedBy, ME);
   assert.equal((await t.post(url, { approve: false, note: "again", proof: await t.proof(cookie, pk) }, cookie)).statusCode, 409, "decided once");
+  // levels: approval put basic limits on the business's projects; an owner raises them with a passkey touch
+  const proj = await t.h.engine.registerMerchant({ name: "Northwind", domain: "northwind.example", webhookUrl: "https://northwind.example/h", allowedOrigins: ["https://northwind.example"], settlement: { chain: "arbitrum", symbol: "USDC", address: "0x70997970C51812dc3A010C7d01b50e0d17dc79C8" } });
+  const o = await store.org("org_northwind01");
+  await store.putOrg({ ...o!, projects: [proj.merchant.id] });
+  const lvl = "/admin/api/reviews/org_northwind01/level";
+  assert.notEqual((await t.post(lvl, { tier: "verified", proof: "x".repeat(20) }, cookie)).statusCode, 200);
+  assert.equal((await t.post(lvl, { tier: "enhanced", perCheckoutCents: 2_000_000, proof: await t.proof(cookie, pk) }, cookie)).statusCode, 400, "enhanced needs both numbers");
+  const set = await t.post(lvl, { tier: "enhanced", perCheckoutCents: 2_000_000, monthlyCents: 20_000_000, proof: await t.proof(cookie, pk) }, cookie);
+  assert.equal(set.statusCode, 200, set.body);
+  assert.deepEqual((await t.h.engine.merchant(proj.merchant.id)).limits, { perCheckoutCents: 2_000_000, monthlyCents: 20_000_000, group: [proj.merchant.id] });
+  assert.equal((await t.get("/admin/api/reviews", cookie)).json().reviews[0].level.tier, "enhanced");
   // the sandbox's owner dashboard has no reviews
   const sandbox = await setup();
   const s = await sandbox.enroll();

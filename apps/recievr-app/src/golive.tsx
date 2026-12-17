@@ -1,10 +1,9 @@
 /**
- * Going live. On the test dashboard: what's done in test, then the way to the
- * live dashboard. On the live dashboard: the business details Recievr checks
- * before real payments, and where that check stands.
+ * Going live: the business details Recievr checks before real payments, where
+ * that check stands, and once approved the business's limits.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, ApiError, cancelled, type Business, type OrgRef, type Review } from "./api";
+import { api, ApiError, cancelled, type Business, type Limits, type OrgRef, type Review } from "./api";
 import { site } from "./site";
 import { Button, Field, Problem, when } from "./ui";
 
@@ -42,6 +41,92 @@ export function GoLive({ org, goProjects }: { org: OrgRef; goProjects: () => voi
 }
 
 /* ---------- live dashboard ---------- */
+
+const TIER_WORDS = { basic: "Basic", verified: "Verified", enhanced: "Enhanced" } as const;
+const usd = (cents: number) => `$${(cents / 100).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
+
+/** The business's limits, what's used, and a way to ask for more. */
+function LimitsPanel({ org, canAsk }: { org: OrgRef; canAsk: boolean }) {
+  const [l, setL] = useState<Limits | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [amount, setAmount] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(() => void api.limits(org.id).then(setL, (e) => setError(errText(e, "Couldn't load your limits."))), [org.id]);
+  useEffect(load, [load]);
+  if (!l?.level) return <Problem error={error} />;
+  const { level } = l;
+  const left = Math.max(0, level.monthlyCents - l.usedCents);
+  const send = async () => {
+    const dollars = Number(amount.replace(/[$,\s]/g, ""));
+    if (!Number.isFinite(dollars) || dollars < 1) return setError("Enter the amount you expect in a month, in dollars.");
+    setBusy(true);
+    setError(null);
+    try {
+      await api.raiseLimits(org.id, Math.round(dollars * 100), note.trim(), await api.proof());
+      setAsking(false);
+      load();
+    } catch (e) {
+      setError(errText(e, "Couldn't send your request."));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="panel stack">
+      <div className="row between">
+        <h2 className="h2">Limits</h2>
+        <span className="badge">{TIER_WORDS[level.tier]}</span>
+      </div>
+      <dl className="facts">
+        <div>
+          <dt>One payment</dt>
+          <dd>Up to {usd(level.perCheckoutCents)}</dd>
+        </div>
+        <div>
+          <dt>Last 30 days</dt>
+          <dd>
+            {usd(l.usedCents)} of {usd(level.monthlyCents)}, {usd(left)} left
+          </dd>
+        </div>
+      </dl>
+      <Problem error={error} />
+      {l.raise ? (
+        <p className="notice tone-wait" role="status">
+          You asked for {usd(l.raise.monthlyCents)} a month on {when(l.raise.at)}. We'll reply by email.
+        </p>
+      ) : canAsk && level.tier !== "enhanced" ? (
+        asking ? (
+          <form
+            className="stack"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void send();
+            }}
+          >
+            <Field label="Expected a month, in dollars">{(id, d) => <input id={id} aria-describedby={d} className="input" inputMode="decimal" required value={amount} onChange={(e) => setAmount(e.target.value)} />}</Field>
+            <Field label="What you sell and who buys it" hint="We may ask for ID and company documents by email.">
+              {(id, d) => <textarea id={id} aria-describedby={d} className="input" required minLength={10} maxLength={1000} rows={3} value={note} onChange={(e) => setNote(e.target.value)} />}
+            </Field>
+            <div className="row">
+              <Button kind="ink" busy={busy} type="submit">
+                Send request
+              </Button>
+              <Button type="button" onClick={() => setAsking(false)}>
+                Cancel
+              </Button>
+            </div>
+          </form>
+        ) : (
+          <div className="row">
+            <Button onClick={() => setAsking(true)}>Ask for higher limits</Button>
+          </div>
+        )
+      ) : null}
+    </div>
+  );
+}
 
 const EMPTY: Business = { legalName: "", country: "", website: "", sells: "", monthlyVolume: "", applicantRole: "" };
 
@@ -85,7 +170,7 @@ function LiveReview({ org, goProjects }: { org: OrgRef; goProjects: () => void }
     <section className="stack">
       <div>
         <h1 className="h1">{status === "approved" ? "Your business" : "Go live"}</h1>
-        <p className="muted">We review every business before its first real payment, usually within two working days.</p>
+        {status === "approved" ? null : <p className="muted">We review every business before its first real payment, usually within two working days.</p>}
       </div>
       {status === "submitted" ? (
         <div className="notice tone-wait" role="status">
@@ -101,7 +186,9 @@ function LiveReview({ org, goProjects }: { org: OrgRef; goProjects: () => void }
             Make a live project
           </Button>
         </div>
-      ) : status === "declined" ? (
+      ) : null}
+      {status === "approved" ? <LimitsPanel org={org} canAsk={canEdit} /> : null}
+      {status === "declined" ? (
         <div className="banner tone-warn">
           <div className="grow">
             <p className="strong">We couldn't approve live payments yet</p>

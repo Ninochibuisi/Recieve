@@ -21,7 +21,7 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import { API_SCOPES, BoundedMap, CHAINS, SETTLEMENT_ASSETS, findVerified, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
 import { EngineError, USE_CASES, type Merchant, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
-import { LIMITS, ROLES, VOLUMES, isNo, type Accounts, type Action, type No, type Review } from "./accounts.js";
+import { LIMITS, ROLES, VOLUMES, isNo, levelLimits, type Accounts, type Action, type No, type Review } from "./accounts.js";
 import { SHIELD, type Shield, type ShieldVerdict } from "./shield.js";
 
 export type AppDeps = {
@@ -488,6 +488,27 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
 
   /* ----- going live (live dashboard only) ----- */
 
+  app.get("/app/api/orgs/:org/limits", { schema: orgParams }, async (req) => {
+    const g = await allow(req, "view");
+    const first = g.org.projects[0];
+    const usage = first ? await deps.engine.limitUsage(first) : null;
+    return {
+      level: g.org.level ? { tier: g.org.level.tier, perCheckoutCents: g.org.level.perCheckoutCents, monthlyCents: g.org.level.monthlyCents } : null,
+      usedCents: usage && usage.window === "month" ? usage.usedCents : 0,
+      raise: g.org.raise ? { at: g.org.raise.at, monthlyCents: g.org.raise.monthlyCents } : null,
+    };
+  });
+
+  app.post(
+    "/app/api/orgs/:org/limits/raise",
+    { schema: { ...orgParams, body: obj({ monthlyCents: { type: "integer", minimum: 100, maximum: 100_000_000_000 }, note: { type: "string", maxLength: 1000 }, proof: PROOF }, ["monthlyCents", "note", "proof"]) } },
+    async (req) => {
+      const b = req.body as { monthlyCents: number; note: string; proof: unknown };
+      const r = ok(await A.requestRaise(req.ip, tokenOf(req), (req.params as { org: string }).org, b.proof, { monthlyCents: b.monthlyCents, note: b.note }));
+      return { raise: { at: r.raise.at, monthlyCents: r.raise.monthlyCents } };
+    },
+  );
+
   app.get("/app/api/orgs/:org/review", { schema: orgParams }, async (req) => {
     const g = await allow(req, "view");
     return { mode: g.org.mode ?? "test", review: reviewView(g.org.review) };
@@ -577,7 +598,11 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
           : await deps.engine.registerMerchant(input);
         // On the test dashboard the code waits on the organisation, for when the business goes live.
         const referral = b.referralCode && !fresh.referral ? { referral: b.referralCode.toUpperCase() } : {};
-        return { org: { ...fresh, ...referral, projects: [...fresh.projects, made.merchant.id] }, result: made };
+        const next = { ...fresh, ...referral, projects: [...fresh.projects, made.merchant.id] };
+        // The business's limits cover the new project too, counted with the others.
+        const limits = levelLimits(next);
+        if (limits) await deps.engine.setBusinessLimits(next.projects, limits);
+        return { org: next, result: made };
       });
       await audit(req, g.account.id, g.org.id, "project added", `${r.merchant.name} (${r.merchant.id})`);
       // Secrets are shown once, here.

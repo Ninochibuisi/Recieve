@@ -12,7 +12,7 @@
  * Secrets (API key, webhook secret, approval key) are shown once in the
  * response that creates them and are never readable again.
  */
-import type { Accounts } from "./accounts.js";
+import { levelLimits, type Accounts, type Org } from "./accounts.js";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
@@ -200,6 +200,11 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
   /** Changes to keys, money or where money goes need a fresh passkey touch. */
   const stepUp = async (req: FastifyRequest) => {
     if (!deps.auth.useProof(tokenOf(req), (req.body as { proof?: unknown } | undefined)?.proof)) throw new Denied("Confirm with your passkey first.");
+  };
+  /** Puts a business's level on every one of its projects. */
+  const syncLimits = async (org: Org) => {
+    const limits = levelLimits(org);
+    if (limits && org.projects.length) await deps.engine.setBusinessLimits(org.projects, limits);
   };
   const audit = (req: FastifyRequest, action: string, project?: string, detail?: string) => {
     const by = deps.auth.session(tokenOf(req))?.email;
@@ -418,7 +423,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     return {
       on: true,
       reviews: list
-        .map(({ org, owners }) => ({ id: org.id, name: org.name, owners, projects: org.projects.length, createdAt: org.createdAt, ...org.review }))
+        .map(({ org, owners }) => ({ id: org.id, name: org.name, owners, projects: org.projects.length, createdAt: org.createdAt, ...org.review, level: org.level ?? null, raise: org.raise ?? null }))
         .sort((a, b) => order[a.status ?? "draft"] - order[b.status ?? "draft"] || String(b.submittedAt).localeCompare(String(a.submittedAt))),
     };
   });
@@ -431,9 +436,28 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     const by = deps.auth.session(tokenOf(req))?.email ?? "owner";
     const r = await deps.accounts.decide(id, b.approve, b.note ?? null, by, req.ip);
     if ("refused" in r) return reply.code(r.status).send({ error: { code: r.code, message: r.refused } });
+    const org = await deps.accounts.store.org(id);
+    if (org) await syncLimits(org);
     await audit(req, b.approve ? "business approved for live payments" : "business declined", undefined, `${id}${b.note ? `: ${b.note}` : ""}`);
     return { review: r.review };
   });
+
+  app.post(
+    "/admin/api/reviews/:id/level",
+    { schema: { ...idParams, body: obj({ tier: { type: "string", enum: ["basic", "verified", "enhanced"] }, perCheckoutCents: { type: "integer", minimum: 100 }, monthlyCents: { type: "integer", minimum: 100 }, proof: PROOF }, ["tier", "proof"]) } },
+    async (req, reply) => {
+      await stepUp(req);
+      if (!deps.accounts) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "Business levels are set on the live server." } });
+      const id = (req.params as { id: string }).id;
+      const b = req.body as { tier: "basic" | "verified" | "enhanced"; perCheckoutCents?: number; monthlyCents?: number };
+      const by = deps.auth.session(tokenOf(req))?.email ?? "owner";
+      const r = await deps.accounts.setLevel(id, b.tier, { ...(b.perCheckoutCents !== undefined ? { perCheckoutCents: b.perCheckoutCents } : {}), ...(b.monthlyCents !== undefined ? { monthlyCents: b.monthlyCents } : {}) }, by, req.ip);
+      if ("refused" in r) return reply.code(r.status).send({ error: { code: r.code, message: r.refused } });
+      await syncLimits(r.org);
+      await audit(req, `business level set to ${b.tier}`, undefined, id);
+      return { level: r.org.level };
+    },
+  );
 
   app.get("/admin/api/projects/:id", { schema: idParams }, async (req) => {
     const id = (req.params as { id: string }).id;

@@ -320,7 +320,16 @@ export type Merchant = {
   /** When a test event last reached the current webhook address with success. Cleared when the address changes. */
   webhookCheckedAt?: Date;
   createdAt?: Date;
+  /**
+   * The business's own limits, set from its verification level. When present they replace the launch limits.
+   * `group` holds every project of the business (this one included): the month is counted across all of them,
+   * so a business can't pass its limit by making more projects.
+   */
+  limits?: BusinessLimits;
 };
+
+export type BusinessLimits = { perCheckoutCents?: number; monthlyCents?: number; group: string[] };
+const MONTH_MS = 30 * 86_400_000;
 
 export type SessionQuote = {
   mode: PaymentMode;
@@ -764,21 +773,66 @@ export class RecievrEngine {
   private dayTotal(recent: Session[], since: number): number {
     return recent.filter((x) => x.createdAt.getTime() >= since && x.state !== "expired").reduce((n, x) => n + x.amountCents, 0);
   }
-  private async usedToday(merchantId: string): Promise<number> {
-    return this.dayTotal(await this.store.sessionsFor(merchantId, 2_000), this.ports.clock.now().getTime() - 86_400_000);
+
+
+  /** The limits that apply to a project, and whether a running total must be counted. */
+  private limitsFor(m: Merchant): { max?: number; total?: { cents: number; windowMs: number; ids: string[]; what: "day" | "month" } } {
+    if (m.limits) {
+      const ids = m.limits.group.includes(m.id) ? m.limits.group : [m.id, ...m.limits.group];
+      return { ...(m.limits.perCheckoutCents !== undefined ? { max: m.limits.perCheckoutCents } : {}), ...(m.limits.monthlyCents !== undefined ? { total: { cents: m.limits.monthlyCents, windowMs: MONTH_MS, ids, what: "month" as const } } : {}) };
+    }
+    const { maxCheckoutCents: max, dailyCheckoutCents: daily } = this.cfg;
+    return { ...(max !== undefined ? { max } : {}), ...(daily !== undefined ? { total: { cents: daily, windowMs: 86_400_000, ids: [m.id], what: "day" as const } } : {}) };
   }
 
-  private async checkLaunchLimits(merchantId: string, cents: number): Promise<void> {
-    const { maxCheckoutCents: max, dailyCheckoutCents: daily } = this.cfg;
-    if (max !== undefined && cents > max) throw new EngineError("INVALID_REQUEST", `a single checkout can be at most ${dollars(max)} for now`);
-    if (daily === undefined) return;
-    const since = this.ports.clock.now().getTime() - 86_400_000;
-    const SCAN = 2_000;
-    const recent = await this.store.sessionsFor(merchantId, SCAN);
-    // Rows come newest change first; fewer than asked for means every checkout of the last day is here.
-    if (recent.length >= SCAN && recent.every((x) => x.createdAt.getTime() >= since)) throw new EngineError("INVALID_REQUEST", "this project has reached today's checkout limit; it frees up over the next 24 hours");
-    const used = this.dayTotal(recent, since);
-    if (used + cents > daily) throw new EngineError("INVALID_REQUEST", `this project can take at most ${dollars(daily)} in checkouts a day for now; ${dollars(Math.max(0, daily - used))} is left`);
+  /** What a project's business has asked for in checkouts in the window, or null if too many to count safely. */
+  private async usedIn(ids: string[], windowMs: number): Promise<number | null> {
+    const since = this.ports.clock.now().getTime() - windowMs;
+    const SCAN = 10_000;
+    let used = 0;
+    for (const id of ids) {
+      const recent = await this.store.sessionsFor(id, SCAN);
+      // Rows come newest change first; fewer than asked for means every checkout of the window is here.
+      if (recent.length >= SCAN && recent.every((x) => x.createdAt.getTime() >= since)) return null;
+      used += this.dayTotal(recent, since);
+    }
+    return used;
+  }
+
+  private async checkLaunchLimits(m: Merchant, cents: number): Promise<void> {
+    const { max, total } = this.limitsFor(m);
+    if (max !== undefined && cents > max) throw new EngineError("INVALID_REQUEST", m.limits ? `a single checkout can be at most ${dollars(max)} at this business's verification level` : `a single checkout can be at most ${dollars(max)} for now`);
+    if (!total) return;
+    const used = await this.usedIn(total.ids, total.windowMs);
+    const span = total.what === "day" ? "today's" : "this month's";
+    if (used === null) throw new EngineError("INVALID_REQUEST", `this ${m.limits ? "business" : "project"} has reached ${span} checkout limit`);
+    if (used + cents > total.cents)
+      throw new EngineError("INVALID_REQUEST", m.limits ? `this business can take at most ${dollars(total.cents)} in checkouts over 30 days at its verification level; ${dollars(Math.max(0, total.cents - used))} is left` : `this project can take at most ${dollars(total.cents)} in checkouts a day for now; ${dollars(Math.max(0, total.cents - used))} is left`);
+  }
+
+  /** How much of its rolling limit a project's business has used, for the dashboard. */
+  async limitUsage(merchantId: string): Promise<{ perCheckoutCents: number | null; totalCents: number | null; usedCents: number; window: "day" | "month" | null }> {
+    const m = await this.merchant(merchantId);
+    const { max, total } = this.limitsFor(m);
+    const used = total ? ((await this.usedIn(total.ids, total.windowMs)) ?? total.cents) : 0;
+    return { perCheckoutCents: max ?? null, totalCents: total?.cents ?? null, usedCents: used, window: total?.what ?? null };
+  }
+
+  /**
+   * Sets a business's limits on every one of its projects, or takes them off (null) so the launch limits apply.
+   * The caller passes all of the business's project ids.
+   */
+  async setBusinessLimits(merchantIds: string[], limits: { perCheckoutCents?: number; monthlyCents?: number } | null): Promise<void> {
+    for (const v of [limits?.perCheckoutCents, limits?.monthlyCents]) if (v !== undefined && (!Number.isSafeInteger(v) || v < 100)) throw new EngineError("INVALID_REQUEST", "limits are whole cents, at least 100");
+    const group = [...new Set(merchantIds)].sort();
+    for (const id of group) {
+      const m = await this.store.getMerchant(id);
+      if (!m) throw new EngineError("NOT_FOUND", "no such project");
+      const next: Merchant = { ...m };
+      if (limits) next.limits = { ...(limits.perCheckoutCents !== undefined ? { perCheckoutCents: limits.perCheckoutCents } : {}), ...(limits.monthlyCents !== undefined ? { monthlyCents: limits.monthlyCents } : {}), group };
+      else delete next.limits;
+      await this.store.putMerchant(next);
+    }
   }
 
   async createSession(apiKey: string, body: { amount_cents: number; reference: string }, idempotencyKey: string): Promise<{ id: string; checkout_url: string; client_token: string; expires_at: string }> {
@@ -795,9 +849,9 @@ export class RecievrEngine {
     // The day's limit is checked and the checkout saved one at a time per project in this process. Across
     // servers, each checkout is counted again after it is saved and withdrawn if the day is over: the last
     // checkout to count always sees every one that stayed, so together they never pass the limit.
-    const daily = this.cfg.dailyCheckoutCents !== undefined;
-    const { s, tok } = await this.oneAtATime(daily ? `limit:${m.id}` : null, async () => {
-    await this.checkLaunchLimits(m.id, body.amount_cents);
+    const total = this.limitsFor(m).total;
+    const { s, tok } = await this.oneAtATime(total ? `limit:${total.ids.slice().sort()[0]}` : null, async () => {
+    await this.checkLaunchLimits(m, body.amount_cents);
 
     if (this.ports.vaults && m.vault === undefined) {
       // A company from before per-company wallets gets its own now.
@@ -828,10 +882,10 @@ export class RecievrEngine {
       history: [{ at: now, event: "created", state: "open" }],
     };
     const version = await this.store.saveSession(s, null, []);
-    if (daily && (await this.usedToday(m.id)) > (this.cfg.dailyCheckoutCents as number)) {
+    if (total && ((await this.usedIn(total.ids, total.windowMs)) ?? Infinity) > total.cents) {
       const at = this.ports.clock.now();
-      await this.store.saveSession({ ...s, state: "expired", history: [...s.history, { at, event: "window_closed_empty", state: "expired", note: "withdrawn: over the day's limit" }] }, version, []);
-      throw new EngineError("INVALID_REQUEST", "this project has reached today's checkout limit; it frees up over the next 24 hours");
+      await this.store.saveSession({ ...s, state: "expired", history: [...s.history, { at, event: "window_closed_empty", state: "expired", note: `withdrawn: over the ${total.what}'s limit` }] }, version, []);
+      throw new EngineError("INVALID_REQUEST", total.what === "day" ? "this project has reached today's checkout limit; it frees up over the next 24 hours" : "this business has reached its checkout limit for the last 30 days");
     }
     return { s, tok };
     });

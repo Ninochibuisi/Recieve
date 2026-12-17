@@ -35,6 +35,38 @@ test("launch limits hold when many checkouts arrive at the same moment", async (
   assert.equal(made, 2, `the day's $10,000 allows two $5,000 checkouts, not ${made}`);
 });
 
+test("business limits: replace the launch limits and count the month across every project of the business", async () => {
+  const w = await world({ limits: { max: 500_000, daily: 1_000_000 } });
+  const second = await w.engine.registerMerchant({ name: "Y", domain: "y.example", allowedOrigins: ["https://y.example"], webhookUrl: "https://y.example/h", settlement: { chain: "arbitrum", symbol: "USDC", address: MERCHANT_ADDR } });
+  const ids = [w.reg.merchant.id, second.merchant.id];
+  await w.engine.setBusinessLimits(ids, { perCheckoutCents: 100_000, monthlyCents: 500_000 });
+  const make = (key: string, cents: number, n: string) => w.engine.createSession(key, { amount_cents: cents, reference: n }, `biz-${n}-0000`);
+  await assert.rejects(make(w.reg.apiKey, 100_001, "big"), /at most \$1,000 at this business's verification level/);
+  for (let i = 0; i < 3; i++) await make(w.reg.apiKey, 100_000, `a${i}`);
+  await make(second.apiKey, 100_000, "b0");
+  // the other project's checkouts count too
+  await assert.rejects(make(second.apiKey, 100_000 + 1, "b1"), /at most/);
+  await make(second.apiKey, 100_000, "b2");
+  await assert.rejects(make(w.reg.apiKey, 100, "over"), /\$5,000 in checkouts over 30 days.*\$0 is left/);
+  assert.deepEqual(await w.engine.limitUsage(second.merchant.id), { perCheckoutCents: 100_000, totalCents: 500_000, usedCents: 500_000, window: "month" });
+  w.advance(30 * 86_400_000 + 1);
+  await make(second.apiKey, 100_000, "later");
+  // raising the level lifts both; taking the limits off brings the launch limits back
+  await w.engine.setBusinessLimits(ids, { perCheckoutCents: 1_000_000, monthlyCents: 5_000_000 });
+  await make(w.reg.apiKey, 900_000, "raised");
+  await w.engine.setBusinessLimits(ids, null);
+  await assert.rejects(make(w.reg.apiKey, 500_001, "off"), /for now/);
+});
+
+test("business limits hold when many checkouts arrive at once across two projects", async () => {
+  const w = await world();
+  const second = await w.engine.registerMerchant({ name: "Y", domain: "y.example", allowedOrigins: ["https://y.example"], webhookUrl: "https://y.example/h", settlement: { chain: "arbitrum", symbol: "USDC", address: MERCHANT_ADDR } });
+  await w.engine.setBusinessLimits([w.reg.merchant.id, second.merchant.id], { monthlyCents: 1_000_000 });
+  const keys = [w.reg.apiKey, second.apiKey];
+  const all = await Promise.allSettled(Array.from({ length: 10 }, (_, i) => w.engine.createSession(keys[i % 2] as string, { amount_cents: 500_000, reference: `brace-${i}` }, `brace-${i}-0000`)));
+  assert.equal(all.filter((r) => r.status === "fulfilled").length, 2);
+});
+
 test("sessions need a valid key, are idempotent and rate limited", async () => {
   const w = await world();
   await assert.rejects(() => w.engine.createSession("rcsk_test_AAAAAAAAAAAA_" + "a".repeat(43), { amount_cents: 100, reference: "x" }, "idem-00001"), EngineError);

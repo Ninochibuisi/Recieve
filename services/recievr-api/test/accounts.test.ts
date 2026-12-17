@@ -939,3 +939,46 @@ test("PEN: password guessing slows down per network and per address, and a reset
   for (let i = 0; i < 10; i++) if ((await t.post("/app/api/signin/password", { email: "ned@northwind.example", password: `spread ${i} guess x` }, "", `10.3.${i}.1`)).statusCode === 429) spread = true;
   assert.ok(spread, "many networks guessing one address are slowed");
 });
+
+/* ---------- verification levels and limits ---------- */
+
+test("levels: approval starts a business at basic, every live project shares its limits, and it can ask for more", async () => {
+  const t = await setup("live");
+  const owner = await t.signup("ada@northwind.example");
+  const url = `/app/api/orgs/${owner.org}`;
+  // no raise before approval
+  assert.equal((await t.post(`${url}/limits/raise`, { monthlyCents: 2_000_000, note: "We sell audio gear online.", proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie)).statusCode, 409);
+  await t.post(`${url}/review`, { business: BUSINESS, submit: true, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
+  await t.accounts.decide(owner.org, true, null, "boss@recievr.example", "10.9.9.9");
+  const made = async (name: string) => {
+    const r = await t.post(`${url}/projects`, { name, domain: "northwind.example", webhookUrl: "https://northwind.example/hooks", allowedOrigins: ["https://northwind.example"], chain: "arbitrum", symbol: "USDC", address: ADDR, singleAddress: true, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
+    assert.equal(r.statusCode, 201, r.body);
+    return r.json() as { project: { id: string }; apiKey: string };
+  };
+  const a = await made("Shop");
+  const b = await made("App");
+  const ma = await t.h.engine.merchant(a.project.id);
+  assert.deepEqual(ma.limits, { perCheckoutCents: 100_000, monthlyCents: 500_000, group: [a.project.id, b.project.id].sort() }, "the first project learns of the second");
+  // one business, one month: the two projects share it
+  await t.h.engine.createSession(a.apiKey, { amount_cents: 100_000, reference: "order-1" }, "lvl-a-000001");
+  await assert.rejects(t.h.engine.createSession(b.apiKey, { amount_cents: 100_001, reference: "order-2" }, "lvl-b-000001"), /at most \$1,000/);
+  const seen = (await t.get(`${url}/limits`, owner.cookie)).json();
+  assert.deepEqual(seen, { level: { tier: "basic", perCheckoutCents: 100_000, monthlyCents: 500_000 }, usedCents: 100_000, raise: null });
+
+  // asking for more: a passkey touch, a real reason, and a developer can't
+  assert.equal((await t.post(`${url}/limits/raise`, { monthlyCents: 2_000_000, note: "more", proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie)).statusCode, 400);
+  const dev = await t.join(owner, "dev@northwind.example", "developer");
+  assert.equal((await t.post(`${url}/limits/raise`, { monthlyCents: 2_000_000, note: "We sell audio gear online.", proof: await t.proof(dev.cookie, dev.pk) }, dev.cookie)).statusCode, 403);
+  const asked = await t.post(`${url}/limits/raise`, { monthlyCents: 2_000_000, note: "We sell audio gear online.", proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
+  assert.equal(asked.statusCode, 200, asked.body);
+  assert.equal((await t.get(`${url}/limits`, owner.cookie)).json().raise.monthlyCents, 2_000_000);
+  assert.ok(t.mail.some((m) => m.subject === "We have your request for higher limits"));
+
+  // Recievr's owner raises the level: enhanced needs sane numbers; the request is cleared
+  assert.ok("refused" in (await t.accounts.setLevel(owner.org, "enhanced", { perCheckoutCents: 900_000, monthlyCents: 100 }, "boss@recievr.example", "10.9.9.9")));
+  const up = await t.accounts.setLevel(owner.org, "verified", {}, "boss@recievr.example", "10.9.9.9");
+  assert.ok(!("refused" in up));
+  if ("org" in up) assert.equal(up.org.raise, undefined);
+  assert.equal((await t.get(`${url}/limits`, owner.cookie)).json().level.monthlyCents, 5_000_000);
+  assert.ok(t.mail.some((m) => m.subject === "Your limits have changed" && /\$10,000 in one payment/.test(m.text)));
+});

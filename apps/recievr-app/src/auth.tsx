@@ -304,7 +304,7 @@ export function AuthenticatorCard({ me, refresh, Card }: { me: Me; refresh: () =
     }
   };
   return (
-    <Card title="Authenticator app" note={me.authenticator ? "On. Signing in asks for a code from your app, like Google Authenticator, 1Password or Authy." : "Recommended. A code from an app on your phone, like Google Authenticator, keeps your account safe even if someone learns your password."}>
+    <Card title="Authenticator app" note={me.authenticator ? "On. Signing in asks for a code from your app." : "Recommended. A code from an app on your phone."}>
       <Problem error={error} />
       {setup ? (
         <form className="stack" onSubmit={(e) => (e.preventDefault(), void run(async () => (await api.totpFinish(code.trim()), setSetup(null), setCode(""), refresh()), "Couldn't check the code."))}>

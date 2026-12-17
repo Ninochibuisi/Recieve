@@ -251,6 +251,17 @@ try {
     await page.getByText("Nobody waiting").waitFor();
     await page.getByRole("cell", { name: /Northwind Audio Ltd/ }).waitFor();
     assert.equal((await accountStore.org("org_northwind01"))?.review?.status, "approved");
+    // approval starts it at basic; an owner raises the level with a passkey touch
+    await page.getByText("$1,000 a payment, $5,000 over 30 days").waitFor();
+    await page.getByRole("button", { name: "Change" }).click();
+    await page.getByLabel("Level").selectOption("enhanced");
+    await page.getByLabel("One payment, dollars").fill("20,000");
+    await page.getByLabel("30 days, dollars").fill("200,000");
+    await page.getByRole("button", { name: "Save level" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Set level" }).click();
+    await page.getByText("$20,000 a payment, $200,000 over 30 days").waitFor();
+    await shot(page, "10d-business-level");
+    assert.equal((await accountStore.org("org_northwind01"))?.level?.tier, "enhanced");
   });
 
   await step("customer reports: what the check found, their words as plain text, closed with a note", async () => {

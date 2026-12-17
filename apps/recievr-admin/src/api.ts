@@ -150,9 +150,13 @@ export type BusinessReview = {
   decidedAt: string | null;
   decidedBy: string | null;
   note: string | null;
+  level: { tier: Tier; perCheckoutCents: number; monthlyCents: number; setAt: string; setBy: string } | null;
+  raise: { at: string; by: string; monthlyCents: number; note: string } | null;
 };
+export type Tier = "basic" | "verified" | "enhanced";
 
 export const api = {
+  setLevel: (id: string, tier: Tier, limits: { perCheckoutCents?: number; monthlyCents?: number }, proof: string) => call<{ level: unknown }>("POST", `/reviews/${id}/level`, { tier, ...limits, proof }),
   reviews: () => call<{ on: boolean; reviews: BusinessReview[] }>("GET", "/reviews"),
   decideReview: (id: string, approve: boolean, note: string | null, proof: string) => call<{ review: unknown }>("POST", `/reviews/${id}/decide`, { approve, ...(note ? { note } : {}), proof }),
   me: () => call<Me>("GET", "/me"),

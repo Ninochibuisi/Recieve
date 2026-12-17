@@ -301,6 +301,15 @@ try {
     await page.getByRole("button", { name: "Projects" }).click();
     await page.getByRole("button", { name: "Business" }).click();
     await page.getByText("You can take live payments").waitFor();
+    // limits: basic to start, and a request for more
+    await page.getByText("$0 of $5,000, $5,000 left").waitFor();
+    await page.getByRole("button", { name: "Ask for higher limits" }).click();
+    await page.getByLabel("Expected a month, in dollars").fill("20,000");
+    await page.getByLabel("What you sell and who buys it").fill("Studio headphones, sold to shops in Europe.");
+    await page.getByRole("button", { name: "Send request" }).click();
+    await confirmByEmail(page, ME);
+    await page.getByText(/You asked for \$20,000 a month/).waitFor();
+    await shot(page, "9b2-live-limits");
     await page.getByRole("button", { name: "Make a live project" }).click();
     await page.getByRole("button", { name: "Create a live project" }).click();
     const d = page.getByRole("dialog");

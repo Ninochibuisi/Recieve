@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, type BusinessReview } from "../api";
+import { api, type BusinessReview, type Tier } from "../api";
 import { ago, Button, Empty, useLoad, useStepUp, useToast, when } from "../ui";
 
 const VOLUME: Record<string, string> = { "under-10k": "Under $10,000 a month", "10k-100k": "$10,000 to $100,000 a month", "100k-1m": "$100,000 to $1 million a month", "over-1m": "Over $1 million a month" };
@@ -23,13 +23,14 @@ export function Businesses() {
   if (!data) return <div className="loading" aria-busy="true" />;
   const waiting = data.reviews.filter((r) => r.status === "submitted");
   const done = data.reviews.filter((r) => r.status !== "submitted");
+  const approved = data.reviews.filter((r) => r.status === "approved").sort((a, b) => Number(!!b.raise) - Number(!!a.raise));
   return (
     <div className="page narrow">
       <header className="page-head">
         <div>
           <p className="eyebrow">Live payments</p>
           <h1 className="h1">Businesses</h1>
-          <p className="muted">Businesses sign up on the live dashboard and send their details. They can't make live projects or keys until you approve them here.</p>
+          <p className="muted">Approve a business before it takes real payments.</p>
         </div>
       </header>
       {!data.on ? <div className="notice tone-idle">Business reviews run on the live server. This is the test server, where every account opens in test mode without one.</div> : null}
@@ -37,6 +38,17 @@ export function Businesses() {
       {waiting.map((r) => (
         <Review key={r.id} r={r} reload={reload} />
       ))}
+      {approved.length ? (
+        <section className="panel">
+          <div className="panel-head">
+            <h2 className="h2">Limits</h2>
+            <span className="muted small">Counted across all of a business's projects</span>
+          </div>
+          {approved.map((r) => (
+            <LevelRow key={r.id} r={r} reload={reload} />
+          ))}
+        </section>
+      ) : null}
       {done.length ? (
         <section className="panel">
           <div className="panel-head">
@@ -69,6 +81,98 @@ export function Businesses() {
             </tbody>
           </table>
         </section>
+      ) : null}
+    </div>
+  );
+}
+
+const TIER_WORDS: Record<Tier, string> = { basic: "Basic", verified: "Verified", enhanced: "Enhanced" };
+const usd = (cents: number) => `$${(cents / 100).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
+const toCents = (s: string) => {
+  const n = Number(s.replace(/[$,\s]/g, ""));
+  return Number.isFinite(n) && n >= 1 ? Math.round(n * 100) : null;
+};
+
+/** One approved business: its level, any request for more, and a way to change it. */
+function LevelRow({ r, reload }: { r: BusinessReview; reload: () => Promise<void> }) {
+  const stepUp = useStepUp();
+  const toast = useToast();
+  const [editing, setEditing] = useState(false);
+  const [tier, setTier] = useState<Tier>(r.level?.tier === "basic" ? "verified" : (r.level?.tier ?? "basic"));
+  const [per, setPer] = useState("");
+  const [month, setMonth] = useState("");
+  const name = r.business?.legalName ?? r.name;
+  const custom = tier === "enhanced" ? { perCheckoutCents: toCents(per), monthlyCents: toCents(month) } : null;
+  const ready = !custom || (custom.perCheckoutCents !== null && custom.monthlyCents !== null && custom.monthlyCents >= custom.perCheckoutCents);
+  return (
+    <div className="level-row">
+      <div className="row between">
+        <div>
+          <p className="strong">{name}</p>
+          <p className="muted small">{r.level ? `${usd(r.level.perCheckoutCents)} a payment, ${usd(r.level.monthlyCents)} over 30 days` : "Launch limits"}</p>
+        </div>
+        <div className="row">
+          {r.level ? <span className="badge">{TIER_WORDS[r.level.tier]}</span> : null}
+          {!editing ? (
+            <Button kind="ghost" onClick={() => setEditing(true)}>
+              Change
+            </Button>
+          ) : null}
+        </div>
+      </div>
+      {r.raise ? (
+        <div className="notice tone-warn gap-top">
+          {r.raise.by} asked {ago(r.raise.at)} for {usd(r.raise.monthlyCents)} a month: {r.raise.note}
+        </div>
+      ) : null}
+      {editing ? (
+        <div className="stack gap-top">
+          <div className="field">
+            <label htmlFor={`tier-${r.id}`}>Level</label>
+            <select id={`tier-${r.id}`} className="input" value={tier} onChange={(e) => setTier(e.target.value as Tier)}>
+              <option value="basic">Basic: $1,000 a payment, $5,000 over 30 days</option>
+              <option value="verified">Verified: $10,000 a payment, $50,000 over 30 days</option>
+              <option value="enhanced">Enhanced: set by hand</option>
+            </select>
+            <p className="field-hint">Verified needs the owners' ID and proof of the business. Enhanced needs a closer look at where the money comes from.</p>
+          </div>
+          {tier === "enhanced" ? (
+            <div className="row">
+              <div className="field grow">
+                <label htmlFor={`per-${r.id}`}>One payment, dollars</label>
+                <input id={`per-${r.id}`} className="input" inputMode="decimal" value={per} onChange={(e) => setPer(e.target.value)} />
+              </div>
+              <div className="field grow">
+                <label htmlFor={`month-${r.id}`}>30 days, dollars</label>
+                <input id={`month-${r.id}`} className="input" inputMode="decimal" value={month} onChange={(e) => setMonth(e.target.value)} />
+              </div>
+            </div>
+          ) : null}
+          <div className="row end">
+            <Button kind="ghost" onClick={() => setEditing(false)}>
+              Cancel
+            </Button>
+            <Button
+              kind="black"
+              disabled={!ready}
+              onClick={() =>
+                stepUp({
+                  title: `Set ${name} to ${TIER_WORDS[tier]}?`,
+                  detail: "It applies to every project of theirs right away, and we email them.",
+                  confirm: "Set level",
+                  run: async (proof) => {
+                    await api.setLevel(r.id, tier, custom ? { perCheckoutCents: custom.perCheckoutCents as number, monthlyCents: custom.monthlyCents as number } : {}, proof);
+                    toast(`${name} is now ${TIER_WORDS[tier]}.`);
+                    setEditing(false);
+                    await reload();
+                  },
+                })
+              }
+            >
+              Save level
+            </Button>
+          </div>
+        </div>
       ) : null}
     </div>
   );

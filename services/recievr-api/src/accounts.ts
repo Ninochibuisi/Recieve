@@ -164,8 +164,25 @@ export type Org = {
   projects: string[];
   /** The referral code the person arrived with, kept for when the business goes live (test projects earn nobody anything). */
   referral?: string;
+  /** Live organisations: the verification level that sets the business's limits. Starts at basic on approval. */
+  level?: Level;
+  /** A request from the business for higher limits, waiting for Recievr's owners. */
+  raise?: RaiseRequest;
   createdAt: string;
 };
+
+/**
+ * Verification levels. Basic needs only the approved business details. Verified needs the owners' identity and
+ * proof of the business, checked by Recievr. Enhanced has limits set by hand after a closer look.
+ * Limits count every project of the business together: one checkout, and all checkouts over 30 days.
+ */
+export type Tier = "basic" | "verified" | "enhanced";
+export const TIERS: Record<Exclude<Tier, "enhanced">, { perCheckoutCents: number; monthlyCents: number }> = {
+  basic: { perCheckoutCents: 100_000, monthlyCents: 500_000 },
+  verified: { perCheckoutCents: 1_000_000, monthlyCents: 5_000_000 },
+};
+export type Level = { tier: Tier; perCheckoutCents: number; monthlyCents: number; setAt: string; setBy: string };
+export type RaiseRequest = { at: string; by: string; monthlyCents: number; note: string };
 export type Member = { orgId: string; accountId: string; role: Role; addedAt: string; addedBy: string | null; roleSince?: string };
 export type Invite = { id: string; orgId: string; email: string; role: Role; tokenHash: string; expiresAt: string; by: string };
 export type AccountAudit = { at: string; action: string; by?: string; org?: string; detail?: string; ip: string };
@@ -1572,6 +1589,54 @@ export class Accounts {
     );
   }
 
+  /** A business asks for higher limits. One request waits at a time; sending again replaces it. */
+  async requestRaise(ip: string, t: string | undefined, orgId: string, proof: unknown, input: { monthlyCents: number; note: string }): Promise<{ raise: RaiseRequest } | No> {
+    if (this.mode !== "live") return no("Limits are raised from the live dashboard.", 400);
+    const ok = await this.authorize(t, orgId, "business.manage", proof);
+    if (isNo(ok)) return ok;
+    const note = input.note.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " ").trim().slice(0, 1000);
+    if (!Number.isSafeInteger(input.monthlyCents) || input.monthlyCents < 100 || input.monthlyCents > 100_000_000_000) return no("Say how much you expect to take in a month.", 400);
+    if (note.length < 10) return no("Tell us a little about what you sell and why you need more.", 400);
+    const raise = await this.store.updateOrg(orgId, async (o) => {
+      if (o.review?.status !== "approved") throw new ReviewLocked();
+      const next: RaiseRequest = { at: this.iso(), by: ok.account.email, monthlyCents: input.monthlyCents, note };
+      return { org: { ...o, raise: next }, result: next };
+    }).catch((e: unknown) => (e instanceof ReviewLocked ? null : Promise.reject(e)));
+    if (!raise) return no("Your business needs to be approved first.", 409, "CONFLICT");
+    await this.store.audit({ at: this.iso(), action: "higher limits requested", by: ok.account.id, org: orgId, ip });
+    this.send([ok.account.email], "We have your request for higher limits", "We'll reply by email, usually within two working days, with anything we need from you.", {
+      heading: "We have your request for higher limits",
+      body: ["We'll reply by email, usually within two working days, with anything we need from you."],
+    });
+    return { raise };
+  }
+
+  /** A Recievr owner sets a business's level. Enhanced takes limits by hand; the others use the table. */
+  async setLevel(orgId: string, tier: Tier, custom: { perCheckoutCents?: number; monthlyCents?: number }, by: string, ip: string): Promise<{ org: Org } | No> {
+    let limits: { perCheckoutCents: number; monthlyCents: number };
+    if (tier === "enhanced") {
+      const { perCheckoutCents: per, monthlyCents: month } = custom;
+      if (per === undefined || month === undefined || !Number.isSafeInteger(per) || !Number.isSafeInteger(month) || per < 100 || month < per) return no("Enhanced needs both limits, in cents, the month at least the single checkout.", 400);
+      limits = { perCheckoutCents: per, monthlyCents: month };
+    } else limits = TIERS[tier];
+    const org = await this.store.updateOrg(orgId, async (o) => {
+      if (o.mode !== "live" || o.review?.status !== "approved") throw new ReviewLocked();
+      const { raise: _done, ...rest } = o;
+      const next: Org = { ...rest, level: { tier, ...limits, setAt: this.iso(), setBy: by } };
+      return { org: next, result: next };
+    }).catch((e: unknown) => (e instanceof ReviewLocked || (e instanceof Error && e.message === "no such organisation") ? null : Promise.reject(e)));
+    if (!org) return no("Only an approved live business has a level.", 409, "CONFLICT");
+    await this.store.audit({ at: this.iso(), action: `verification level set to ${tier}`, org: orgId, detail: `${by}: $${limits.perCheckoutCents / 100} a checkout, $${limits.monthlyCents / 100} over 30 days`, ip });
+    const owners = (await this.reviews()).find((x) => x.org.id === orgId)?.owners ?? [];
+    const money = (c: number) => `$${(c / 100).toLocaleString("en-US")}`;
+    this.send(owners, "Your limits have changed", `You can now take up to ${money(limits.perCheckoutCents)} in one payment and ${money(limits.monthlyCents)} over 30 days.`, {
+      heading: "Your limits have changed",
+      body: [`You can now take up to ${money(limits.perCheckoutCents)} in one payment and ${money(limits.monthlyCents)} over 30 days.`],
+      action: { label: "Open your dashboard", url: `${this.rp.origin}/` },
+    });
+    return { org };
+  }
+
   /** A Recievr owner's decision. The caller has checked who they are and their passkey touch. */
   async decide(orgId: string, approve: boolean, note: string | null, by: string, ip: string): Promise<{ review: Review } | No> {
     const clean = note === null ? null : note.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " ").trim().slice(0, 500) || null;
@@ -1579,7 +1644,8 @@ export class Accounts {
     const review = await this.store.updateOrg(orgId, async (o) => {
       if (o.mode !== "live" || o.review?.status !== "submitted") throw new ReviewLocked();
       const next: Review = { ...o.review, status: approve ? "approved" : "declined", decidedAt: this.iso(), decidedBy: by, note: clean };
-      return { org: { ...o, review: next }, result: next };
+      const level: Partial<Org> = approve && !o.level ? { level: { tier: "basic", ...TIERS.basic, setAt: this.iso(), setBy: by } } : {};
+      return { org: { ...o, review: next, ...level }, result: next };
     }).catch((e: unknown) => (e instanceof ReviewLocked || (e instanceof Error && e.message === "no such organisation") ? null : Promise.reject(e)));
     if (!review) return no("That business isn't waiting for a decision.", 409, "CONFLICT");
     await this.store.audit({ at: this.iso(), action: approve ? "business approved for live payments" : "business declined", org: orgId, detail: by, ip });
@@ -1598,6 +1664,11 @@ export class Accounts {
       });
     return { review };
   }
+}
+
+/** The limits to put on a business's projects, or null while it has no level (the launch limits apply). */
+export function levelLimits(o: Org): { perCheckoutCents: number; monthlyCents: number } | null {
+  return o.mode === "live" && o.level ? { perCheckoutCents: o.level.perCheckoutCents, monthlyCents: o.level.monthlyCents } : null;
 }
 
 class ReviewLocked extends Error {}

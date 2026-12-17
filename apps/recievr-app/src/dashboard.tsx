@@ -226,7 +226,7 @@ function Banners({ me, refresh, goSecurity }: { me: Me; refresh: () => void; goS
       <div className="banner tone-warn">
         <div className="grow">
           <p className="strong">Add extra protection (recommended)</p>
-          <p>A passkey or an authenticator app keeps your account safe even if someone gets into your email or learns your password.</p>
+          <p>Add a passkey or an authenticator app to your sign-in.</p>
         </div>
         <div className="row wrap">
           <Button kind="ink" onClick={goSecurity}>
