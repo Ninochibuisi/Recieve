@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="color-scheme" content="light" />
+    <title>Developer docs · Recievr</title>
+    <meta name="description" content="Take crypto payments with Recievr: create a checkout, receive signed webhooks, go live." />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  </head>
+  <body class="doc-page">
+    <header class="doc-nav">
+      <div class="wrap doc-nav-inner">
+        <a class="doc-home" href="/">Recievr</a>
+        <nav aria-label="Pages"><a href="/docs/">Docs</a><a href="%VITE_SIGNIN_URL%">Sign in</a></nav>
+      </div>
+    </header>
+    <main id="main" class="wrap doc">
+      <h1>Developer docs</h1>
+      <p class="doc-meta">Everything you need to take your first payment.</p>
+      <p>Recievr takes a crypto payment for an order and sends it to your wallet, in the dollar coin you choose. You create a checkout from your server, send your customer to it, and get a signed webhook when it is paid.</p>
+      <h2 id="start">Start</h2>
+      <ol>
+        <li><a href="%VITE_SIGNUP_URL%">Create an account</a> and make a project. You get a secret key and a webhook signing secret.</li>
+        <li>Switch to test mode in the dashboard to build with test keys. Nothing real moves there.</li>
+        <li>When you are ready, send your business details from the Business page. Live keys open once we approve them.</li>
+      </ol>
+      <h2 id="checkout">Create a checkout</h2>
+      <pre><code>curl https://pay.recievr.com/v1/sessions \
+  -H "Authorization: Bearer $RECIEVR_API_KEY" \
+  -H "Idempotency-Key: order-1042" \
+  -H "Content-Type: application/json" \
+  -d '{"amount_cents": 12900, "reference": "order-1042"}'</code></pre>
+      <p>The reply has <code>checkout_url</code>. Send your customer there. Amounts are whole US cents. The reference is your own order id and comes back on every update.</p>
+      <h2 id="webhooks">Webhooks</h2>
+      <p>We post each update to your webhook address, signed with your signing secret in the <code>recievr-signature</code> header. Check the signature, then act on the event. Mark an order paid only on <code>checkout.session.completed</code>.</p>
+      <table>
+        <thead><tr><th scope="col">Event</th><th scope="col">Meaning</th></tr></thead>
+        <tbody>
+          <tr><td><code>checkout.session.payment_detected</code></td><td>A payment is on its way and waiting for confirmations. Don't fulfil yet.</td></tr>
+          <tr><td><code>checkout.session.completed</code></td><td>The payment is confirmed. Fulfil the order.</td></tr>
+          <tr><td><code>checkout.session.underpaid</code></td><td>Less than the amount arrived. The customer can send the rest.</td></tr>
+          <tr><td><code>checkout.session.held</code></td><td>The payment is held for a check. Wait for the next update.</td></tr>
+          <tr><td><code>checkout.session.expired</code></td><td>Nobody paid in time.</td></tr>
+        </tbody>
+      </table>
+      <p>Deliveries retry with growing gaps for about three days. Events can arrive more than once; use the event id to ignore repeats.</p>
+      <h2 id="settings">Checkout settings</h2>
+      <p>Per project, in the dashboard: which networks customers can pay on, how long a checkout stays open, your accent colour, and whether your customer pays the service fee. When they do, the reply and webhooks carry <code>fee_cents</code>, <code>price_cents</code> and <code>customer_fee_cents</code>.</p>
+      <h2 id="limits">Limits</h2>
+      <p>Each business has a limit on one payment and on what it takes over 30 days, across all its projects. Ask for more from the Business page.</p>
+      <h2 id="errors">Errors</h2>
+      <p>Errors come back as <code>{"error": {"code": "...", "message": "..."}}</code> with a matching HTTP status. Retry a failed request with the same Idempotency-Key and you never make two checkouts.</p>
+      <h2 id="agents">AI assistants</h2>
+      <p>A plain text guide for AI assistants helping someone set up Recievr is at <a href="/llms.txt">/llms.txt</a>.</p>
+    </main>
+    <footer class="doc-foot">
+      <div class="wrap doc-foot-inner">
+        <a href="/terms/">Terms</a><a href="/privacy/">Privacy</a><a href="/acceptable-use/">Acceptable use</a><a href="/docs/">Docs</a><a href="/llms.txt">For AI assistants</a>
+      </div>
+    </footer>
+    <script type="module" src="/src/doc.ts"></script>
+  </body>
+</html>

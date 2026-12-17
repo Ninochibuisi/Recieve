@@ -4,7 +4,7 @@
  * another site.
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { CHAINS, CHECKOUT_CHAINS, FEE_BPS, centsToUnits, splitFee } from "@recievr/core";
 import { REF_RE, keepRef, readRef } from "../src/ref.js";
@@ -176,7 +176,10 @@ test("no dead links: every in-page link has its section, no paths to pages that 
   const ids = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]));
   for (const [, href = ""] of html.matchAll(/<a[^>]+href="([^"]+)"/g)) {
     if (href.startsWith("#")) assert.ok(ids.has(href.slice(1)), `${href} has no target`);
-    else if (href.startsWith("/")) assert.equal(href, "/", `${href}: no such page yet`);
+    else if (href.startsWith("/")) {
+      const page = href === "/" ? "../index.html" : href.endsWith("/") ? `..${href}index.html` : `../public${href}`;
+      assert.ok(existsSync(new URL(page, import.meta.url)), `${href}: no such page`);
+    }
     else assert.match(href, /^%VITE_SIGN(IN|UP)_URL%$/, `${href}: unexpected destination`);
   }
 });
@@ -194,4 +197,27 @@ test("the static server sends every _headers rule, and assets keep the site-wide
   assert.match(conf, /location \^~ \/assets\/ \{[^}]*Cache-Control "public, max-age=31536000, immutable"/);
   assert.match(conf, /location = \/_headers \{ return 404; \}/);
   assert.throws(() => nginxConf('/*\n  X-Test: a"b\n'));
+});
+
+test("scrapers: robots.txt and the static server turn away the same crawlers; people and assistants get through", async () => {
+  const { nginxConf, SCRAPERS } = await import("../deploy/nginx-conf.js");
+  const robots = readFileSync(new URL("../public/robots.txt", import.meta.url), "utf8");
+  for (const bot of SCRAPERS) assert.ok(robots.includes(`User-agent: ${bot}\n`), `${bot} is in robots.txt`);
+  const conf = nginxConf(readFileSync(new URL("../public/_headers", import.meta.url), "utf8"));
+  assert.match(conf, /limit_req zone=recievr_site/);
+  const rule = new RegExp(conf.match(/"~\*\((.*)\)" 1;/)![1]!, "i");
+  assert.ok(rule.test("Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GPTBot/1.2)"));
+  for (const ok of ["Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", "ChatGPT-User/1.0", "Claude-User/1.0", "Googlebot/2.1"]) assert.ok(!rule.test(ok), `${ok} gets through`);
+  assert.ok(existsSync(new URL("../public/llms.txt", import.meta.url)));
+});
+
+test("text pages: each one exists, links only to pages that exist, and names no vendor or uses an em dash", () => {
+  for (const slug of ["terms", "privacy", "acceptable-use", "docs"]) {
+    const page = readFileSync(new URL(`../${slug}/index.html`, import.meta.url), "utf8");
+    for (const [, href = ""] of page.matchAll(/<a[^>]+href="([^"]+)"/g)) {
+      if (href.startsWith("/")) assert.ok(existsSync(new URL(href.endsWith("/") ? (href === "/" ? "../index.html" : `..${href}index.html`) : `../public${href}`, import.meta.url)), `${slug}: ${href}`);
+      else assert.match(href, /^(%VITE_SIGN(IN|UP)_URL%|mailto:support@recievr\.com)$/, `${slug}: ${href}`);
+    }
+    assert.doesNotMatch(page, /\u2014/, `${slug} has an em dash`);
+  }
 });

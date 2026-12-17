@@ -33,6 +33,9 @@ export function parseHeaders(text: string): Rule[] {
 const prefix = (path: string) => path.replace(/\*$/, "");
 const addHeaders = (hs: [string, string][], indent: string) => hs.map(([k, v]) => `${indent}add_header ${k} "${v}" always;`).join("\n");
 
+/** User agents that collect pages for training or resale; the same list robots.txt names. */
+export const SCRAPERS = ["GPTBot", "CCBot", "Google-Extended", "Applebot-Extended", "anthropic-ai", "ClaudeBot", "Bytespider", "meta-externalagent", "Amazonbot", "Diffbot", "omgili", "ImagesiftBot", "PetalBot"];
+
 /** An nginx server block (an envsubst template: ${PORT} is filled in when the container starts). */
 export function nginxConf(text: string): string {
   const rules = parseHeaders(text);
@@ -42,8 +45,18 @@ export function nginxConf(text: string): string {
   const locations = others.map((r) => `  location ^~ ${prefix(r.path)} {\n${addHeaders([...all, ...r.headers], "    ")}\n    try_files $uri =404;\n  }`);
   return [
     "# Generated from public/_headers by deploy/nginx-conf.ts. Edit _headers, not this.",
+    // Scrapers: crawlers that only collect pages for training or resale are turned away (robots.txt asks them
+    // first), and every address is held to a pace no person reading the site comes near.
+    "map $http_user_agent $recievr_scraper {",
+    "  default 0;",
+    `  "~*(${SCRAPERS.join("|")})" 1;`,
+    "}",
+    "limit_req_zone $binary_remote_addr zone=recievr_site:10m rate=20r/s;",
     "server {",
     "  listen ${PORT};",
+    "  limit_req zone=recievr_site burst=100 nodelay;",
+    "  limit_req_status 429;",
+    "  if ($recievr_scraper) { return 403; }",
     "  root /usr/share/nginx/html;",
     "  server_tokens off;",
     "  absolute_redirect off;",

@@ -21,6 +21,10 @@ for (const k of ["VITE_SIGNUP_ORIGIN", "VITE_CHECKOUT_ORIGIN"]) {
 export default defineConfig({
   build: {
     sourcemap: false,
+    rollupOptions: {
+      // The home page and the text pages, each served at its own folder (/terms/, /docs/ ...).
+      input: Object.fromEntries(["index", "terms/index", "privacy/index", "acceptable-use/index", "docs/index"].map((n) => [n.replace("/index", ""), new URL(`${n}.html`, import.meta.url).pathname])),
+    },
     // No data: URIs: the page's CSP allows files from its own origin only.
     assetsInlineLimit: 0,
     cssCodeSplit: false,
