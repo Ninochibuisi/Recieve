@@ -2,8 +2,10 @@
  * The merchant dashboard's server (app.recievr.com): sign-up, sign-in,
  * recovery, organisations and members, and the projects an organisation owns.
  *
- *   sign-up     email code, then a passkey; opens in test mode only
- *   sign-in     passkey only; cookie session (__Host-, HttpOnly, Secure, Strict)
+ *   sign-up     email code, then a passkey, a password, or emailed links
+ *   sign-in     passkey; or password then an authenticator or emailed code;
+ *               or an emailed code or link; cookie session (__Host-, HttpOnly,
+ *               Secure, Strict)
  *   changes     every change needs the session plus a same-origin request with
  *               the dashboard's header; keys, money, addresses and members also
  *               need the right role and a fresh passkey touch, and are locked
@@ -43,13 +45,13 @@ const reviewView = (r: Review | undefined) =>
   r ? { status: r.status, business: r.business, submittedAt: r.submittedAt, decidedAt: r.decidedAt, note: r.status === "declined" ? r.note : null } : null;
 
 /** Routes anyone can call without an account: where floods, stuffing and guessing land. */
-const GUARDED = new Set(["/app/api/signup/start", "/app/api/signup/verify", "/app/api/login/options", "/app/api/login/finish", "/app/api/recover/code", "/app/api/recover/start"]);
+const GUARDED = new Set(["/app/api/signup/start", "/app/api/signup/verify", "/app/api/login/options", "/app/api/login/finish", "/app/api/recover/code", "/app/api/recover/start", "/app/api/signup/password", "/app/api/signin/password", "/app/api/signin/email", "/app/api/signin/code", "/app/api/signin/link", "/app/api/reset/code", "/app/api/reset"]);
 /** Where a browser becomes known: a passkey just worked. */
-const KNOWN_AFTER = new Set(["/app/api/login/finish", "/app/api/signup/passkey/finish"]);
+const KNOWN_AFTER = new Set(["/app/api/login/finish", "/app/api/signup/passkey/finish", "/app/api/signup/password", "/app/api/signin/code", "/app/api/signin/link"]);
 
 const PAGE_CSP = ["default-src 'self'", "script-src 'self'", "style-src 'self'", "font-src 'self'", "img-src 'self' data:", "connect-src 'self'", "base-uri 'none'", "form-action 'self'", "object-src 'none'", "frame-ancestors 'none'"].join("; ");
 /** The dashboard's own pages; everything else under / is not found. */
-const PAGES = ["/", "/signup", "/signin", "/recover", "/recover/cancel", "/invite"];
+const PAGES = ["/", "/signup", "/signin", "/reset", "/recover", "/recover/cancel", "/invite"];
 
 const HEADERS: Record<string, string> = {
   "strict-transport-security": "max-age=63072000; includeSubDomains",
@@ -257,7 +259,40 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     return reply.code(201).send({ email: r.account.email, org: { id: r.org.id, name: r.org.name, mode: r.org.mode }, recoveryCodes: r.recoveryCodes, passkeys: 1, addSecondPasskey: true });
   });
 
+  app.post("/app/api/signup/password", { schema: { body: obj({ ticket: TOKEN, password: { anyOf: [{ type: "string", maxLength: 200 }, { type: "null" }] }, orgName: { type: "string", maxLength: 120 } }, ["ticket", "password"]) } }, async (req, reply) => {
+    const b = req.body as { ticket: string; password: string | null; orgName?: string };
+    const r = ok(await A.signupWithout(req.ip, b.ticket, b.password, b.orgName));
+    signedIn(reply, r.token);
+    return reply.code(201).send({ email: r.account.email, org: { id: r.org.id, name: r.org.name, mode: r.org.mode }, recoveryCodes: r.recoveryCodes, passkeys: 0, addSecondPasskey: false });
+  });
+
   /* ----- sign-in ----- */
+
+  /** A sign-in step either asks for the next code or, when done, sets the session. */
+  const signInReply = (reply: FastifyReply, r: Awaited<ReturnType<Accounts["signInCode"]>>) => {
+    const x = ok(r);
+    if ("token" in x) {
+      signedIn(reply, x.token);
+      return { done: true, email: x.account.email };
+    }
+    return x;
+  };
+  const CODE = { type: "string", maxLength: 40 };
+  app.post("/app/api/signin/password", { schema: { body: obj({ email: EMAIL, password: { type: "string", maxLength: 200 } }, ["email", "password"]) } }, async (req) => {
+    const b = req.body as { email: string; password: string };
+    return ok(await A.signInPassword(req.ip, b.email, b.password));
+  });
+  app.post("/app/api/signin/email", { schema: { body: obj({ email: EMAIL }, ["email"]) } }, async (req) => ok(await A.signInEmail(req.ip, (req.body as { email: string }).email)));
+  app.post("/app/api/signin/code", { schema: { body: obj({ flow: { type: "string", maxLength: 40 }, code: CODE }, ["flow", "code"]) } }, async (req, reply) => {
+    const b = req.body as { flow: string; code: string };
+    return signInReply(reply, await A.signInCode(req.ip, b.flow, b.code));
+  });
+  app.post("/app/api/signin/link", { schema: { body: obj({ link: TOKEN }, ["link"]) } }, async (req, reply) => signInReply(reply, await A.signInLink(req.ip, (req.body as { link: string }).link)));
+  app.post("/app/api/reset/code", { schema: { body: obj({ email: EMAIL }, ["email"]) } }, async (req) => ok(await A.resetCode(req.ip, (req.body as { email: string }).email)));
+  app.post("/app/api/reset", { schema: { body: obj({ email: EMAIL, code: CODE, password: { type: "string", maxLength: 200 }, authCode: CODE }, ["email", "code", "password"]) } }, async (req) => {
+    const b = req.body as { email: string; code: string; password: string; authCode?: string };
+    return ok(await A.resetPassword(req.ip, b.email, b.code.replace(/\s/g, ""), b.password, b.authCode));
+  });
 
   app.post("/app/api/login/options", { schema: { body: obj({ email: EMAIL }, ["email"]) } }, async (req) => ok(await A.loginOptions(req.ip, (req.body as { email: string }).email)));
 
@@ -291,6 +326,9 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
       recoveryCodesLeft: a.recoveryCodes.length,
       recoveryContact: a.recoveryContact ? maskEmail(a.recoveryContact) : null,
       recovery: a.recovery ? { readyAt: a.recovery.readyAt, startedAt: a.recovery.startedAt } : null,
+      password: !!a.password,
+      authenticator: !!a.totp,
+      holdUntil: a.holdUntil && Date.parse(a.holdUntil) > Date.now() ? a.holdUntil : null,
       orgs: r.session.kind === "full" ? r.orgs.map((o) => ({ id: o.org.id, name: o.org.name, mode: o.org.mode ?? "test", role: o.role, review: o.org.review?.status ?? null })) : [],
     };
   });
@@ -303,7 +341,21 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     return ok(await A.stepUpFinish(tokenOf(req), b.flow, b.response));
   });
 
+  app.post("/app/api/step-up/email", async (req) => ok(await A.stepUpEmail(tokenOf(req))));
+  app.post("/app/api/step-up/code", { schema: { body: obj({ method: { type: "string", enum: ["authenticator", "email"] }, code: { type: "string", maxLength: 12 } }, ["method", "code"]) } }, async (req) => {
+    const b = req.body as { method: string; code: string };
+    return ok(await A.stepUpCode(tokenOf(req), b.method, b.code));
+  });
+
   /* ----- security ----- */
+
+  app.post("/app/api/security/password", { schema: { body: obj({ password: { anyOf: [{ type: "string", maxLength: 200 }, { type: "null" }] }, proof: PROOF }, ["password", "proof"]) } }, async (req) => {
+    const b = req.body as { password: string | null; proof: string };
+    return ok(await A.setPassword(req.ip, tokenOf(req), b.proof, b.password));
+  });
+  app.post("/app/api/security/authenticator/start", { schema: { body: obj({ proof: PROOF }, ["proof"]) } }, async (req) => ok(await A.totpStart(tokenOf(req), (req.body as { proof: string }).proof)));
+  app.post("/app/api/security/authenticator/finish", { schema: { body: obj({ code: { type: "string", maxLength: 12 } }, ["code"]) } }, async (req) => ok(await A.totpFinish(req.ip, tokenOf(req), (req.body as { code: string }).code)));
+  app.post("/app/api/security/authenticator/remove", { schema: { body: obj({ proof: PROOF }, ["proof"]) } }, async (req) => ok(await A.totpRemove(req.ip, tokenOf(req), (req.body as { proof: string }).proof)));
 
   app.post("/app/api/security/passkeys/options", { schema: { body: obj({ proof: PROOF }) } }, async (req) => ok(await A.addPasskeyOptions(tokenOf(req), (req.body as { proof?: string } | undefined)?.proof)));
 

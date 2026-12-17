@@ -3,12 +3,21 @@
  * organisations they belong to, and what each of them may do.
  *
  *  - Sign-up is an email address and a 6-digit code (kept as a keyed hash,
- *    good for 10 minutes and 5 tries), then a passkey. Nothing is created
- *    until the code checks out, and the reply to "send me a code" is the same
- *    whether or not the address has an account.
- *  - An email code can only open a brand-new account. It never adds a passkey
- *    to an account that exists, so a hacked inbox alone gets nobody in.
- *  - Sign-in is a passkey with user verification. No password, no email link.
+ *    good for 10 minutes and 5 tries), then the person's choice of how to
+ *    sign in: a passkey, a password, or an emailed code or link each time.
+ *    Nothing is created until the code checks out, and the reply to "send me
+ *    a code" is the same whether or not the address has an account.
+ *  - Sign-in, the person's choice:
+ *      passkey                  on its own (it is two checks in one)
+ *      password                 then an authenticator app code if they added
+ *                               one, otherwise an emailed code or link
+ *      emailed code or link     for accounts without a password, then an
+ *                               authenticator app code if they added one
+ *    A wrong password and an unknown address get the same answer. Asking for
+ *    an emailed link always answers the same way.
+ *  - Extra protection (passkey, authenticator app) is recommended, never forced.
+ *  - A password reset by email locks keys, addresses and payouts for 24 hours,
+ *    so an inbox taken over alone can't move money the same day.
  *  - Sessions are stored as keyed hashes in the database every server shares,
  *    end after 30 idle minutes or 12 hours, and can all be ended at once.
  *    A sign-in from a network the account hasn't used before is emailed.
@@ -38,7 +47,35 @@ type Transports = NonNullable<NonNullable<Parameters<typeof generateAuthenticati
 import { FailureGuard, MemoryFailureStore, SIGN_IN_RULES } from "@recievr/core";
 import type { Sealer, SqlClient } from "@recievr/engine";
 import type { Mail } from "./email.js";
-import { cleanRecoveryCode, normalizeEmail, recoveryCodes, sha, validEmail, waitWords, type Notifier, type Passkey, type RelyingParty } from "./owner.js";
+import { promisify } from "node:util";
+import { scrypt as scryptCb } from "node:crypto";
+import { base32, cleanRecoveryCode, matchTotp, normalizeEmail, recoveryCodes, sha, unbase32, validEmail, waitWords, type Notifier, type Passkey, type RelyingParty } from "./owner.js";
+
+const scrypt = promisify(scryptCb) as (pw: string, salt: Buffer, len: number, opts: { N: number; r: number; p: number; maxmem: number }) => Promise<Buffer>;
+const SCRYPT = { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+
+/** A stored password: "s1$salt$hash", scrypt N=2^15. */
+export async function hashPassword(pw: string): Promise<string> {
+  const salt = randomBytes(16);
+  const h = await scrypt(pw.normalize("NFKC"), salt, 32, SCRYPT);
+  return `s1$${salt.toString("base64url")}$${h.toString("base64url")}`;
+}
+export async function checkPassword(stored: string | null | undefined, pw: string): Promise<boolean> {
+  const [v, salt, hash] = (stored ?? "s1$AAAAAAAAAAAAAAAAAAAAAA$").split("$");
+  const h = await scrypt(pw.normalize("NFKC"), Buffer.from(salt ?? "", "base64url"), 32, SCRYPT);
+  return v === "s1" && !!stored && !!hash && timingSafeEqual(h, Buffer.from(hash, "base64url").length === 32 ? Buffer.from(hash, "base64url") : Buffer.alloc(32));
+}
+/** Why a new password won't do, in plain words, or null when it's fine. */
+export function passwordProblem(pw: unknown, email: string): string | null {
+  if (typeof pw !== "string" || pw.length < 10) return "Use at least 10 characters.";
+  if (pw.length > 128) return "Use 128 characters or fewer.";
+  const low = pw.toLowerCase();
+  const name = email.split("@")[0] ?? "";
+  if (name.length >= 4 && low.includes(name)) return "Leave your email address out of your password.";
+  if (new Set(pw).size < 5 || COMMON.some((c) => low.includes(c))) return "That password is too easy to guess. Try a few unrelated words together.";
+  return null;
+}
+const COMMON = ["password", "123456", "qwerty", "letmein", "welcome", "abc123", "iloveyou", "admin", "recievr", "111111", "000000"];
 
 /* ---------- roles ---------- */
 
@@ -86,6 +123,12 @@ export type Account = {
   /** Keyed hashes of networks this account has signed in from (most recent last). */
   networks: string[];
   createdAt: string;
+  /** scrypt hash of the password, when the person chose one. */
+  password?: string | null;
+  /** Authenticator app (base32 secret), when added. The record is sealed at rest. */
+  totp?: { secret: string; lastStep: number; addedAt: string } | null;
+  /** Keys, addresses and payouts stay locked until then (set by a password reset). */
+  holdUntil?: string | null;
 };
 export type Mode = "test" | "live";
 export const VOLUMES = ["under-10k", "10k-100k", "100k-1m", "over-1m"] as const;
@@ -396,6 +439,8 @@ export const LIMITS = Object.freeze({
   /** A new member, or one just given a role that approves payouts, waits this long before approving. */
   approverWaitMs: 24 * HOUR,
   maxPasskeys: 10,
+  signInMs: 10 * MIN,
+  holdAfterResetMs: 24 * HOUR,
   maxProjectsPerOrg: 20,
 });
 
@@ -431,6 +476,11 @@ const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(
 type Code = { hash: string; tries: number; expires: number };
 type Ticket = { email: string; userHandle: string };
 type Flow = { challenge: string; purpose: "signup" | "login" | "step-up" | "add-passkey"; accountId: string | null; session?: string; ticket?: string; orgName?: string };
+/** A sign-in under way without a passkey: what has been checked and what comes next. */
+type SignIn = { accountId: string | null; step: "email" | "authenticator"; via: "password" | "email"; codeHash: string | null; tries: number; expires: number };
+export type SignInStep = { flow: string; next: "email" | "authenticator"; sent?: string };
+export type StepUpMethod = "passkey" | "authenticator" | "email";
+const SENT_SIGNIN = "If that address has an account, a sign-in code and link are on the way. They work for 10 minutes.";
 
 const SENT = "If that address can sign up, a code is on its way. It works for 10 minutes.";
 
@@ -475,24 +525,24 @@ export class Accounts {
    * Sends a code if the limits allow: 3 an hour per address, 20 an hour per
    * network. Over a limit, nothing is sent and the reply doesn't change.
    */
-  private async sendCode(ip: string, email: string, purpose: "signup" | "recover"): Promise<void> {
+  private async sendCode(ip: string, email: string, purpose: "signup" | "recover" | "reset"): Promise<void> {
     const now = this.now();
     const perEmail = await this.store.count(`n:email:${this.store.tag(email)}`, HOUR, now);
     const perNet = await this.store.count(`n:net:${this.store.tag(networkOf(ip))}`, HOUR, now);
     if (perEmail > LIMITS.codesPerEmailPerHour || perNet > LIMITS.codesPerNetworkPerHour) return;
     const code = sixDigits();
     await this.store.kvPut(`code:${purpose}:${this.store.tag(email)}`, { hash: this.store.tag(`code:${purpose}:${email}:${code}`), tries: 0, expires: now + LIMITS.codeMs } satisfies Code, now + LIMITS.codeMs);
-    const what = purpose === "signup" ? "Your Recievr sign-up code" : "Your Recievr recovery code";
+    const what = purpose === "signup" ? "Your Recievr sign-up code" : purpose === "reset" ? "Your Recievr password reset code" : "Your Recievr recovery code";
     this.send([email], `${what} is ${code}`, `${what} is ${code}. It works for 10 minutes. Nobody from Recievr will ever ask you for it.`, {
-      heading: purpose === "signup" ? "Your sign-up code" : "Your recovery code",
-      body: [purpose === "signup" ? "Enter the code below to **finish creating your account**. It expires in 10 minutes." : "Enter the code below with a recovery code to **start recovering your account**. It expires in 10 minutes."],
+      heading: purpose === "signup" ? "Your sign-up code" : purpose === "reset" ? "Reset your password" : "Your recovery code",
+      body: [purpose === "signup" ? "Enter the code below to **finish creating your account**. It expires in 10 minutes." : purpose === "reset" ? "Enter the code below to **choose a new password**. It expires in 10 minutes." : "Enter the code below with a recovery code to **start recovering your account**. It expires in 10 minutes."],
       code,
       footnote: "Nobody from Recievr will ever ask you for this code. If you didn't request it, you can ignore this email and nothing will change.",
     });
   }
 
   /** True once for the right code; a wrong one uses up a try, and the fifth wrong one ends the code. */
-  private async checkCode(email: string, purpose: "signup" | "recover", code: string): Promise<boolean> {
+  private async checkCode(email: string, purpose: "signup" | "recover" | "reset", code: string): Promise<boolean> {
     const k = `code:${purpose}:${this.store.tag(email)}`;
     const now = this.now();
     const c = await this.store.kvTake<Code>(k, now);
@@ -516,10 +566,10 @@ export class Accounts {
       // No code: a code can't do anything for an account that exists. Say so to the owner of the inbox.
       const now = this.now();
       const n = await this.store.count(`n:email:${this.store.tag(email)}`, HOUR, now);
-      if (n <= LIMITS.codesPerEmailPerHour) this.send([email], "Someone tried to sign up with your address", "Someone tried to start a new Recievr account with this address, which already has one. Nothing changed. To get in, sign in with your passkey.", {
+      if (n <= LIMITS.codesPerEmailPerHour) this.send([email], "Someone tried to sign up with your address", "Someone tried to start a new Recievr account with this address, which already has one. Nothing changed. To get in, just sign in.", {
           heading: "Someone tried to sign up",
           body: ["Someone tried to start a new Recievr account with this address, which **already has one**. Nothing changed."],
-          action: { label: "Sign in with your passkey", url: `${this.rp.origin}/` },
+          action: { label: "Sign in", url: `${this.rp.origin}/signin` },
           footnote: "If this was you, just sign in. If it wasn't, you don't need to do anything.",
         });
       return { sent: SENT };
@@ -577,12 +627,37 @@ export class Accounts {
       await this.guard.failed(ip);
       return no("That passkey couldn't be saved. Try again.", 400);
     }
+    return this.openAccount(ip, ticket, [pk], null, f.orgName);
+  }
+
+  /** Step 3, without a passkey: a password, or none (an emailed code or link each time). */
+  async signupWithout(ip: string, ticketIn: unknown, password: unknown, orgName?: unknown): Promise<{ token: string; account: Account; org: Org; recoveryCodes: string[] } | No> {
+    const t = typeof ticketIn === "string" && ticketIn.length <= 64 ? ticketIn : "";
+    const peek = t ? await this.store.kvGet<Ticket>(`ticket:${this.store.tag(t)}`, this.now()) : null;
+    if (!peek) return no("This sign-up has expired. Start again with your email.", 401, "UNAUTHORIZED");
+    const name = orgName === undefined || String(orgName).trim() === "" ? "" : cleanOrgName(orgName);
+    if (name === null) return no("Use your business name in letters and numbers, without a web address.");
+    let hash: string | null = null;
+    if (password !== null && password !== undefined && password !== "") {
+      const p = passwordProblem(password, peek.email);
+      if (p) return no(p);
+      hash = await hashPassword(password as string);
+    }
+    const ticket = await this.store.kvTake<Ticket>(`ticket:${this.store.tag(t)}`, this.now());
+    if (!ticket) return no("This sign-up has expired. Start again with your email.", 401, "UNAUTHORIZED");
+    return this.openAccount(ip, ticket, [], hash, name || undefined);
+  }
+
+  private async openAccount(ip: string, ticket: Ticket, passkeys: Passkey[], password: string | null, orgName: string | undefined): Promise<{ token: string; account: Account; org: Org; recoveryCodes: string[] } | No> {
     const codes = recoveryCodes();
     const account: Account = {
       id: `acct_${randomBytes(9).toString("hex")}`,
       email: ticket.email,
       userHandle: ticket.userHandle,
-      passkeys: [pk],
+      passkeys,
+      password,
+      totp: null,
+      holdUntil: null,
       recoveryCodes: codes.stored.map((h) => this.store.tag(`rc:${h}`)),
       recoveryContact: null,
       recovery: null,
@@ -592,12 +667,12 @@ export class Accounts {
     try {
       await this.store.insert(account);
     } catch {
-      return no("This address already has an account. Sign in with your passkey.", 409, "CONFLICT");
+      return no("This address already has an account. Sign in instead.", 409, "CONFLICT");
     }
     const live = this.mode === "live";
     const org: Org = {
       id: `org_${randomBytes(9).toString("hex")}`,
-      name: f.orgName || "My business",
+      name: orgName || "My business",
       mode: this.mode,
       ...(live ? { review: { status: "draft" as const, business: null, submittedAt: null, submittedBy: null, decidedAt: null, decidedBy: null, note: null } } : {}),
       projects: [],
@@ -607,9 +682,9 @@ export class Accounts {
     await this.store.putMember({ orgId: org.id, accountId: account.id, role: "owner", addedAt: this.iso(), addedBy: null });
     await this.store.audit({ at: this.iso(), action: "account opened", by: account.id, org: org.id, ip });
     const opened = live ? "Your live account is open. Send your business details from the dashboard; once we've checked them you can take real payments." : "Your account is open in test mode.";
-    this.send([account.email], "Welcome to Recievr", `${opened} Add a second passkey on another device, and keep your recovery codes somewhere safe and offline.`, {
+    this.send([account.email], "Welcome to Recievr", `${opened} For extra protection, add a passkey or an authenticator app from Security, and keep your recovery codes somewhere safe and offline.`, {
       heading: "Welcome to Recievr",
-      body: [live ? "Your **live** account is open. Send your business details from the dashboard; once we've checked them you can take real payments." : "Your account is open in **test mode**.", "Add a second passkey on another device, and keep your recovery codes somewhere safe and offline."],
+      body: [live ? "Your **live** account is open. Send your business details from the dashboard; once we've checked them you can take real payments." : "Your account is open in **test mode**.", "For extra protection, add a passkey or an authenticator app from Security, and keep your recovery codes somewhere safe and offline."],
       action: { label: "Open your dashboard", url: `${this.rp.origin}/` },
     });
     return { token: await this.startSession(account, "full"), account, org, recoveryCodes: codes.shown };
@@ -708,14 +783,194 @@ export class Accounts {
       return no("That passkey wasn't accepted. Try again.", 401, "UNAUTHORIZED");
     }
     await this.guard.succeeded(ip);
+    return this.finishSignIn(a, ip, "a passkey");
+  }
+
+  private async finishSignIn(a: Account, ip: string, how: string): Promise<{ token: string; account: Account }> {
     // A network this account hasn't used before: tell the person.
     const net = this.store.tag(`net:${networkOf(ip)}`);
     const fresh = (await this.store.byId(a.id)) ?? a;
     if (!fresh.networks.includes(net)) {
       await this.store.put({ ...fresh, networks: [...fresh.networks, net].slice(-20) });
-      this.tell(fresh, "New sign-in to your Recievr account", `Someone signed in to ${fresh.email} with a passkey from a network this account hasn't used before (${ip}), at ${new Date(this.now()).toUTCString()}.`);
+      this.tell(fresh, "New sign-in to your Recievr account", `Someone signed in to ${fresh.email} with ${how} from a network this account hasn't used before (${ip}), at ${new Date(this.now()).toUTCString()}.`);
     }
     return { token: await this.startSession(fresh, "full"), account: fresh };
+  }
+
+  /* ----- sign-in without a passkey ----- */
+
+  private async newSignIn(x: SignIn): Promise<string> {
+    const id = randomUUID();
+    await this.store.kvPut(`signin:${id}`, x, x.expires);
+    return id;
+  }
+
+  /** Emails a sign-in code and a one-tap link for this sign-in, within the hourly limits. */
+  private async mailSignIn(ip: string, a: Account, flow: string, x: SignIn): Promise<SignIn> {
+    const now = this.now();
+    const perEmail = await this.store.count(`n:email:${this.store.tag(a.email)}`, HOUR, now);
+    const perNet = await this.store.count(`n:net:${this.store.tag(networkOf(ip))}`, HOUR, now);
+    if (perEmail > LIMITS.codesPerEmailPerHour + 3 || perNet > LIMITS.codesPerNetworkPerHour) return x;
+    const code = sixDigits();
+    const link = token();
+    await this.store.kvPut(`signin-link:${this.store.tag(link)}`, flow, x.expires);
+    this.send([a.email], `Your Recievr sign-in code is ${code}`, `Your Recievr sign-in code is ${code}. Or open this link to sign in: ${this.rp.origin}/signin#link=${link}\n\nBoth work once, for 10 minutes. Nobody from Recievr will ever ask you for them.`, {
+      heading: "Sign in to Recievr",
+      body: ["Enter this code, or tap the button, to **finish signing in**. Both work once, for 10 minutes."],
+      code,
+      action: { label: "Sign in", url: `${this.rp.origin}/signin#link=${link}` },
+      footnote: "Nobody from Recievr will ever ask you for this code. If you didn't try to sign in, you can ignore this email; your password, if you have one, is still needed.",
+    });
+    return { ...x, codeHash: this.store.tag(`signin:${flow}:${code}`) };
+  }
+
+  /** Email and password. Then an authenticator code if the account has one, otherwise an emailed code or link. */
+  async signInPassword(ip: string, emailIn: unknown, password: unknown): Promise<SignInStep | No> {
+    const email = normalizeEmail(String(emailIn ?? ""));
+    const account = `pw:${this.store.tag(email)}`;
+    const g = await this.gate(ip, account);
+    if (g) return g;
+    const a = validEmail(email) ? await this.store.byEmail(email) : null;
+    // The hash always runs, so an unknown address takes as long as a wrong password.
+    const right = await checkPassword(a?.password, typeof password === "string" ? password.slice(0, 128) : "");
+    if (!a || !a.password || !right) {
+      await this.guard.failed(ip, account);
+      return no("That email and password don't match. If you signed up with a passkey or emailed links, use that instead.", 401, "UNAUTHORIZED");
+    }
+    await this.guard.succeeded(ip, account);
+    const expires = this.now() + LIMITS.signInMs;
+    if (a.totp) return { flow: await this.newSignIn({ accountId: a.id, step: "authenticator", via: "password", codeHash: null, tries: 0, expires }), next: "authenticator" };
+    const x: SignIn = { accountId: a.id, step: "email", via: "password", codeHash: null, tries: 0, expires };
+    const flow = await this.newSignIn(x);
+    await this.store.kvPut(`signin:${flow}`, await this.mailSignIn(ip, a, flow, x), expires);
+    return { flow, next: "email", sent: `We emailed a sign-in code and link to ${email}. They work for 10 minutes.` };
+  }
+
+  /** An emailed code and link, for accounts without a password. Answers the same way for every address. */
+  async signInEmail(ip: string, emailIn: unknown): Promise<SignInStep | No> {
+    const email = normalizeEmail(String(emailIn ?? ""));
+    if (!validEmail(email)) return no("That isn't an email address.");
+    const g = await this.gate(ip);
+    if (g) return g;
+    const a = await this.store.byEmail(email);
+    const expires = this.now() + LIMITS.signInMs;
+    // Links sign in only accounts that chose them. A passkey or password, once chosen, isn't skipped by an inbox.
+    const linkOk = !!a && !a.password && !a.passkeys.length;
+    const x: SignIn = { accountId: linkOk ? a!.id : null, step: "email", via: "email", codeHash: null, tries: 0, expires };
+    const flow = await this.newSignIn(x);
+    if (linkOk) await this.store.kvPut(`signin:${flow}`, await this.mailSignIn(ip, a, flow, x), expires);
+    else if (a) {
+      const n = await this.store.count(`n:email:${this.store.tag(email)}`, HOUR, this.now());
+      const way = a.password ? "password" : "passkey";
+      if (n <= LIMITS.codesPerEmailPerHour) this.send([email], `Sign in to Recievr with your ${way}`, `Someone asked for a sign-in link for this address. This account signs in with its ${way}, so no link was sent. If you've lost it, use the sign-in page to reset your password or recover your account.`, {
+        heading: `Use your ${way} to sign in`,
+        body: [`Someone asked for a sign-in link for this address. This account signs in with its **${way}**, so no link was sent.`],
+        action: { label: "Sign in", url: `${this.rp.origin}/signin` },
+        footnote: "Lost it? The sign-in page can reset a password or recover an account. If this wasn't you, you don't need to do anything.",
+      });
+    }
+    return { flow, next: "email", sent: SENT_SIGNIN };
+  }
+
+  /** The emailed code, or an authenticator code (or a recovery code in its place). */
+  async signInCode(ip: string, flowId: unknown, codeIn: unknown): Promise<SignInStep | { token: string; account: Account } | No> {
+    const id = typeof flowId === "string" && flowId.length <= 40 ? flowId : "";
+    const account = `signin:${id}`;
+    const g = await this.gate(ip, account);
+    if (g) return g;
+    const x = id ? await this.store.kvTake<SignIn>(`signin:${id}`, this.now()) : null;
+    if (!x) return no("This sign-in has expired. Start again.", 401, "UNAUTHORIZED");
+    const a = x.accountId ? await this.store.byId(x.accountId) : null;
+    const code = String(codeIn ?? "").replace(/\s/g, "");
+    let right = false;
+    let used: Partial<Account> = {};
+    if (a && x.step === "email") right = !!x.codeHash && /^\d{6}$/.test(code) && same(x.codeHash, this.store.tag(`signin:${id}:${code}`));
+    else if (a && x.step === "authenticator" && a.totp) {
+      const step = matchTotp(unbase32(a.totp.secret), code, this.now());
+      if (step !== null && step > a.totp.lastStep) {
+        right = true;
+        used = { totp: { ...a.totp, lastStep: step } };
+      } else if (!/^\d{6}$/.test(code)) {
+        // Lost the phone: one recovery code stands in for the authenticator, once.
+        const rc = this.store.tag(`rc:${sha(cleanRecoveryCode(code))}`);
+        if (a.recoveryCodes.some((h) => same(h, rc))) {
+          right = true;
+          used = { recoveryCodes: a.recoveryCodes.filter((h) => h !== rc) };
+          this.tell(a, "A recovery code was used to sign in", `A recovery code was used in place of the authenticator app to sign in to ${a.email} from ${ip}. ${a.recoveryCodes.length - 1} recovery codes are left.`);
+        }
+      }
+    }
+    if (!a || !right) {
+      await this.guard.failed(ip, account);
+      if (x.tries + 1 < LIMITS.codeTries) await this.store.kvPut(`signin:${id}`, { ...x, tries: x.tries + 1 }, x.expires);
+      return no(x.step === "email" ? "That code isn't right, or it has expired. Check the newest email." : "That code isn't right. Check the time on your phone, or use a recovery code.", 401, "UNAUTHORIZED");
+    }
+    await this.guard.succeeded(ip, account);
+    if (Object.keys(used).length) await this.store.put({ ...((await this.store.byId(a.id)) ?? a), ...used });
+    return this.afterStep(ip, a, x);
+  }
+
+  /** The link from the email: the same as typing its code. */
+  async signInLink(ip: string, linkIn: unknown): Promise<SignInStep | { token: string; account: Account } | No> {
+    const g = await this.gate(ip);
+    if (g) return g;
+    const link = typeof linkIn === "string" && linkIn.length <= 64 ? linkIn : "";
+    const flow = link ? await this.store.kvTake<string>(`signin-link:${this.store.tag(link)}`, this.now()) : null;
+    const x = flow ? await this.store.kvTake<SignIn>(`signin:${flow}`, this.now()) : null;
+    const a = x?.accountId && x.step === "email" ? await this.store.byId(x.accountId) : null;
+    if (!a || !x) {
+      await this.guard.failed(ip);
+      return no("This link has expired or was already used. Sign in again to get a new one.", 401, "UNAUTHORIZED");
+    }
+    return this.afterStep(ip, a, x);
+  }
+
+  private async afterStep(ip: string, a: Account, x: SignIn): Promise<SignInStep | { token: string; account: Account }> {
+    // An emailed link on its own isn't enough for an account that added an authenticator.
+    if (x.step === "email" && x.via === "email" && a.totp) {
+      return { flow: await this.newSignIn({ ...x, step: "authenticator", codeHash: null, tries: 0, expires: this.now() + LIMITS.signInMs }), next: "authenticator" };
+    }
+    return this.finishSignIn(a, ip, x.via === "password" ? (x.step === "authenticator" ? "a password and authenticator app" : "a password and an emailed code") : x.step === "authenticator" ? "an emailed code and authenticator app" : "an emailed code");
+  }
+
+  /* ----- forgotten password ----- */
+
+  async resetCode(ip: string, emailIn: unknown): Promise<{ sent: string } | No> {
+    const email = normalizeEmail(String(emailIn ?? ""));
+    if (!validEmail(email)) return no("That isn't an email address.");
+    const g = await this.gate(ip);
+    if (g) return g;
+    const a = await this.store.byEmail(email);
+    if (a?.password) await this.sendCode(ip, email, "reset");
+    return { sent: "If that address has a password, a code is on its way. It works for 10 minutes." };
+  }
+
+  /**
+   * The emailed code (and the authenticator, if added) set a new password.
+   * Every session ends, and keys, addresses and payouts lock for 24 hours.
+   */
+  async resetPassword(ip: string, emailIn: unknown, code: unknown, password: unknown, authCode?: unknown): Promise<{ ok: true; lockedUntil: string } | No> {
+    const email = normalizeEmail(String(emailIn ?? ""));
+    const account = `reset:${this.store.tag(email)}`;
+    const g = await this.gate(ip, account);
+    if (g) return g;
+    const p = passwordProblem(password, email);
+    if (p) return no(p);
+    const a = validEmail(email) ? await this.store.byEmail(email) : null;
+    const codeOk = validEmail(email) ? await this.checkCode(email, "reset", String(code ?? "")) : false;
+    const step = a?.totp ? matchTotp(unbase32(a.totp.secret), String(authCode ?? ""), this.now()) : null;
+    const authOk = !a?.totp || (step !== null && step > a.totp.lastStep);
+    if (!a || !a.password || !codeOk || !authOk) {
+      await this.guard.failed(ip, account);
+      return no(a?.totp && codeOk ? "Enter the code from your authenticator app too." : "That code isn't right, or it has expired.", 401, "UNAUTHORIZED");
+    }
+    await this.guard.succeeded(ip, account);
+    const lockedUntil = new Date(this.now() + LIMITS.holdAfterResetMs).toISOString();
+    await this.store.put({ ...a, password: await hashPassword(password as string), holdUntil: lockedUntil, ...(a.totp && step !== null ? { totp: { ...a.totp, lastStep: step } } : {}) });
+    await this.store.dropSessionsOf(a.id);
+    await this.store.audit({ at: this.iso(), action: "password reset", by: a.id, ip });
+    this.tell(a, "Your Recievr password was reset", `The password for ${a.email} was reset from ${ip}. Everyone was signed out, and keys, addresses and payouts are paused for 24 hours as a precaution.`);
+    return { ok: true, lockedUntil };
   }
 
   /* ----- sessions ----- */
@@ -756,13 +1011,16 @@ export class Accounts {
 
   /* ----- a fresh passkey touch ----- */
 
-  async stepUpOptions(t: string | undefined): Promise<{ flow: string; options: PublicKeyCredentialRequestOptionsJSON } | No> {
+  /** The ways this person can confirm it's them right now, with passkey options when they have one. */
+  async stepUpOptions(t: string | undefined): Promise<{ methods: StepUpMethod[]; flow?: string; options?: PublicKeyCredentialRequestOptionsJSON } | No> {
     const s = await this.session(t);
     if (!s || s.kind !== "full") return no("Sign in again.", 401, "UNAUTHORIZED");
     const a = await this.store.byId(s.accountId);
     if (!a) return no("Sign in again.", 401, "UNAUTHORIZED");
+    const methods: StepUpMethod[] = [...(a.passkeys.length ? ["passkey" as const] : []), ...(a.totp ? ["authenticator" as const] : []), "email"];
+    if (!a.passkeys.length) return { methods };
     const options = await generateAuthenticationOptions({ rpID: this.rp.rpID, allowCredentials: a.passkeys.map((p) => ({ id: p.id, ...(p.transports ? { transports: p.transports } : {}) })), userVerification: "required", timeout: 120_000 });
-    return { flow: await this.newFlow({ challenge: options.challenge, purpose: "step-up", accountId: a.id, session: this.store.tag(`s:${t}`) }), options };
+    return { methods, flow: await this.newFlow({ challenge: options.challenge, purpose: "step-up", accountId: a.id, session: this.store.tag(`s:${t}`) }), options };
   }
 
   async stepUpFinish(t: string | undefined, flowId: unknown, response: AuthenticationResponseJSON): Promise<{ proof: string } | No> {
@@ -771,9 +1029,119 @@ export class Accounts {
     if (!s || !f || f.session !== this.store.tag(`s:${t}`)) return no("Start again.", 401, "UNAUTHORIZED");
     const a = await this.store.byId(s.accountId);
     if (!a || !(await this.verifyAssertion(a, f.challenge, response))) return no("That passkey wasn't accepted.", 401, "UNAUTHORIZED");
+    return { proof: await this.newProof(t!) };
+  }
+
+  /** Emails a code to confirm a change. */
+  async stepUpEmail(t: string | undefined): Promise<{ sent: string } | No> {
+    const s = await this.session(t);
+    if (!s || s.kind !== "full") return no("Sign in again.", 401, "UNAUTHORIZED");
+    const a = await this.store.byId(s.accountId);
+    if (!a) return no("Sign in again.", 401, "UNAUTHORIZED");
+    const now = this.now();
+    if ((await this.store.count(`n:confirm:${this.store.tag(a.id)}`, HOUR, now)) > 10) return no("Too many codes this hour. Try again later.", 429, "RATE_LIMITED");
+    const code = sixDigits();
+    await this.store.kvPut(`confirm:${this.store.tag(`s:${t}`)}`, { hash: this.store.tag(`confirm:${t}:${code}`), tries: 0, expires: now + LIMITS.codeMs } satisfies Code, now + LIMITS.codeMs);
+    this.send([a.email], `Your Recievr confirmation code is ${code}`, `Your Recievr confirmation code is ${code}. It confirms a change in your dashboard and works for 10 minutes. Nobody from Recievr will ever ask you for it.`, {
+      heading: "Confirm a change",
+      body: ["Enter this code in your dashboard to **confirm the change you just asked for**. It works for 10 minutes."],
+      code,
+      footnote: "Nobody from Recievr will ever ask you for this code. If you didn't ask for it, change your password and sign out everywhere from Security.",
+    });
+    return { sent: `We emailed a code to ${a.email}.` };
+  }
+
+  /** An authenticator code or the emailed code, for a proof. */
+  async stepUpCode(t: string | undefined, method: unknown, codeIn: unknown): Promise<{ proof: string } | No> {
+    const s = await this.session(t);
+    if (!s || s.kind !== "full") return no("Sign in again.", 401, "UNAUTHORIZED");
+    const a = await this.store.byId(s.accountId);
+    if (!a) return no("Sign in again.", 401, "UNAUTHORIZED");
+    const code = String(codeIn ?? "").replace(/\s/g, "");
+    if (method === "authenticator" && a.totp) {
+      const step = matchTotp(unbase32(a.totp.secret), code, this.now());
+      if (step === null || step <= a.totp.lastStep) return no("That code isn't right. Check the time on your phone.", 401, "UNAUTHORIZED");
+      await this.store.put({ ...a, totp: { ...a.totp, lastStep: step } });
+      return { proof: await this.newProof(t!) };
+    }
+    if (method === "email") {
+      const k = `confirm:${this.store.tag(`s:${t}`)}`;
+      const c = await this.store.kvTake<Code>(k, this.now());
+      const ok = !!c && /^\d{6}$/.test(code) && same(c.hash, this.store.tag(`confirm:${t}:${code}`));
+      if (!ok) {
+        if (c && c.tries + 1 < LIMITS.codeTries) await this.store.kvPut(k, { ...c, tries: c.tries + 1 }, c.expires);
+        return no("That code isn't right, or it has expired.", 401, "UNAUTHORIZED");
+      }
+      return { proof: await this.newProof(t!) };
+    }
+    return no("Pick a way to confirm.");
+  }
+
+  private async newProof(t: string): Promise<string> {
     const proof = randomBytes(24).toString("base64url");
     await this.store.kvPut(`proof:${this.store.tag(proof)}`, { session: this.store.tag(`s:${t}`) }, this.now() + LIMITS.proofMs);
-    return { proof };
+    return proof;
+  }
+
+  /* ----- password and authenticator app ----- */
+
+  /** Sets or changes the password (a confirmed change). null removes it: sign-in is then by emailed link or passkey. */
+  async setPassword(ip: string, t: string | undefined, proof: unknown, password: unknown): Promise<{ ok: true } | No> {
+    const s = await this.session(t);
+    if (!s || s.kind !== "full") return no("Sign in again.", 401, "UNAUTHORIZED");
+    const a = await this.store.byId(s.accountId);
+    if (!a) return no("Sign in again.", 401, "UNAUTHORIZED");
+    if (password !== null) {
+      const p = passwordProblem(password, a.email);
+      if (p) return no(p);
+    }
+    if (!(await this.useProof(t, proof))) return no("Confirm it's you first.", 403, "STEP_UP_REQUIRED");
+    await this.store.put({ ...((await this.store.byId(a.id)) ?? a), password: password === null ? null : await hashPassword(password as string) });
+    await this.store.dropSessionsOf(a.id, this.store.tag(`s:${t}`));
+    await this.store.audit({ at: this.iso(), action: password === null ? "password removed" : a.password ? "password changed" : "password added", by: a.id, ip });
+    this.tell(a, password === null ? "Your Recievr password was removed" : "Your Recievr password was set", `${password === null ? "The password was removed from" : "A new password was set for"} ${a.email} from ${ip}. Other sessions were signed out.`);
+    return { ok: true };
+  }
+
+  /** Step 1 of adding an authenticator app: a secret to scan. Nothing changes until a code from it checks out. */
+  async totpStart(t: string | undefined, proof: unknown): Promise<{ secret: string; otpauth: string } | No> {
+    const s = await this.session(t);
+    if (!s || s.kind !== "full") return no("Sign in again.", 401, "UNAUTHORIZED");
+    const a = await this.store.byId(s.accountId);
+    if (!a) return no("Sign in again.", 401, "UNAUTHORIZED");
+    if (!(await this.useProof(t, proof))) return no("Confirm it's you first.", 403, "STEP_UP_REQUIRED");
+    const secret = base32(randomBytes(20));
+    await this.store.kvPut(`totp-new:${this.store.tag(`s:${t}`)}`, secret, this.now() + LIMITS.codeMs);
+    const label = encodeURIComponent(`Recievr:${a.email}`);
+    return { secret, otpauth: `otpauth://totp/${label}?secret=${secret}&issuer=Recievr&algorithm=SHA1&digits=6&period=30` };
+  }
+
+  async totpFinish(ip: string, t: string | undefined, codeIn: unknown): Promise<{ ok: true } | No> {
+    const s = await this.session(t);
+    if (!s || s.kind !== "full") return no("Sign in again.", 401, "UNAUTHORIZED");
+    const a = await this.store.byId(s.accountId);
+    const k = `totp-new:${this.store.tag(`s:${t}`)}`;
+    const secret = await this.store.kvGet<string>(k, this.now());
+    if (!a || !secret) return no("Start again.", 401, "UNAUTHORIZED");
+    const step = matchTotp(unbase32(secret), String(codeIn ?? "").replace(/\s/g, ""), this.now());
+    if (step === null) return no("That code isn't right. Check the time on your phone and try the newest code.");
+    await this.store.kvDel(k);
+    await this.store.put({ ...a, totp: { secret, lastStep: step, addedAt: this.iso() } });
+    await this.store.audit({ at: this.iso(), action: "authenticator app added", by: a.id, ip });
+    this.tell(a, "An authenticator app was added to your Recievr account", `An authenticator app was added to ${a.email} from ${ip}. Signing in now needs a code from it.`);
+    return { ok: true };
+  }
+
+  async totpRemove(ip: string, t: string | undefined, proof: unknown): Promise<{ ok: true } | No> {
+    const s = await this.session(t);
+    if (!s || s.kind !== "full") return no("Sign in again.", 401, "UNAUTHORIZED");
+    if (!(await this.useProof(t, proof))) return no("Confirm it's you first.", 403, "STEP_UP_REQUIRED");
+    const a = await this.store.byId(s.accountId);
+    if (!a?.totp) return no("There's no authenticator app on this account.", 404, "NOT_FOUND");
+    await this.store.put({ ...a, totp: null });
+    await this.store.audit({ at: this.iso(), action: "authenticator app removed", by: a.id, ip });
+    this.tell(a, "An authenticator app was removed from your Recievr account", `The authenticator app was removed from ${a.email} from ${ip}.`);
+    return { ok: true };
   }
 
   /** True once per proof, only for the session that earned it, within two minutes. */
@@ -809,7 +1177,8 @@ export class Accounts {
     }
     if (SENSITIVE.has(action)) {
       if (a.recovery) return no("A recovery is under way on your account, so keys, addresses and payouts are locked until it ends. If you didn't start it, cancel it from the email we sent or from Security.", 403, "RECOVERY_PENDING");
-      if (!(await this.useProof(t, proof))) return no("Confirm with your passkey first.", 403, "STEP_UP_REQUIRED");
+      if (a.holdUntil && Date.parse(a.holdUntil) > this.now()) return no(`Your password was reset, so keys, addresses and payouts are locked until ${new Date(a.holdUntil).toUTCString()}. This keeps your money safe if someone else reset it.`, 403, "SECURITY_HOLD");
+      if (!(await this.useProof(t, proof))) return no("Confirm it's you first.", 403, "STEP_UP_REQUIRED");
     }
     return { account: a, member: m, org: o };
   }
@@ -832,7 +1201,7 @@ export class Accounts {
     if (!s) return no("Sign in again.", 401, "UNAUTHORIZED");
     const a = await this.store.byId(s.accountId);
     if (!a) return no("Sign in again.", 401, "UNAUTHORIZED");
-    if (s.kind === "full" && !(await this.useProof(t, proof))) return no("Confirm with your passkey first.", 403, "STEP_UP_REQUIRED");
+    if (s.kind === "full" && !(await this.useProof(t, proof))) return no("Confirm it's you first.", 403, "STEP_UP_REQUIRED");
     if (a.passkeys.length >= LIMITS.maxPasskeys) return no("This account has the most passkeys it can hold. Remove one first.");
     const options = await generateRegistrationOptions({
       rpName: this.rp.rpName,
@@ -870,10 +1239,9 @@ export class Accounts {
   async removePasskey(t: string | undefined, proof: unknown, id: unknown): Promise<{ ok: true } | No> {
     const s = await this.session(t);
     if (!s || s.kind !== "full") return no("Sign in again.", 401, "UNAUTHORIZED");
-    if (!(await this.useProof(t, proof))) return no("Confirm with your passkey first.", 403, "STEP_UP_REQUIRED");
+    if (!(await this.useProof(t, proof))) return no("Confirm it's you first.", 403, "STEP_UP_REQUIRED");
     const a = await this.store.byId(s.accountId);
     if (!a || !a.passkeys.some((p) => p.id === id)) return no("That passkey isn't on this account.", 404, "NOT_FOUND");
-    if (a.passkeys.length <= 1) return no("Add another passkey before removing your last one.");
     await this.store.put({ ...a, passkeys: a.passkeys.filter((p) => p.id !== id) });
     await this.store.dropSessionsOf(a.id, this.store.tag(`s:${t}`));
     this.tell(a, "A passkey was removed from your Recievr account", `A passkey was removed from ${a.email}. Other sessions were signed out.`);
@@ -883,7 +1251,7 @@ export class Accounts {
   async newRecoveryCodes(t: string | undefined, proof: unknown): Promise<{ codes: string[] } | No> {
     const s = await this.session(t);
     if (!s || s.kind !== "full") return no("Sign in again.", 401, "UNAUTHORIZED");
-    if (!(await this.useProof(t, proof))) return no("Confirm with your passkey first.", 403, "STEP_UP_REQUIRED");
+    if (!(await this.useProof(t, proof))) return no("Confirm it's you first.", 403, "STEP_UP_REQUIRED");
     const a = await this.store.byId(s.accountId);
     if (!a) return no("Sign in again.", 401, "UNAUTHORIZED");
     const c = recoveryCodes();
@@ -897,7 +1265,7 @@ export class Accounts {
     if (!s || s.kind !== "full") return no("Sign in again.", 401, "UNAUTHORIZED");
     const next = emailIn === null || String(emailIn ?? "").trim() === "" ? null : normalizeEmail(String(emailIn));
     if (next !== null && !validEmail(next)) return no("That isn't an email address.");
-    if (!(await this.useProof(t, proof))) return no("Confirm with your passkey first.", 403, "STEP_UP_REQUIRED");
+    if (!(await this.useProof(t, proof))) return no("Confirm it's you first.", 403, "STEP_UP_REQUIRED");
     const a = await this.store.byId(s.accountId);
     if (!a) return no("Sign in again.", 401, "UNAUTHORIZED");
     if (next === a.email) return no("Use a different address from the one you sign in with.");

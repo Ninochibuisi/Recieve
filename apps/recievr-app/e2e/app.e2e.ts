@@ -13,6 +13,7 @@ import { Accounts, AccountStore } from "../../../services/recievr-api/src/accoun
 import { buildAppServer } from "../../../services/recievr-api/src/app-server.ts";
 import { Shield } from "../../../services/recievr-api/src/shield.ts";
 import { pgliteClient } from "../../../services/recievr-api/src/runtime.ts";
+import { totp, unbase32 } from "../../../services/recievr-api/src/owner.ts";
 import { harness } from "../../../services/recievr-api/test/harness.ts";
 
 const PORT = 5392;
@@ -83,7 +84,7 @@ try {
 
   await step("sign-up from the landing page: email kept, code, passkey, recovery codes, second-passkey prompt", async () => {
     await page.goto(`${ORIGIN}/signup?email=${encodeURIComponent(ME)}&ref=FRIEND01`);
-    await page.getByRole("heading", { name: "Start in test mode" }).waitFor();
+    await page.getByRole("heading", { name: "Create your Recievr account" }).waitFor();
     assert.equal(await page.getByLabel("Work email").inputValue(), ME);
     await shot(page, "1-signup-email");
     await page.getByRole("button", { name: "Email me a code" }).click();
@@ -94,7 +95,7 @@ try {
     await page.getByLabel("Code").fill(codeFor(ME));
     await shot(page, "2-signup-code");
     await page.getByRole("button", { name: "Continue" }).click();
-    await page.getByRole("heading", { name: "Create your passkey" }).waitFor();
+    await page.getByRole("heading", { name: "How you'll sign in" }).waitFor();
     await page.getByLabel("Business name").fill("Northwind Audio");
     await shot(page, "3-signup-passkey");
     await page.getByRole("button", { name: "Create passkey" }).click();
@@ -226,7 +227,7 @@ try {
     const p = await phone.newPage();
     p.on("pageerror", (e) => problems.push(`phone: ${e.message}`));
     await p.goto(`${ORIGIN}/signup`);
-    await p.getByRole("heading", { name: "Start in test mode" }).waitFor();
+    await p.getByRole("heading", { name: "Create your Recievr account" }).waitFor();
     await noSideScroll(p, "sign-up");
     await shot(p, "13-phone-signup");
     // signed in on the phone through the same cookie
@@ -254,12 +255,12 @@ try {
 
   await step("live dashboard: its own sign-up, business details, Recievr's approval, then a live project with live keys", async () => {
     await page.goto(`${LIVE}/signup?email=${encodeURIComponent(ME)}`);
-    await page.getByRole("heading", { name: "Open your live account" }).waitFor();
+    await page.getByRole("heading", { name: "Create your Recievr account" }).waitFor();
     await page.getByRole("button", { name: "Email me a code" }).click();
     await page.getByRole("heading", { name: "Check your inbox" }).waitFor();
     await page.getByLabel("Code").fill(codeFor(ME));
     await page.getByRole("button", { name: "Continue" }).click();
-    await page.getByRole("heading", { name: "Create your passkey" }).waitFor();
+    await page.getByRole("heading", { name: "How you'll sign in" }).waitFor();
     await page.getByLabel("Business name").fill("Northwind Audio");
     await page.getByRole("button", { name: "Create passkey" }).click();
     await page.getByRole("heading", { name: "Save your recovery codes" }).waitFor();
@@ -335,6 +336,64 @@ try {
     assert.ok(bits >= 16, `work was at least 16 bits, got ${bits}`);
     console.log(`     work at ${bits} bits plus sign-in took ${Date.now() - started} ms`);
     assert.equal(shield.owed("127.0.0.1", true), 0, "a successful sign-in forgives the failures");
+  });
+
+  await step("sign-up with a password, extra protection skipped, then signing in with the password and an emailed code", async () => {
+    const PW = "pia@northwind.example";
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await page.goto(`${ORIGIN}/signup?email=${encodeURIComponent(PW)}`);
+    await page.getByRole("button", { name: "Email me a code" }).click();
+    await page.getByLabel("Code").fill(codeFor(PW));
+    await page.getByRole("button", { name: "Continue" }).click();
+    await page.getByRole("heading", { name: "How you'll sign in" }).waitFor();
+    await page.getByLabel("Business name").fill("Pia Prints");
+    await page.getByText("A password", { exact: true }).click();
+    await page.getByLabel("Password", { exact: true }).fill("short");
+    await page.getByRole("button", { name: "Create account" }).click();
+    await page.getByLabel("Password", { exact: true }).fill("amber kettle orchard 31");
+    await shot(page, "12a-signup-password");
+    await page.getByRole("button", { name: "Create account" }).click();
+    await page.getByRole("heading", { name: "Save your recovery codes" }).waitFor();
+    await page.getByLabel(/saved these somewhere safe/).check();
+    await page.getByRole("button", { name: "Continue" }).click();
+    await page.getByRole("heading", { name: "Add extra protection" }).waitFor();
+    await shot(page, "12b-protect");
+    await page.getByRole("button", { name: "Skip for now" }).click();
+    await page.getByText("Add extra protection (recommended)").waitFor();
+    await shot(page, "12c-dashboard-recommend");
+
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await page.getByRole("heading", { name: "Sign in" }).waitFor();
+    assert.equal(await page.getByRole("tab", { name: "Password" }).getAttribute("aria-selected"), "true", "the last way is remembered");
+    await page.getByLabel("Email").fill(PW);
+    await page.getByLabel("Password", { exact: true }).fill("amber kettle orchard 31");
+    await shot(page, "12d-signin-password");
+    await page.getByRole("button", { name: "Continue" }).click();
+    await page.getByRole("heading", { name: "Check your inbox" }).waitFor();
+    await page.getByLabel("Code from the email").fill(codeFor(PW));
+    await shot(page, "12e-signin-code");
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await page.getByRole("heading", { name: "Projects" }).waitFor();
+
+    // an authenticator app, confirmed with an emailed code
+    await page.getByRole("button", { name: "Security" }).click();
+    await page.getByRole("button", { name: "Set up an authenticator app" }).click();
+    await page.getByRole("dialog").getByText(/We emailed a code/).waitFor();
+    await page.getByRole("dialog").getByLabel("Code").fill(codeFor(PW));
+    await page.getByRole("dialog").getByRole("button", { name: "Confirm" }).click();
+    await page.locator(".qr").waitFor();
+    await shot(page, "12f-authenticator");
+    const secret = (await page.locator(".secret-v").first().textContent())!.trim();
+    await page.getByLabel("Code from the app").fill(totp(unbase32(secret), Math.floor(Date.now() / 30_000)));
+    await page.getByRole("button", { name: "Turn on" }).click();
+    await page.getByRole("button", { name: "Turn off" }).waitFor();
+    assert.ok((await store.byEmail(PW))?.totp, "saved on the account");
+    // back as the first account for the steps that follow
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await page.getByRole("tab", { name: "Passkey" }).click();
+    await page.getByLabel("Email").fill(ME);
+    await page.getByRole("button", { name: "Sign in with passkey" }).click();
+    await page.getByRole("heading", { name: "Projects" }).waitFor();
   });
 
   await step("pages carry a strict content policy; unknown paths and the API without the header are refused", async () => {

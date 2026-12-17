@@ -3,6 +3,7 @@ import { api, ApiError, cancelled, type Me, type Member, type OrgRef, type Proje
 import { store } from "./local";
 import { CASES, NewProjectFlow, SetupGuide } from "./setup";
 import { GoLive } from "./golive";
+import { AuthenticatorCard, PasswordCard } from "./auth";
 import { live, site } from "./site";
 import { Logo } from "./logo";
 import { Button, CodeSheet, Dialog, Field, Problem, Secret, when } from "./ui";
@@ -56,7 +57,7 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
   });
   const org = me.orgs.find((o) => o.id === orgId) ?? me.orgs[0];
   // On the live dashboard a business starts at Go live until it's approved.
-  const [tab, setTab] = useState<Tab>(() => (live() && org && org.review !== "approved" ? "golive" : "projects"));
+  const [tab, setTab] = useState<Tab>(() => (store.get("recievr.protect") === "security" ? (store.set("recievr.protect", ""), "security") : live() && org && org.review !== "approved" ? "golive" : "projects"));
   const pick = (id: string) => {
     setOrgId(id);
     store.set("recievr.org", id);
@@ -156,7 +157,35 @@ function Banners({ me, refresh, goSecurity }: { me: Me; refresh: () => void; goS
         </Button>
       </div>
     );
-  if (me.addSecondPasskey)
+  if (me.holdUntil)
+    return (
+      <div className="banner tone-warn" role="status">
+        <div className="grow">
+          <p className="strong">Money changes are paused until {when(me.holdUntil)}</p>
+          <p>Your password was reset recently. As a precaution, keys, payout addresses and payouts stay paused for 24 hours. Everything else works as normal.</p>
+        </div>
+      </div>
+    );
+  if (!me.passkeys.length && !me.authenticator) {
+    if (store.get("recievr.protect.later") === me.email) return null;
+    return (
+      <div className="banner tone-warn">
+        <div className="grow">
+          <p className="strong">Add extra protection (recommended)</p>
+          <p>A passkey or an authenticator app keeps your account safe even if someone gets into your email or learns your password.</p>
+        </div>
+        <div className="row wrap">
+          <Button kind="ink" onClick={goSecurity}>
+            Set it up
+          </Button>
+          <Button kind="ghost" onClick={() => (store.set("recievr.protect.later", me.email), refresh())}>
+            Not now
+          </Button>
+        </div>
+      </div>
+    );
+  }
+  if (me.addSecondPasskey && me.passkeys.length === 1 && !me.authenticator)
     return (
       <div className="banner tone-warn">
         <div className="grow">
@@ -478,10 +507,12 @@ function Security({ me, refresh, onOut }: { me: Me; refresh: () => void; onOut: 
     <section className="stack">
       <div>
         <h1 className="h1">Security</h1>
-        <p className="muted">Each change here asks for your passkey first.</p>
+        <p className="muted">Each change here asks you to confirm it's you first.</p>
       </div>
       <Problem error={error} />
-      <Card title="Passkeys" note="Sign in with any of these. Keep at least two, on different devices.">
+      <PasswordCard me={me} refresh={refresh} Card={Card} />
+      <AuthenticatorCard me={me} refresh={refresh} Card={Card} />
+      <Card title="Passkeys" note={me.passkeys.length ? "Sign in with any of these. Keep at least two, on different devices." : "Recommended. Sign in with your face, fingerprint or device PIN instead of typing anything."}>
         <ul className="rows">
           {me.passkeys.map((p) => (
             <li key={p.id} className="row between">
@@ -492,7 +523,7 @@ function Security({ me, refresh, onOut }: { me: Me; refresh: () => void; onOut: 
                   {p.backedUp ? ", synced to your other devices" : ""}
                 </p>
               </div>
-              {me.passkeys.length > 1 ? (
+              {me.passkeys.length > 1 || me.password ? (
                 <Button kind="ghost" className="btn-sm" busy={busy === p.id} onClick={() => confirm(`Remove "${p.name}"? Sessions on other devices end.`) && void run(p.id, async () => (await api.removePasskey(p.id, await api.proof()), refresh()), "Couldn't remove it.")}>
                   Remove
                 </Button>
@@ -505,7 +536,7 @@ function Security({ me, refresh, onOut }: { me: Me; refresh: () => void; onOut: 
         </Button>
       </Card>
 
-      <Card title="Recovery codes" note={`${me.recoveryCodesLeft} of 10 left. With your email, one of these starts a 72-hour recovery if you lose every passkey.`}>
+      <Card title="Recovery codes" note={`${me.recoveryCodesLeft} of 10 left. If you lose your phone or every passkey, one of these and your email get you back in.`}>
         {codes ? <CodeSheet codes={codes} /> : null}
         <Button kind="soft" busy={busy === "codes"} onClick={() => confirm("Make new recovery codes? The old ones stop working.") && void run("codes", async () => (setCodes((await api.newRecoveryCodes(await api.proof())).codes), refresh()), "Couldn't make new codes.")}>
           Make new codes

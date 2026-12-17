@@ -24,6 +24,9 @@ export type Me = {
   recoveryCodesLeft: number;
   recoveryContact: string | null;
   recovery: { readyAt: string; startedAt: string } | null;
+  password: boolean;
+  authenticator: boolean;
+  holdUntil: string | null;
   orgs: OrgRef[];
 };
 export type Project = {
@@ -49,6 +52,13 @@ export type ProjectDetail = {
 };
 export type Member = { id: string; email: string; role: Role; addedAt: string };
 export type NewProject = { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: string; symbol: string; address: string; referralCode?: string; useCase?: UseCase; settlementXpub?: string; singleAddress?: boolean };
+
+export type SignInStep = { flow: string; next: "email" | "authenticator"; sent?: string };
+export type StepUpMethod = "passkey" | "authenticator" | "email";
+
+/** The confirm dialog registers itself here; it resolves with a proof or rejects as cancelled. */
+let askCode: (methods: ("authenticator" | "email")[]) => Promise<string> = () => Promise.reject(Object.assign(new Error("cancelled"), { name: "AbortError" }));
+export const whenCodeNeeded = (fn: typeof askCode) => (askCode = fn);
 
 let onSignedOut: () => void = () => {};
 export const whenSignedOut = (fn: () => void) => (onSignedOut = fn);
@@ -108,6 +118,21 @@ export const api = {
   },
 
   /* sign-in */
+  signupPassword: (ticket: string, password: string | null, orgName: string) =>
+    call<{ email: string; org: { id: string; name: string; mode: "test" | "live" }; recoveryCodes: string[] }>("POST", "/signup/password", { ticket, password, ...(orgName ? { orgName } : {}) }),
+  signInPassword: (email: string, password: string) => call<SignInStep>("POST", "/signin/password", { email, password }),
+  signInEmail: (email: string) => call<SignInStep>("POST", "/signin/email", { email }),
+  signInCode: (flow: string, code: string) => call<SignInStep | { done: true; email: string }>("POST", "/signin/code", { flow, code }),
+  signInLink: (link: string) => call<SignInStep | { done: true; email: string }>("POST", "/signin/link", { link }),
+  resetCode: (email: string) => call<{ sent: string }>("POST", "/reset/code", { email }),
+  reset: (email: string, code: string, password: string, authCode: string) => call<{ ok: true; lockedUntil: string }>("POST", "/reset", { email, code, password, ...(authCode ? { authCode } : {}) }),
+  stepUpEmail: () => call<{ sent: string }>("POST", "/step-up/email"),
+  stepUpCode: (method: "authenticator" | "email", code: string) => call<{ proof: string }>("POST", "/step-up/code", { method, code }),
+  setPassword: (password: string | null, proof: string) => call<{ ok: true }>("POST", "/security/password", { password, proof }),
+  totpStart: (proof: string) => call<{ secret: string; otpauth: string }>("POST", "/security/authenticator/start", { proof }),
+  totpFinish: (code: string) => call<{ ok: true }>("POST", "/security/authenticator/finish", { code }),
+  totpRemove: (proof: string) => call<{ ok: true }>("POST", "/security/authenticator/remove", { proof }),
+
   async signIn(email: string) {
     const o = await call<Flow<PublicKeyCredentialRequestOptionsJSON>>("POST", "/login/options", { email });
     const response = await startAuthentication({ optionsJSON: o.options });
@@ -117,10 +142,18 @@ export const api = {
   signOutEverywhere: () => call<{ ok: true }>("POST", "/logout-everywhere"),
 
   /** A fresh passkey touch, good for one change within two minutes. */
+  /** Confirms it's the signed-in person: their passkey when they have one, otherwise a code (asked for in a dialog). */
   async proof(): Promise<string> {
-    const o = await call<Flow<PublicKeyCredentialRequestOptionsJSON>>("POST", "/step-up/options");
-    const response = await startAuthentication({ optionsJSON: o.options });
-    return (await call<{ proof: string }>("POST", "/step-up/finish", { flow: o.flow, response })).proof;
+    const o = await call<{ methods: StepUpMethod[]; flow?: string; options?: PublicKeyCredentialRequestOptionsJSON }>("POST", "/step-up/options");
+    if (o.flow && o.options && passkeysWork()) {
+      try {
+        const response = await startAuthentication({ optionsJSON: o.options });
+        return (await call<{ proof: string }>("POST", "/step-up/finish", { flow: o.flow, response })).proof;
+      } catch (e) {
+        if (!cancelled(e) || o.methods.length < 2) throw e;
+      }
+    }
+    return askCode(o.methods.filter((m): m is "authenticator" | "email" => m !== "passkey"));
   },
 
   /* security */

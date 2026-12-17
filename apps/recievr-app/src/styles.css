@@ -274,3 +274,13 @@ p { margin: 0; text-wrap: pretty; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ---------- sign in your way ---------- */
+.seg { display: flex; gap: 4px; padding: 4px; border-radius: var(--r-md); background: var(--raised); }
+.seg-b { flex: 1; border: 0; background: transparent; padding: 8px 10px; border-radius: calc(var(--r-md) - 2px); font: inherit; font-size: 14px; color: var(--text-2); cursor: pointer; }
+.seg-b.on { background: var(--white); color: var(--text-1); font-weight: 500; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
+.choices { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.choice { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: var(--r-md); cursor: pointer; }
+.choice:has(input:checked) { border-color: rgba(255, 255, 255, 0.7); }
+.choice input { margin-top: 4px; }
+.qr { width: 180px; height: 180px; border-radius: var(--r-md); }
