@@ -129,11 +129,11 @@ try {
   await step("sign-up asks for an email before going anywhere, then carries it to the sign-up page", async () => {
     const p = await newPage({ viewport: { width: 390, height: 844 } });
     await p.goto(`${B}/?ref=WXYZ6789`);
-    await p.route("https://live.recievr.com/**", (r) => r.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>Sign up</title>" }));
+    await p.route("https://app.recievr.com/**", (r) => r.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>Sign up</title>" }));
     await p.getByRole("button", { name: /Create your account/ }).first().click();
     assert.equal(new URL(p.url()).origin, B, "an empty email must not submit");
     await p.locator("#hero-email").fill("owner@shop.example");
-    await Promise.all([p.waitForURL(/live\.recievr\.com\/signup/), p.getByRole("button", { name: /Create your account/ }).first().click()]);
+    await Promise.all([p.waitForURL(/app\.recievr\.com\/signup/), p.getByRole("button", { name: /Create your account/ }).first().click()]);
     const u = new URL(p.url());
     assert.equal(u.searchParams.get("email"), "owner@shop.example");
     assert.equal(u.searchParams.get("ref"), "WXYZ6789");
