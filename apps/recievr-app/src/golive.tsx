@@ -42,7 +42,7 @@ export function GoLive({ org, goProjects }: { org: OrgRef; goProjects: () => voi
 
 /* ---------- live dashboard ---------- */
 
-const TIER_WORDS = { basic: "Basic", verified: "Verified", enhanced: "Enhanced" } as const;
+const TIER_WORDS = { starter: "Starter", basic: "Basic", verified: "Verified", enhanced: "Enhanced" } as const;
 const usd = (cents: number) => `$${(cents / 100).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
 
 /** The business's limits, what's used, and a way to ask for more. */
@@ -96,7 +96,7 @@ function LimitsPanel({ org, canAsk }: { org: OrgRef; canAsk: boolean }) {
         <p className="notice tone-wait" role="status">
           You asked for {usd(l.raise.monthlyCents)} a month on {when(l.raise.at)}. We'll reply by email.
         </p>
-      ) : canAsk && level.tier !== "enhanced" ? (
+      ) : canAsk && level.tier !== "enhanced" && level.tier !== "starter" ? (
         asking ? (
           <form
             className="stack"
@@ -169,29 +169,29 @@ function LiveReview({ org, goProjects }: { org: OrgRef; goProjects: () => void }
   return (
     <section className="stack">
       <div>
-        <h1 className="h1">{status === "approved" ? "Your business" : "Go live"}</h1>
-        {status === "approved" ? null : <p className="muted">We review every business before its first real payment, usually within two working days.</p>}
+        <h1 className="h1">Business</h1>
+        <p className="muted">{status === "approved" ? "Verified." : "You can take live payments now. Send your business details to raise your limits."}</p>
       </div>
       {status === "submitted" ? (
         <div className="notice tone-wait" role="status">
-          We have your details, sent {when(review?.submittedAt ?? null)}. We usually decide within two working days and will email you.
+          We have your details, sent {when(review?.submittedAt ?? null)}. We usually reply within two working days, by email. You keep taking payments meanwhile.
         </div>
       ) : status === "approved" ? (
         <div className="banner tone-ok">
           <div className="grow">
-            <p className="strong">You can take live payments</p>
-            <p>Approved {when(review?.decidedAt ?? null)}. Make a live project to get your live keys.</p>
+            <p className="strong">Your business is verified</p>
+            <p>Approved {when(review?.decidedAt ?? null)}.</p>
           </div>
           <Button kind="ink" onClick={goProjects}>
-            Make a live project
+            Projects
           </Button>
         </div>
       ) : null}
-      {status === "approved" ? <LimitsPanel org={org} canAsk={canEdit} /> : null}
+      <LimitsPanel org={org} canAsk={canEdit} />
       {status === "declined" ? (
         <div className="banner tone-warn">
           <div className="grow">
-            <p className="strong">We couldn't approve live payments yet</p>
+            <p className="strong">Live payments are paused</p>
             <p>{review?.note}</p>
           </div>
           {canEdit && !editing ? (
@@ -210,7 +210,10 @@ function LiveReview({ org, goProjects }: { org: OrgRef; goProjects: () => void }
             void save(true);
           }}
         >
-          <h2 className="h2">Your business</h2>
+          <div>
+            <h2 className="h2">Raise your limits</h2>
+            <p className="muted small">Tell us about your business. We usually reply within two working days.</p>
+          </div>
           <Field label="Legal business name" hint="As registered. If you trade as yourself, your full name.">
             {(id, d) => <input id={id} aria-describedby={d} className="input" required maxLength={120} value={f.legalName} onChange={set("legalName")} autoComplete="organization" />}
           </Field>
@@ -252,7 +255,7 @@ function LiveReview({ org, goProjects }: { org: OrgRef; goProjects: () => void }
               Save for later
             </Button>
             <Button kind="ink" type="submit" busy={busy === "send"} disabled={!!busy}>
-              Send for review
+              Send
             </Button>
           </div>
           <p className="field-hint">You'll confirm with your passkey. Once sent, the details can't change until we've decided.</p>

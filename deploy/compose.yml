@@ -56,8 +56,8 @@ services:
       - ./sanctions:/sanctions:ro
     ports:
       # Published to this machine only; the edge proxy is the way in from outside.
-      # 8788 is the owner dashboard. 8790 is the live merchant dashboard (live.recievr.com), where approved
-      # businesses take real payments; the test one (app.recievr.com, 8789) runs on the sandbox server below.
+      # 8788 is the owner dashboard. 8790 is the merchant dashboard (app.recievr.com), the one dashboard every
+      # business uses. Its test mode reaches the sandbox server below over the private test link.
       - "127.0.0.1:8788:8788"
       - "127.0.0.1:8790:8789"
 
@@ -70,8 +70,9 @@ services:
       RECIEVR_SANDBOX: "1"
       RECIEVR_SANDBOX_CONFIRM: no-real-money
       RECIEVR_TRUST_PROXY: "1"
-      # The test merchant dashboard (app.recievr.com) runs here. Set RECIEVR_APP_ORIGIN=https://app.recievr.com
-      # and RECIEVR_APP_OTHER_URL=https://live.recievr.com in sandbox.env, and the opposite pair in live.env.
+      # Answers the live dashboard's test mode over the private test link only. Its own dashboard is never
+      # published: set RECIEVR_APP_ORIGIN=https://app.recievr.com and RECIEVR_TEST_LINK_SECRET in sandbox.env,
+      # and leave RECIEVR_APP_OTHER_URL empty on both servers.
       RECIEVR_APP_HOST: 0.0.0.0
     ports:
       - "127.0.0.1:8789:8789"

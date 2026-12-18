@@ -153,7 +153,7 @@ export type BusinessReview = {
   level: { tier: Tier; perCheckoutCents: number; monthlyCents: number; setAt: string; setBy: string } | null;
   raise: { at: string; by: string; monthlyCents: number; note: string } | null;
 };
-export type Tier = "basic" | "verified" | "enhanced";
+export type Tier = "starter" | "basic" | "verified" | "enhanced";
 
 export type DirectoryEntry = {
   id: string;

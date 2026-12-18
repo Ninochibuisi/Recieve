@@ -87,7 +87,7 @@ export function Businesses() {
   );
 }
 
-const TIER_WORDS: Record<Tier, string> = { basic: "Basic", verified: "Verified", enhanced: "Enhanced" };
+const TIER_WORDS: Record<Tier, string> = { starter: "Starter", basic: "Basic", verified: "Verified", enhanced: "Enhanced" };
 const usd = (cents: number) => `$${(cents / 100).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
 const toCents = (s: string) => {
   const n = Number(s.replace(/[$,\s]/g, ""));
@@ -99,7 +99,7 @@ function LevelRow({ r, reload }: { r: BusinessReview; reload: () => Promise<void
   const stepUp = useStepUp();
   const toast = useToast();
   const [editing, setEditing] = useState(false);
-  const [tier, setTier] = useState<Tier>(r.level?.tier === "basic" ? "verified" : (r.level?.tier ?? "basic"));
+  const [tier, setTier] = useState<Tier>(r.level?.tier === "basic" ? "verified" : r.level?.tier === "starter" || !r.level ? "basic" : r.level.tier);
   const [per, setPer] = useState("");
   const [month, setMonth] = useState("");
   const name = r.business?.legalName ?? r.name;
@@ -131,6 +131,7 @@ function LevelRow({ r, reload }: { r: BusinessReview; reload: () => Promise<void
           <div className="field">
             <label htmlFor={`tier-${r.id}`}>Level</label>
             <select id={`tier-${r.id}`} className="input" value={tier} onChange={(e) => setTier(e.target.value as Tier)}>
+              <option value="starter">Starter: $500 a payment, $2,000 over 30 days</option>
               <option value="basic">Basic: $1,000 a payment, $5,000 over 30 days</option>
               <option value="verified">Verified: $10,000 a payment, $50,000 over 30 days</option>
               <option value="enhanced">Enhanced: set by hand</option>

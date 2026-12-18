@@ -588,17 +588,19 @@ test("project setup: a viewer can't send tests or change the webhook, and other 
 
 const BUSINESS = { legalName: "Northwind Audio Ltd", country: "gb", website: "northwind.example", sells: "Headphones and speakers, shipped in the UK", monthlyVolume: "10k-100k", applicantRole: "Founder" };
 
-test("live dashboard: nothing with money until Recievr approves the business; a decline says why", async () => {
+test("live dashboard: live payments at once within starter limits; approval raises them; a decline stops them and says why", async () => {
   const t = await setup("live");
   const owner = await t.signup("ada@northwind.example");
   assert.equal(owner.body.org.mode, "live");
   const url = `/app/api/orgs/${owner.org}`;
   assert.equal((await t.get(`${url}/review`, owner.cookie)).json().review.status, "draft");
 
-  // no project, key or webhook test before approval, even with a passkey touch
+  // a live project at once, with no review, inside the starter limits
   const early = await t.post(`${url}/projects`, { name: "Northwind", domain: "northwind.example", webhookUrl: "https://northwind.example/hooks", allowedOrigins: ["https://northwind.example"], chain: "arbitrum", symbol: "USDC", address: ADDR, singleAddress: true, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
-  assert.equal(early.statusCode, 403);
-  assert.equal(early.json().error.code, "REVIEW_PENDING");
+  assert.equal(early.statusCode, 201, early.body);
+  assert.match(early.json().apiKey, /^rcsk_live_/);
+  const starter = (await t.get(`${url}/limits`, owner.cookie)).json().level;
+  assert.deepEqual([starter.tier, starter.perCheckoutCents, starter.monthlyCents], ["starter", 50_000, 200_000]);
 
   // details are checked, and need a passkey touch
   assert.equal((await t.post(`${url}/review`, { business: BUSINESS, submit: true }, owner.cookie)).statusCode, 400);
@@ -632,12 +634,16 @@ test("live dashboard: nothing with money until Recievr approves the business; a 
   assert.ok(t.mail.some((m) => m.to.includes("ada@northwind.example") && m.subject === "About your business details"));
   // a decision can't be made twice
   assert.ok("refused" in (await t.accounts.decide(owner.org, true, null, "boss@recievr.example", "10.9.9.9")));
+  // declined: nothing with money until it's sent again and approved
+  const stopped = await t.post(`${url}/projects`, { name: "Second", domain: "northwind.example", webhookUrl: "https://northwind.example/hooks", allowedOrigins: ["https://northwind.example"], chain: "arbitrum", symbol: "USDC", address: ADDR, singleAddress: true, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
+  assert.equal(stopped.json().error.code, "REVIEW_DECLINED");
 
   // send again, approve, and live projects open with live keys
   await t.post(`${url}/review`, { business: BUSINESS, submit: true, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
   assert.ok(!("refused" in (await t.accounts.decide(owner.org, true, null, "boss@recievr.example", "10.9.9.9"))));
   assert.ok(t.mail.some((m) => m.to.includes("ada@northwind.example") && m.subject === "You can take live payments"));
   assert.equal((await t.get("/app/api/me", owner.cookie)).json().orgs[0].review, "approved");
+  assert.equal((await t.get(`${url}/limits`, owner.cookie)).json().level.tier, "basic", "approval raises starter to basic");
   // a live project must choose fresh addresses or one address knowingly
   const noChoice = await t.post(`${url}/projects`, { name: "Northwind", domain: "northwind.example", webhookUrl: "https://northwind.example/hooks", allowedOrigins: ["https://northwind.example"], chain: "arbitrum", symbol: "USDC", address: ADDR, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
   assert.equal(noChoice.statusCode, 400, noChoice.body);

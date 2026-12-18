@@ -7,9 +7,9 @@ import { defineConfig } from "vite";
  */
 const DEFAULTS: Record<string, string> = {
   // New businesses land on the live dashboard; test mode is the developer tool one switch away.
-  VITE_SIGNUP_URL: "https://live.recievr.com/signup",
-  VITE_SIGNIN_URL: "https://live.recievr.com/signin",
-  VITE_SIGNUP_ORIGIN: "https://live.recievr.com",
+  VITE_SIGNUP_URL: "https://app.recievr.com/signup",
+  VITE_SIGNIN_URL: "https://app.recievr.com/signin",
+  VITE_SIGNUP_ORIGIN: "https://app.recievr.com",
   VITE_CHECKOUT_ORIGIN: "https://pay.recievr.com",
 };
 for (const [k, v] of Object.entries(DEFAULTS)) process.env[k] ??= v;

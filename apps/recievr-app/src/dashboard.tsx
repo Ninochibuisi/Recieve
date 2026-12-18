@@ -63,13 +63,13 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
     return me.orgs.find((o) => o.id === saved)?.id ?? me.orgs[0]?.id ?? "";
   });
   const org = me.orgs.find((o) => o.id === orgId) ?? me.orgs[0];
-  const approved = !live() || org?.review === "approved";
+  const declined = live() && org?.review === "declined";
   const route = useHash();
   useEffect(() => {
     if (store.get("recievr.protect") === "security") {
       store.set("recievr.protect", "");
       go("/security");
-    } else if (!location.hash.slice(2) && live() && org && org.review !== "approved") go("/business");
+    }
   }, []);
   // Test mode: the same account, its test projects only. Team, security and business stay on live.
   const [testOrg, setTestOrg] = useState<OrgRef | null>(null);
@@ -117,7 +117,7 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
     ...(testing
       ? []
       : [
-          { id: "business", label: approved ? "Business" : "Go live", icon: Icon.business },
+          { id: "business", label: "Business", icon: Icon.business },
           { id: "team", label: "Team", icon: Icon.team },
           { id: "security", label: "Security", icon: Icon.shield },
         ]),
@@ -331,11 +331,11 @@ function useEverything(org: OrgRef) {
 }
 
 function Home({ org, testing }: { org: OrgRef; testing: boolean }) {
-  const locked = live() && !testing && org.review !== "approved";
+  const locked = live() && !testing && org.review === "declined";
   const { all, error } = useEverything(org);
   const [limits, setLimits] = useState<Limits | null>(null);
   useEffect(() => {
-    if (live() && !testing && org.review === "approved") api.limits(org.id).then(setLimits, () => {});
+    if (live() && !testing) api.limits(org.id).then(setLimits, () => {});
   }, [org.id, org.review, testing]);
   const since = Date.now() - 30 * DAY;
   const payments = (all ?? []).flatMap((r) => (r.detail?.sessions ?? []).map((s) => ({ ...s, project: r.project })));
@@ -367,15 +367,17 @@ function Home({ org, testing }: { org: OrgRef; testing: boolean }) {
       </div>
 
       {locked ? (
-        <div className="panel golive-card">
+        <div className="banner tone-warn">
           <div className="grow">
-            <p className="h2">{org.review === "submitted" ? "We're checking your business" : org.review === "declined" ? "We couldn't approve your business" : "Go live to take real payments"}</p>
-            <p className="muted">{org.review === "submitted" ? "We usually decide within two working days, and email you." : "Send your business details. Live projects open once we approve them."}</p>
+            <p className="strong">Live payments are paused</p>
+            <p>We couldn't approve your business details. See why, change them and send them again.</p>
           </div>
           <a className="btn btn-ink" href="#/business">
-            {org.review === "submitted" ? "See details" : "Go live"}
+            Open Business
           </a>
         </div>
+      ) : all ? (
+        <GetStarted org={org} all={all} paid={paid.length > 0} testing={testing} />
       ) : null}
 
       <Problem error={error} />
@@ -396,7 +398,7 @@ function Home({ org, testing }: { org: OrgRef; testing: boolean }) {
         <div className="stat">
           {limits?.level ? (
             <>
-              <p className="stat-k">Left this month</p>
+              <p className="stat-k">Limit left, 30 days</p>
               <p className="stat-v">{usd(Math.max(0, limits.level.monthlyCents - limits.usedCents))}</p>
             </>
           ) : (
@@ -478,9 +480,51 @@ function Home({ org, testing }: { org: OrgRef; testing: boolean }) {
 
 /* ---------- projects ---------- */
 
+/** The first steps, until they're all done: a project, a server that hears from us, a first payment, higher limits. */
+function GetStarted({ org, all, paid, testing }: { org: OrgRef; all: Loaded[]; paid: boolean; testing: boolean }) {
+  const first = all[0]?.project;
+  const steps = [
+    { done: all.length > 0, title: "Create a project", text: "Name it, choose the wallet and coin you're paid in, and get your keys.", href: "#/projects?new", action: "Create project", needs: "projects" as const },
+    { done: all.some((r) => !!r.project.webhookCheckedAt), title: "Connect your server", text: "Add your secret key to your server, then send a test update to your webhook.", href: first ? `#/projects/${first.id}/developers` : "#/projects", action: "Open Developers", needs: "projects" as const },
+    { done: paid, title: "Take a first payment", text: "Open a checkout from your server, or share a payment link.", href: first ? `#/projects/${first.id}/links` : "#/projects", action: "Make a payment link", needs: "projects" as const },
+    ...(live() && !testing ? [{ done: org.review === "submitted" || org.review === "approved", title: "Raise your limits", text: "New businesses start at $500 a payment and $2,000 over 30 days. Send your business details for more.", href: "#/business", action: "Send details", needs: "members" as const }] : []),
+  ];
+  const left = steps.filter((x) => !x.done).length;
+  if (left === 0) return null;
+  const next = steps.findIndex((x) => !x.done);
+  return (
+    <div className="panel">
+      <div className="panel-head">
+        <h2 className="h2">Get started</h2>
+        <span className="muted small">
+          {steps.length - left} of {steps.length} done
+        </span>
+      </div>
+      <ol className="start">
+        {steps.map((x, i) => (
+          <li key={x.title} className={x.done ? "done" : i === next ? "now" : undefined}>
+            <span className="check-mark" aria-hidden>
+              {x.done ? "✓" : i + 1}
+            </span>
+            <div className="grow">
+              <p className="strong">{x.title}</p>
+              <p className="muted small">{x.text}</p>
+            </div>
+            {!x.done && may(org.role, x.needs) && (i === 0 || all.length > 0 || x.needs === "members") ? (
+              <a className={`btn btn-sm ${i === next ? "btn-ink" : "btn-soft"}`} href={x.href}>
+                {x.action}
+              </a>
+            ) : null}
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
 function Projects({ org }: { org: OrgRef }) {
   const isLive = live();
-  const locked = isLive && org.review !== "approved";
+  const locked = isLive && org.review === "declined";
   const kind = isLive ? "live" : "test";
   const [list, setList] = useState<Project[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -508,10 +552,10 @@ function Projects({ org }: { org: OrgRef }) {
       {list === null && !error ? <div className="panel skeleton" aria-busy="true" /> : null}
       {locked ? (
         <div className="panel empty">
-          <p className="h2">Live projects open after we check your business</p>
-          <p className="muted">Send your business details from Go live. We usually decide within two working days, and email you.</p>
+          <p className="h2">Live payments are paused</p>
+          <p className="muted">We couldn't approve your business details. Change them and send them again from Business.</p>
           <a className="btn btn-ink" href="#/business">
-            Go live
+            Open Business
           </a>
         </div>
       ) : list && list.length === 0 ? (

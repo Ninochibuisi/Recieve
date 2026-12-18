@@ -4,11 +4,11 @@
 
 ## Helping someone set up Recievr
 
-1. Sign up at https://live.recievr.com/signup with a work email and a password, then the emailed code.
+1. Sign up at https://app.recievr.com/signup with a work email and a password, then the emailed code.
 2. Add a passkey or authenticator app when asked (recommended, can be skipped).
-3. Business page: send legal name, country, website, what they sell and expected monthly volume. Recievr reviews it, usually within two working days.
-4. While waiting, switch to Test in the dashboard header, make a test project, and build the integration with the test key. Test coins have no value.
-5. After approval, make a live project: name, website, payout coin and network, and the wallet address payouts go to. Copy the secret key and webhook signing secret; they are shown once.
+3. Projects: make a live project: name, website, payout coin and network, and the wallet address payouts go to. Copy the secret key and webhook signing secret; they are shown once. Live payments work at once, up to $500 a payment and $2,000 over 30 days.
+4. To build without real money, turn on Test mode at the bottom of the sidebar, make a test project, and use its test key. Test coins have no value.
+5. For higher limits, send the business details from the Business page: legal name, country, website, what they sell and expected monthly volume. Recievr replies within two working days.
 6. From the server: POST https://pay.recievr.com/v1/sessions with amount_cents and reference, send the customer to checkout_url, and fulfil the order on the signed checkout.session.completed webhook.
 
 ## Rules worth knowing

@@ -488,12 +488,12 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
 
   app.post(
     "/admin/api/reviews/:id/level",
-    { schema: { ...idParams, body: obj({ tier: { type: "string", enum: ["basic", "verified", "enhanced"] }, perCheckoutCents: { type: "integer", minimum: 100 }, monthlyCents: { type: "integer", minimum: 100 }, proof: PROOF }, ["tier", "proof"]) } },
+    { schema: { ...idParams, body: obj({ tier: { type: "string", enum: ["starter", "basic", "verified", "enhanced"] }, perCheckoutCents: { type: "integer", minimum: 100 }, monthlyCents: { type: "integer", minimum: 100 }, proof: PROOF }, ["tier", "proof"]) } },
     async (req, reply) => {
       await stepUp(req);
       if (!deps.accounts) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "Business levels are set on the live server." } });
       const id = (req.params as { id: string }).id;
-      const b = req.body as { tier: "basic" | "verified" | "enhanced"; perCheckoutCents?: number; monthlyCents?: number };
+      const b = req.body as { tier: "starter" | "basic" | "verified" | "enhanced"; perCheckoutCents?: number; monthlyCents?: number };
       const by = deps.auth.session(tokenOf(req))?.email ?? "owner";
       const r = await deps.accounts.setLevel(id, b.tier, { ...(b.perCheckoutCents !== undefined ? { perCheckoutCents: b.perCheckoutCents } : {}), ...(b.monthlyCents !== undefined ? { monthlyCents: b.monthlyCents } : {}) }, by, req.ip);
       if ("refused" in r) return reply.code(r.status).send({ error: { code: r.code, message: r.refused } });
