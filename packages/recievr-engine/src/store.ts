@@ -79,6 +79,27 @@ export interface EngineStore {
   appendOutbox(events: Outbox[]): Promise<void>;
   updateOutbox(o: Outbox): Promise<void>;
   outboxFor(merchantId: string): Promise<Outbox[]>;
+
+  /** One call to the merchant API, kept REQUEST_LOG_DAYS so a developer can see what their server sent. */
+  logRequest(e: ApiRequestEntry): Promise<void>;
+  /** A project's most recent API calls, newest first. */
+  requestsFor(merchantId: string, limit: number): Promise<ApiRequestEntry[]>;
+}
+
+/** How long the API request log keeps a call. */
+export const REQUEST_LOG_DAYS = 30;
+
+export interface ApiRequestEntry {
+  id: string;
+  merchantId: string;
+  at: Date;
+  method: string;
+  /** The path only. Query strings and bodies are never kept. */
+  path: string;
+  status: number;
+  ms: number;
+  key: { kind: "secret" | "restricted"; keyId: string };
+  requestId: string;
 }
 
 /* ---------- codec: JSON that keeps bigint and Date exact ---------- */
@@ -120,6 +141,7 @@ export class MemoryStore implements EngineStore {
   private indexes = new Map<string, string>();
   private idem = new Map<string, string>();
   private outbox = new Map<string, string>();
+  private requests: ApiRequestEntry[] = [];
 
   async putMerchant(m: Merchant) {
     for (const [k, id] of this.keyIndex) if (id === m.id) this.keyIndex.delete(k);
@@ -214,6 +236,13 @@ export class MemoryStore implements EngineStore {
   }
   async outboxFor(merchantId: string) {
     return [...this.outbox.values()].map((t) => decode<Outbox>(t)).filter((o) => o.merchantId === merchantId);
+  }
+  async logRequest(e: ApiRequestEntry) {
+    const cutoff = e.at.getTime() - REQUEST_LOG_DAYS * 86_400_000;
+    this.requests = [...this.requests.filter((x) => x.at.getTime() >= cutoff), decode<ApiRequestEntry>(encode(e))];
+  }
+  async requestsFor(merchantId: string, limit: number) {
+    return this.requests.filter((x) => x.merchantId === merchantId).reverse().slice(0, limit).map((x) => decode<ApiRequestEntry>(encode(x)));
   }
 }
 
@@ -351,6 +380,15 @@ create table if not exists recievr_cursors (
   name text primary key,
   block bigint not null
 );
+create table if not exists recievr_requests (
+  id text primary key,
+  merchant_id text not null,
+  at timestamptz not null,
+  seq bigserial,
+  data jsonb not null
+);
+create index if not exists recievr_requests_by_merchant on recievr_requests (merchant_id, at desc, seq desc);
+create index if not exists recievr_requests_at on recievr_requests (at);
 `;
 
 const affected = (r: { affectedRows?: number; rowCount?: number | null }) => r.affectedRows ?? r.rowCount ?? 0;
@@ -498,6 +536,15 @@ export class SqlStore implements EngineStore {
   async outboxFor(merchantId: string) {
     const r = await this.db.query<{ id: string; data: unknown }>(`select id, data::text as data from recievr_outbox where merchant_id = $1 order by next_at`, [merchantId]);
     return r.rows.map((x) => this.unbox<Outbox>(x.data as string, `outbox:${merchantId}:${x.id}`));
+  }
+  async logRequest(e: ApiRequestEntry) {
+    await this.db.query(`insert into recievr_requests (id, merchant_id, at, data) values ($1, $2, $3, $4::jsonb) on conflict (id) do nothing`, [e.id, e.merchantId, e.at.toISOString(), this.box(e, `request:${e.merchantId}:${e.id}`)]);
+    // Old calls go as new ones come in, so the table never grows past the window.
+    await this.db.query(`delete from recievr_requests where at < $1`, [new Date(e.at.getTime() - REQUEST_LOG_DAYS * 86_400_000).toISOString()]);
+  }
+  async requestsFor(merchantId: string, limit: number) {
+    const r = await this.db.query<{ id: string; data: unknown }>(`select id, data::text as data from recievr_requests where merchant_id = $1 order by at desc, seq desc limit $2`, [merchantId, limit]);
+    return r.rows.map((x) => this.unbox<ApiRequestEntry>(x.data as string, `request:${merchantId}:${x.id}`));
   }
 }
 

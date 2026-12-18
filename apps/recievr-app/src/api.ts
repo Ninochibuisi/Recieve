@@ -45,6 +45,7 @@ export type Project = {
   createdAt: string | null;
   settings: { networks: string[] | null; checkoutMinutes: number | null; color: string | null; customerPaysFee: boolean };
 };
+export type ApiRequest = { id: string; at: string; method: string; path: string; status: number; ms: number; key: { kind: "secret" | "restricted"; keyId: string }; requestId: string };
 export type Delivery = { id: string; type: string; sessionId: string | null; createdAt: string; status: "pending" | "delivered" | "dead"; attempts: number; nextAt: string | null; problem: string | null };
 export type PayLink = { id: string; url: string; amountCents: number; label: string; reference: string; once: boolean; active: boolean; createdAt: string; opened: number };
 export type UseCase = "store" | "invoices" | "subscriptions" | "donations" | "platform" | "custom";
@@ -245,4 +246,7 @@ export const api = {
   setWebhook: (org: string, id: string, webhookUrl: string, proof: string) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/webhook`, { webhookUrl, proof }),
   testWebhook: (org: string, id: string) => call<{ delivered: boolean; status: number; problem: string | null; eventId: string; ms: number }>("POST", `/orgs/${org}/projects/${id}/webhook/test`),
   rotateKey: (org: string, id: string, proof: string) => call<{ apiKey: string }>("POST", `/orgs/${org}/projects/${id}/rotate-key`, { proof }),
+  newRestrictedKey: (org: string, id: string, label: string, scopes: string[], proof: string) => call<{ key: string; key_id: string; scopes: string[] }>("POST", `/orgs/${org}/projects/${id}/restricted-keys`, { label, scopes, proof }),
+  revokeRestrictedKey: (org: string, id: string, keyId: string, proof: string) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/restricted-keys/revoke`, { keyId, proof }),
+  requests: (org: string, id: string) => call<{ requests: ApiRequest[] }>("GET", `/orgs/${org}/projects/${id}/requests`),
 };

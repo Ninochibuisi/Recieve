@@ -1069,3 +1069,31 @@ test("payments: the full list and one payment's record for checking it; another 
   const q = await t.newProject(other);
   assert.equal((await t.get(`/app/api/orgs/${other.org}/projects/${q.project.id}/payments/${made.id}`, other.cookie)).statusCode, 404, "a payment from another business reads as not found");
 });
+
+test("API request log and limited keys: calls show up without bodies or keys, a limited key can be turned off, another business can't see either", async () => {
+  const t = await setup();
+  const owner = await t.signup("ada@northwind.example");
+  const p = await t.newProject(owner);
+  const base = `/app/api/orgs/${owner.org}/projects/${p.project.id}`;
+  const made = await t.post(`${base}/restricted-keys`, { label: "plugin", scopes: ["sessions:read"], proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
+  assert.equal(made.statusCode, 200);
+  const limited = made.json() as { key: string; key_id: string };
+  const ok = await t.h.app.inject({ method: "POST", url: "/v1/sessions?secret=nope", headers: { authorization: `Bearer ${p.apiKey}`, "idempotency-key": "request-log-1" }, payload: { amount_cents: 1_000, reference: "order-77" } });
+  assert.equal(ok.statusCode, 201, ok.body);
+  const refused = await t.h.app.inject({ method: "POST", url: "/v1/sessions", headers: { authorization: `Bearer ${limited.key}`, "idempotency-key": "request-log-2" }, payload: { amount_cents: 1_000, reference: "order-78" } });
+  assert.equal(refused.statusCode, 403);
+  await t.h.app.inject({ method: "GET", url: "/v1/balance", headers: { authorization: "Bearer rcsk_test_AAAAAAAAAAAA_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" } });
+  await new Promise((r) => setTimeout(r, 50));
+  const log = (await t.get(`${base}/requests`, owner.cookie)).json().requests as { method: string; path: string; status: number; key: { kind: string; keyId: string } }[];
+  assert.equal(log.length, 2, "a call with a key that doesn't work leaves no trace");
+  assert.deepEqual(log.map((r) => [r.method, r.path, r.status, r.key.kind]), [["POST", "/v1/sessions", 403, "restricted"], ["POST", "/v1/sessions", 201, "secret"]]);
+  assert.ok(!JSON.stringify(log).includes("order-77") && !JSON.stringify(log).includes("secret=nope"), "no bodies or query strings");
+  const other = await t.signup("eve@other.example");
+  assert.equal((await t.get(`/app/api/orgs/${other.org}/projects/${p.project.id}/requests`, other.cookie)).statusCode, 404);
+  assert.equal((await t.post(`${base}/restricted-keys/revoke`, { keyId: limited.key_id }, owner.cookie)).statusCode, 400, "no proof, no change");
+  const off = await t.post(`${base}/restricted-keys/revoke`, { keyId: limited.key_id, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
+  assert.equal(off.statusCode, 200);
+  assert.equal(off.json().project.restrictedKeys[0].revoked, true);
+  const after = await t.h.app.inject({ method: "GET", url: `/v1/sessions/${(ok.json() as { id: string }).id}`, headers: { authorization: `Bearer ${limited.key}` } });
+  assert.equal(after.statusCode, 401);
+});

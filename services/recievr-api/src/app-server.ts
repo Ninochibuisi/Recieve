@@ -790,6 +790,22 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     return k;
   });
 
+  app.post("/app/api/orgs/:org/projects/:id/restricted-keys/revoke", { schema: { ...projParams, body: obj({ keyId: { type: "string", pattern: "^[A-Za-z0-9]{12}$" }, proof: PROOF }, ["keyId", "proof"]) } }, async (req) => {
+    const g = await project(req, "keys.manage");
+    const keyId = (req.body as { keyId: string }).keyId;
+    await deps.engine.revokeRestrictedKey(g.merchant.id, keyId);
+    await audit(req, g.account.id, g.org.id, "restricted key revoked", `${g.merchant.id}: ${keyId}`);
+    return { project: projectView(await deps.engine.merchant(g.merchant.id)) };
+  });
+
+  /* ----- API request log: what this project's servers called, newest first ----- */
+  app.get("/app/api/orgs/:org/projects/:id/requests", { schema: projParams }, async (req) => {
+    const g = await project(req, "projects.develop");
+    return {
+      requests: (await deps.engine.requestLog(g.merchant.id, 100)).map((r) => ({ id: r.id, at: r.at.toISOString(), method: r.method, path: r.path, status: r.status, ms: r.ms, key: r.key, requestId: r.requestId })),
+    };
+  });
+
   app.post("/app/api/orgs/:org/projects/:id/settlement", { schema: { ...projParams, body: obj({ address: { type: "string", maxLength: 100 }, proof: PROOF }, ["address", "proof"]) } }, async (req) => {
     const g = await project(req, "addresses.manage");
     const m = await deps.engine.changeSettlement(g.merchant.id, (req.body as { address: string }).address);
