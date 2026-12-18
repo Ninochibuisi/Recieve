@@ -315,6 +315,7 @@ async function main() {
   // Onboarding over HTTP is off unless asked for: projects are added with the CLI (pnpm recievr projects add).
   const adminToken = !cfg.allowOnboarding ? null : (process.env.RECIEVR_ADMIN_TOKEN ?? (cfg.production ? null : randomBytes(24).toString("base64url")));
   const app = buildServer({
+    ...(cfg.aml.countryHeader ? { geo: { header: cfg.aml.countryHeader, blocked: cfg.aml.blockedCountries } } : {}),
     // Ready to take traffic: the database answers and this process's loop is alive. A load balancer stops sending to it otherwise.
     ready: async () => {
       const problems: string[] = [];
@@ -361,6 +362,16 @@ async function main() {
   setInterval(() => void onLeader(() => failures.prune(Date.now(), 24 * 60 * 60_000))().catch(() => {}), 60 * 60_000).unref();
 
   /* ---------- owner dashboard (its own origin; the listener stays on this machine) ---------- */
+  /* ---------- merchant accounts (needed by the owner dashboard's business reviews on the live server) ---------- */
+  let accounts: Accounts | null = null;
+  if (cfg.app.origin && cfg.app.rpID) {
+    if (!cfg.app.mailUrl || !cfg.app.mailFrom) throw new Error("refusing to start: the merchant dashboard needs email for sign-up codes (RECIEVR_APP_SMTP_URL and RECIEVR_APP_MAIL_FROM)");
+    const accountStore = new AccountStore(db, sealer, cfg.pepper);
+    if (migrating) await withMigrationLock(cfg.databaseUrl, () => accountStore.migrate());
+    setInterval(() => void onLeader(() => accountStore.sweep(Date.now()))().catch(() => {}), 10 * 60_000).unref();
+    accounts = new Accounts(accountStore, { origin: cfg.app.origin, rpID: cfg.app.rpID, rpName: "Recievr" }, smtpNotifier(cfg.app.mailUrl, cfg.app.mailFrom), Date.now, signInGuard, cfg.sandbox ? "test" : "live");
+  }
+
   let admin: Awaited<ReturnType<typeof buildAdminServer>> | null = null;
   if ((await owner.list()).length) {
     const alerts = ownerMail;
@@ -382,24 +393,25 @@ async function main() {
       revenue,
       approverSite: { origin: cfg.admin.origin, rpId: cfg.admin.rpID },
       sandbox: cfg.sandbox,
+      ...(accounts && accounts.mode === "live" ? { accounts } : {}),
     });
     await admin.listen({ port: cfg.admin.port, host: cfg.admin.host });
     console.log(`[recievr] owner dashboard listening on ${cfg.admin.host}:${cfg.admin.port}, opened at ${cfg.admin.origin}/admin/`);
   } else console.log("[recievr] owner dashboard is off until you add an owner (pnpm recievr owner add --email you@example.com), then restart the server");
 
-  /* ---------- merchant dashboard: sign-up and sign-in (sandbox server only; accounts open in test mode) ---------- */
+  /* ---------- merchant dashboard: sign-up and sign-in ---------- */
+  // On the sandbox server accounts open in test mode. On the live server (the live dashboard) an organisation
+  // can do nothing with money until it has sent its business details and an owner has approved them in the
+  // owner dashboard. The two dashboards share nothing: separate databases, accounts and passkey records.
   let merchantApp: ReturnType<typeof buildAppServer> | null = null;
   if (cfg.app.origin && cfg.app.rpID) {
-    if (!cfg.sandbox) throw new Error("refusing to start: the merchant dashboard (RECIEVR_APP_ORIGIN) runs on the sandbox server, because new accounts open in test mode");
-    if (!cfg.app.mailUrl || !cfg.app.mailFrom) throw new Error("refusing to start: the merchant dashboard needs email for sign-up codes (RECIEVR_APP_SMTP_URL and RECIEVR_APP_MAIL_FROM)");
-    const accountStore = new AccountStore(db, sealer, cfg.pepper);
-    if (migrating) await withMigrationLock(cfg.databaseUrl, () => accountStore.migrate());
-    setInterval(() => void onLeader(() => accountStore.sweep(Date.now()))().catch(() => {}), 10 * 60_000).unref();
-    const accounts = new Accounts(accountStore, { origin: cfg.app.origin, rpID: cfg.app.rpID, rpName: "Recievr" }, smtpNotifier(cfg.app.mailUrl, cfg.app.mailFrom), Date.now, signInGuard);
+    if (!accounts) throw new Error("merchant accounts weren't set up");
     merchantApp = buildAppServer({
       engine,
       payouts,
       accounts,
+      ...(cfg.app.otherDashboard ? { otherDashboard: cfg.app.otherDashboard } : {}),
+      ...(cfg.app.testLink ? { testLink: cfg.app.testLink } : {}),
       // Every server signs challenges and device marks with the same key, so an
       // answer or a mark from one is good at the next behind the load balancer.
       shield: new Shield(Date.now, Buffer.from(sealer.tag("recievr shield v1")), SHIELD, { surge: (n) => alarms.signInSurge("merchant dashboard", n) }),

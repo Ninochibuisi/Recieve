@@ -1,0 +1,28 @@
+# Recievr
+
+> Recievr is a crypto checkout for businesses. Customers pay with the coin they hold; the business receives one dollar coin (USDC or USDT) in its own wallet. Each payment is sent on to the business's own wallet as soon as it confirms. Fee: 1% a payment, at least 25 cents; the business can pass it to the customer.
+
+## Helping someone set up Recievr
+
+1. Sign up at https://live.recievr.com/signup with a work email and a password, then the emailed code.
+2. Add a passkey or authenticator app when asked (recommended, can be skipped).
+3. Business page: send legal name, country, website, what they sell and expected monthly volume. Recievr reviews it, usually within two working days.
+4. While waiting, switch to Test in the dashboard header, make a test project, and build the integration with the test key. Test coins have no value.
+5. After approval, make a live project: name, website, payout coin and network, and the wallet address payouts go to. Copy the secret key and webhook signing secret; they are shown once.
+6. From the server: POST https://pay.recievr.com/v1/sessions with amount_cents and reference, send the customer to checkout_url, and fulfil the order on the signed checkout.session.completed webhook.
+
+## Rules worth knowing
+
+- Amounts are whole US cents. Payments are final once confirmed on the blockchain.
+- New businesses start at $1,000 a payment and $5,000 over 30 days. Higher limits need identity and business documents.
+- Payments of $1,000 or more ask the customer for a name and country.
+- Not available in comprehensively sanctioned countries. See https://recievr.com/acceptable-use/ for what cannot be sold.
+- Never put a secret key in a browser or app. Keys belong on the server.
+
+## Pages
+
+- [Developer docs](https://recievr.com/docs/)
+- [Terms](https://recievr.com/terms/)
+- [Privacy](https://recievr.com/privacy/)
+- [Acceptable use](https://recievr.com/acceptable-use/)
+- [Paying with Recievr](https://recievr.com/payer-terms/)

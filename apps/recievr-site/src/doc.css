@@ -1,0 +1,30 @@
+/* Text pages: one readable column, the same type and colours as the home page. */
+.doc-page { background: var(--paper, #fff); }
+.doc-nav { background: var(--ink-0); color: var(--ink-text); }
+.doc-nav-inner { display: flex; align-items: center; justify-content: space-between; height: 64px; }
+.doc-home { color: var(--ink-text); font-weight: 600; font-size: 18px; text-decoration: none; }
+.doc-nav nav { display: flex; gap: 24px; }
+.doc-nav nav a { color: var(--ink-text-2); text-decoration: none; font-size: 14px; }
+.doc-nav nav a:hover { color: var(--ink-text); }
+.doc { max-width: 720px; padding-block: 64px 96px; }
+.doc h1 { font-size: clamp(32px, 5vw, 44px); line-height: 1.1; letter-spacing: -0.02em; }
+.doc-meta { margin-top: 12px; color: #6b7280; font-size: 14px; }
+.doc h2 { margin-top: 40px; font-size: 20px; letter-spacing: -0.01em; }
+.doc p, .doc li { margin-top: 12px; font-size: 16px; line-height: 1.65; color: #2b2f38; }
+.doc ul, .doc ol { margin-top: 8px; padding-left: 22px; }
+.doc li { margin-top: 6px; }
+.doc a { color: inherit; text-underline-offset: 3px; }
+.doc code { font-family: var(--mono); font-size: 13px; background: #f2f3f5; padding: 1px 5px; border-radius: 4px; }
+.doc pre { margin-top: 16px; padding: 16px 18px; background: var(--ink-0); color: var(--ink-text); border-radius: 12px; overflow-x: auto; }
+.doc pre code { background: none; padding: 0; color: inherit; }
+.doc table { width: 100%; margin-top: 16px; border-collapse: collapse; font-size: 14px; }
+.doc th, .doc td { text-align: left; padding: 10px 8px; border-bottom: 1px solid #e5e7eb; vertical-align: top; }
+.doc td code { white-space: nowrap; }
+.doc-foot { border-top: 1px solid #e5e7eb; }
+.doc-foot-inner { display: flex; flex-wrap: wrap; gap: 12px 24px; padding-block: 28px; font-size: 14px; }
+.doc-foot a { color: #4b5563; text-decoration: none; }
+.doc-foot a:hover { color: #111; }
+@media (max-width: 520px) { .doc td code { white-space: normal; word-break: break-all; } }
+.doc ol { list-style: decimal; }
+.doc ul { list-style: disc; }
+.doc a { text-decoration: underline; }

@@ -138,7 +138,43 @@ async function create(opts: Reg) {
 }
 export const passkeysWork = () => browserSupportsWebAuthn();
 
+export type BusinessReview = {
+  id: string;
+  name: string;
+  owners: string[];
+  projects: number;
+  createdAt: string;
+  status: "submitted" | "approved" | "declined";
+  business: { legalName: string; country: string; website: string; sells: string; monthlyVolume: string; applicantRole: string } | null;
+  submittedAt: string | null;
+  decidedAt: string | null;
+  decidedBy: string | null;
+  note: string | null;
+  level: { tier: Tier; perCheckoutCents: number; monthlyCents: number; setAt: string; setBy: string } | null;
+  raise: { at: string; by: string; monthlyCents: number; note: string } | null;
+};
+export type Tier = "basic" | "verified" | "enhanced";
+
+export type DirectoryEntry = {
+  id: string;
+  name: string;
+  legalName: string | null;
+  country: string | null;
+  status: "draft" | "submitted" | "approved" | "declined" | null;
+  level: Tier | null;
+  projects: number;
+  paused: boolean;
+  createdAt: string;
+  people: { id: string; email: string; role: string; suspended: boolean; passkeys: number; authenticator: boolean }[];
+};
+
 export const api = {
+  directory: (q: string) => call<{ results: DirectoryEntry[] }>("GET", `/directory?q=${encodeURIComponent(q)}`),
+  suspendPerson: (id: string, suspend: boolean, reason: string | null, proof: string) => call<{ suspended: boolean }>("POST", `/people/${id}/suspend`, { suspend, ...(reason ? { reason } : {}), proof }),
+  pauseBusiness: (id: string, paused: boolean, proof: string) => call<{ paused: boolean }>("POST", `/orgs/${id}/pause`, { paused, proof }),
+  setLevel: (id: string, tier: Tier, limits: { perCheckoutCents?: number; monthlyCents?: number }, proof: string) => call<{ level: unknown }>("POST", `/reviews/${id}/level`, { tier, ...limits, proof }),
+  reviews: () => call<{ on: boolean; reviews: BusinessReview[] }>("GET", "/reviews"),
+  decideReview: (id: string, approve: boolean, note: string | null, proof: string) => call<{ review: unknown }>("POST", `/reviews/${id}/decide`, { approve, ...(note ? { note } : {}), proof }),
   me: () => call<Me>("GET", "/me"),
   signIn: async (email: string) => {
     const o = await call<Req>("POST", "/login/options", { email });

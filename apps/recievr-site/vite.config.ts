@@ -6,9 +6,10 @@ import { defineConfig } from "vite";
  * change public/_headers to match (its policy names the same two).
  */
 const DEFAULTS: Record<string, string> = {
-  VITE_SIGNUP_URL: "https://app.recievr.com/signup",
-  VITE_SIGNIN_URL: "https://app.recievr.com/signin",
-  VITE_SIGNUP_ORIGIN: "https://app.recievr.com",
+  // New businesses land on the live dashboard; test mode is the developer tool one switch away.
+  VITE_SIGNUP_URL: "https://live.recievr.com/signup",
+  VITE_SIGNIN_URL: "https://live.recievr.com/signin",
+  VITE_SIGNUP_ORIGIN: "https://live.recievr.com",
   VITE_CHECKOUT_ORIGIN: "https://pay.recievr.com",
 };
 for (const [k, v] of Object.entries(DEFAULTS)) process.env[k] ??= v;
@@ -20,6 +21,10 @@ for (const k of ["VITE_SIGNUP_ORIGIN", "VITE_CHECKOUT_ORIGIN"]) {
 export default defineConfig({
   build: {
     sourcemap: false,
+    rollupOptions: {
+      // The home page and the text pages, each served at its own folder (/terms/, /docs/ ...).
+      input: Object.fromEntries(["index", "terms/index", "privacy/index", "acceptable-use/index", "payer-terms/index", "docs/index"].map((n) => [n.replace("/index", ""), new URL(`${n}.html`, import.meta.url).pathname])),
+    },
     // No data: URIs: the page's CSP allows files from its own origin only.
     assetsInlineLimit: 0,
     cssCodeSplit: false,

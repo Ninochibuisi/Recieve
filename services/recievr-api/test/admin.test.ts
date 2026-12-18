@@ -9,6 +9,8 @@ import { buildAdminServer, passkeySpki } from "../src/admin-server.js";
 import { HttpSigner, type SignerAssertion } from "../src/adapters.js";
 import { addOwner, newEnrollLink, OwnerAuth, OwnerStore, totp, unbase32, type NewOwner } from "../src/owner.js";
 import { harness } from "./harness.js";
+import { Accounts, AccountStore } from "../src/accounts.js";
+import { pgliteClient } from "../src/runtime.js";
 import { SoftPasskey } from "./soft-passkey.js";
 
 function pglite(db: PGlite): SqlClient {
@@ -550,4 +552,64 @@ test("M6: one owner pauses money going out with a passkey; only a second owner c
   const log = (await t.get("/admin/api/activity", ada.cookie)).json() as { action: string }[];
   assert.ok(log.some((e) => e.action === "money going out paused") && log.some((e) => e.action === "money going out resumed"));
   assert.equal((await t.get("/admin/api/outflows")).statusCode, 401, "nothing without a session");
+});
+
+/* ---------- businesses waiting for live payments ---------- */
+
+test("business reviews: owners see what was sent and decide with a passkey touch", async () => {
+  const store = new AccountStore(pgliteClient(new PGlite()), new AesGcmSealer([["k1", randomBytes(32)]]), "pepper-".repeat(6));
+  await store.migrate();
+  const mails: string[] = [];
+  const accounts = new Accounts(store, { origin: "https://live.pay.example.com", rpID: "live.pay.example.com", rpName: "Recievr" }, { send: async (_to, subject) => void mails.push(subject) }, Date.now, undefined, "live");
+  const business = { legalName: "Northwind Audio Ltd", country: "GB", website: "https://northwind.example", sells: "Headphones", monthlyVolume: "10k-100k" as const, applicantRole: "Founder" };
+  const review = { status: "submitted" as const, business, submittedAt: new Date().toISOString(), submittedBy: "acct_x", decidedAt: null, decidedBy: null, note: null };
+  await store.putOrg({ id: "org_northwind01", name: "Northwind Audio", mode: "live", review, projects: [], createdAt: new Date().toISOString() });
+  await store.putOrg({ id: "org_draftonly01", name: "Not sent yet", mode: "live", review: { ...review, status: "draft", submittedAt: null }, projects: [], createdAt: new Date().toISOString() });
+  const t = await setup({ accounts });
+  const { pk, cookie } = await t.enroll();
+  assert.equal((await t.get("/admin/api/reviews")).statusCode, 401, "owners only");
+  const list = (await t.get("/admin/api/reviews", cookie)).json() as { on: boolean; reviews: { id: string; status: string; business: { legalName: string } }[] };
+  assert.equal(list.on, true);
+  assert.deepEqual(list.reviews.map((r) => r.id), ["org_northwind01"], "drafts aren't shown");
+  assert.equal(list.reviews[0]?.business.legalName, "Northwind Audio Ltd");
+  const url = "/admin/api/reviews/org_northwind01/decide";
+  assert.notEqual((await t.post(url, { approve: true, proof: "x".repeat(20) }, cookie)).statusCode, 200, "needs a real passkey touch");
+  const ok = await t.post(url, { approve: true, proof: await t.proof(cookie, pk) }, cookie);
+  assert.equal(ok.statusCode, 200, ok.body);
+  assert.equal(ok.json().review.status, "approved");
+  assert.equal((await store.org("org_northwind01"))?.review?.decidedBy, ME);
+  assert.equal((await t.post(url, { approve: false, note: "again", proof: await t.proof(cookie, pk) }, cookie)).statusCode, 409, "decided once");
+  // levels: approval put basic limits on the business's projects; an owner raises them with a passkey touch
+  const proj = await t.h.engine.registerMerchant({ name: "Northwind", domain: "northwind.example", webhookUrl: "https://northwind.example/h", allowedOrigins: ["https://northwind.example"], settlement: { chain: "arbitrum", symbol: "USDC", address: "0x70997970C51812dc3A010C7d01b50e0d17dc79C8" } });
+  const o = await store.org("org_northwind01");
+  await store.putOrg({ ...o!, projects: [proj.merchant.id] });
+  const lvl = "/admin/api/reviews/org_northwind01/level";
+  assert.notEqual((await t.post(lvl, { tier: "verified", proof: "x".repeat(20) }, cookie)).statusCode, 200);
+  assert.equal((await t.post(lvl, { tier: "enhanced", perCheckoutCents: 2_000_000, proof: await t.proof(cookie, pk) }, cookie)).statusCode, 400, "enhanced needs both numbers");
+  const set = await t.post(lvl, { tier: "enhanced", perCheckoutCents: 2_000_000, monthlyCents: 20_000_000, proof: await t.proof(cookie, pk) }, cookie);
+  assert.equal(set.statusCode, 200, set.body);
+  assert.deepEqual((await t.h.engine.merchant(proj.merchant.id)).limits, { perCheckoutCents: 2_000_000, monthlyCents: 20_000_000, group: [proj.merchant.id] });
+  assert.equal((await t.get("/admin/api/reviews", cookie)).json().reviews[0].level.tier, "enhanced");
+
+  // finding a business and its people; pausing a person and a business
+  const acct = await store.byEmail("ada@northwind.example");
+  if (!acct) {
+    await store.insert({ id: "acct_ada0000001", email: "ada@northwind.example", userHandle: "h", passkeys: [], recoveryCodes: [], recoveryContact: null, recovery: null, networks: [], createdAt: new Date().toISOString() });
+    await store.putMember({ orgId: "org_northwind01", accountId: "acct_ada0000001", role: "owner", addedAt: new Date().toISOString(), addedBy: null });
+  }
+  assert.equal((await t.get("/admin/api/directory?q=ada@", cookie)).json().results[0].people[0].email, "ada@northwind.example");
+  assert.equal((await t.get("/admin/api/directory?q=nobody-here", cookie)).json().results.length, 0);
+  const sus = "/admin/api/people/acct_ada0000001/suspend";
+  assert.equal((await t.post(sus, { suspend: true, proof: await t.proof(cookie, pk) }, cookie)).statusCode, 400, "a reason is needed");
+  assert.equal((await t.post(sus, { suspend: true, reason: "Chargeback fraud report", proof: await t.proof(cookie, pk) }, cookie)).statusCode, 200);
+  assert.ok((await store.byId("acct_ada0000001"))?.suspended);
+  assert.equal((await t.get("/admin/api/directory?q=org_northwind01", cookie)).json().results[0].people[0].suspended, true);
+  const pause = await t.post("/admin/api/orgs/org_northwind01/pause", { paused: true, proof: await t.proof(cookie, pk) }, cookie);
+  assert.equal(pause.statusCode, 200, pause.body);
+  assert.ok((await t.h.engine.merchant(proj.merchant.id)).pausedAt);
+  assert.equal((await t.get("/admin/api/directory?q=org_northwind01", cookie)).json().results[0].paused, true);
+  // the sandbox's owner dashboard has no reviews
+  const sandbox = await setup();
+  const s = await sandbox.enroll();
+  assert.equal((await sandbox.get("/admin/api/reviews", s.cookie)).json().on, false);
 });

@@ -197,6 +197,7 @@ export function demoApi(sessionId: string, opts: { testMode?: boolean } = {}): C
       return { to: `${email[0]}•••${email.slice(at)}`, status: paid ? "sent" : "waiting" };
     },
 
+    async setPayer() {},
     async feedback() {
       await sleep(500);
     },

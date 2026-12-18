@@ -9,6 +9,7 @@
  *   x-checkout-token cs_test_...     -> sandbox
  *   x-checkout-token cs_...          -> live
  *   /v1/... with no credential       -> refused
+ *   /l/plinkt_... (a test link)      -> sandbox; any other /l/ -> live
  *   page, assets, preflight          -> live, or the sandbox while live is down
  *
  * The checkout page, its assets and CORS preflights are the same on both
@@ -48,6 +49,8 @@ export function routeFor(method: string, path: string, headers: { authorization?
   if (p === "/v1" || p.startsWith("/v1/")) return { refuse: 401, code: "UNAUTHORIZED", message: "missing API key" };
   // Health checks describe live itself; answering them from the sandbox would hide an outage.
   if (p === "/healthz" || p === "/readyz") return { to: "live" };
+  // Payment links name their stack, and never fall back: a live link must never open a test checkout.
+  if (p.startsWith("/l/")) return { to: p.startsWith("/l/plinkt_") ? "sandbox" : "live" };
   if (method === "GET" || method === "HEAD") return { to: "live", shared: true };
   return { to: "live" };
 }

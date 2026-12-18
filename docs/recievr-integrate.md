@@ -260,6 +260,10 @@ Subscribe to these on the same webhook endpoint. Treat any you didn't expect as 
 - `project.payout_destination_added`
 - `project.api_key_created`, `project.api_key_revoked`: `key_id`, `label`, `scopes`
 
+## Check your webhook from the dashboard
+
+Each project page has a setup guide. Send test event posts one signed `webhook.test` event to your webhook address now, and says in plain words what your server did with it. It isn't queued or retried and carries no payment. Answer it with success once the signature checks out; a working address is remembered until you change it.
+
 ## Refer another shop
 
 Your checkout footer links to Recievr with your referral code. A shop that signs up with it (`referral_code` when the project is created) earns you 20% of Recievr's fee on their settled payments for 12 months. Your dashboard shows the code and what each referred shop has earned you.

@@ -49,7 +49,7 @@
         </nav>
         <div class="nav-end">
           <a class="nav-signin" href="%VITE_SIGNIN_URL%" data-keep-ref>Sign in</a>
-          <a class="pill pill-sm" href="#start">Start in test mode</a>
+          <a class="pill pill-sm" href="#start">Create account</a>
         </div>
       </div>
     </header>
@@ -66,9 +66,9 @@
               <label class="sr" for="hero-email">Work email</label>
               <input id="hero-email" name="email" type="email" inputmode="email" autocomplete="email" placeholder="you@yourshop.com" required maxlength="254" />
               <input type="hidden" name="ref" value="" data-ref disabled />
-              <button class="pill pill-light" type="submit">Start in test mode<svg width="16" height="16" aria-hidden="true"><use href="#i-arrow" /></svg></button>
+              <button class="pill pill-light" type="submit">Create your account<svg width="16" height="16" aria-hidden="true"><use href="#i-arrow" /></svg></button>
             </form>
-            <p class="assure"><svg width="16" height="16" aria-hidden="true"><use href="#i-lock" /></svg>Free to build on. We never hold the keys to your payments.</p>
+            <p class="assure"><svg width="16" height="16" aria-hidden="true"><use href="#i-lock" /></svg>Free to sign up. We never hold the keys to your payments.</p>
           </div>
         </div>
 
@@ -109,7 +109,6 @@
       <section class="journey wrap ruled" id="journey" aria-labelledby="journey-title" data-journey>
         <div class="head">
           <h2 id="journey-title" class="h2">One payment, start to finish</h2>
-          <p class="lede">What your customer sees, and what you receive, in the order it happens.</p>
         </div>
         <div class="journey-body">
           <ol class="j-steps">
@@ -220,7 +219,6 @@
       <section class="how wrap ruled" id="how" aria-labelledby="how-title">
         <div class="head">
           <h2 id="how-title" class="h2">Live on your site in an afternoon</h2>
-          <p class="lede">Three steps, and the middle one is your customer's. No exchange account to open, no wallet to run, no coins to convert by hand.</p>
         </div>
         <ol class="steps">
           <li class="step reveal">
@@ -252,8 +250,7 @@
       <!-- SECURITY -->
       <section class="security wrap ruled" id="security" aria-labelledby="sec-title">
         <div class="head head-side">
-          <h2 id="sec-title" class="h2">Built so a mistake, ours or anyone's, can't take your money</h2>
-          <p class="lede">Crypto payments can't be pulled back, so every safeguard sits where money moves, not in a promise.</p>
+          <h2 id="sec-title" class="h2">Built to keep every payment safe</h2>
         </div>
 
         <div class="sec-body">
@@ -262,35 +259,35 @@
               <svg width="20" height="20" aria-hidden="true"><use href="#i-lock" /></svg>
               <div>
                 <h3>We never hold the keys to your payments</h3>
-                <p>Payments go through small contracts with no owner, no upgrade path, no pause switch and no way to withdraw. The fee is fixed inside them, and your share reaches your wallet in the same step.</p>
+                <p>Payments pass through fixed contracts straight to your wallet. Nobody can redirect or withdraw them.</p>
               </div>
             </li>
             <li class="reveal">
               <svg width="20" height="20" aria-hidden="true"><use href="#i-layers" /></svg>
               <div>
                 <h3>Checked on the network itself</h3>
-                <p>A payment counts only once the network has it deep enough to be final. Bigger payments wait longer.</p>
+                <p>A payment counts only once it's final on the network.</p>
               </div>
             </li>
             <li class="reveal">
               <svg width="20" height="20" aria-hidden="true"><use href="#i-refresh" /></svg>
               <div>
-                <h3>A fresh address for every payment</h3>
-                <p>Customers can't look up your other sales from the address they paid.</p>
+                <h3>Your sales stay private</h3>
+                <p>A fresh address for every payment.</p>
               </div>
             </li>
             <li class="reveal">
               <svg width="20" height="20" aria-hidden="true"><use href="#i-clock" /></svg>
               <div>
-                <h3>New payout addresses wait 24 hours</h3>
-                <p>If someone gets into your account and changes where money goes, you have a day to see the alert and stop it.</p>
+                <h3>Payouts always go where you expect</h3>
+                <p>Changes to your payout address take effect after 24 hours, with an email at each step.</p>
               </div>
             </li>
             <li class="reveal">
               <svg width="20" height="20" aria-hidden="true"><use href="#i-key" /></svg>
               <div>
-                <h3>Passkeys, not passwords</h3>
-                <p>Your dashboard opens with a passkey on your phone or laptop. There's no password to steal or guess.</p>
+                <h3>Sign-in protection you choose</h3>
+                <p>Password plus passkey or emailed code. Authenticator apps supported.</p>
               </div>
             </li>
           </ul>
@@ -311,12 +308,7 @@
       <section class="try wrap ruled" id="try" aria-labelledby="try-title">
         <div class="try-copy">
           <h2 id="try-title" class="h2">Pay a test checkout yourself</h2>
-          <p class="lede">This is the real checkout, running in test mode. Pick a coin, connect the test wallet or copy the address, and watch it go from waiting to settled. No real money moves.</p>
-          <ul class="ticks">
-            <li>Works on phones, right down to small screens</li>
-            <li>Shows the customer exactly who they pay</li>
-            <li>Catches a wrong network before money is sent</li>
-          </ul>
+          <p class="lede">The real checkout, with no real money.</p>
         </div>
         <div class="try-frame" data-try>
           <button class="try-poster" type="button" data-try-open>
@@ -336,7 +328,7 @@
       <section class="dev wrap ruled" id="developers" aria-labelledby="dev-title">
         <div class="dev-copy">
           <h2 id="dev-title" class="h2">An API you can read in one sitting</h2>
-          <p class="lede">One server library with no dependencies, signed webhooks, and a sandbox that plays out every outcome a real payment can have.</p>
+          <p class="lede">One server library, signed webhooks, and test keys for every outcome.</p>
           <dl class="dev-list">
             <div><dt>Every outcome, on demand</dt><dd>Paid, underpaid, overpaid, expired, reversed on the network, or held for review. Your code sees the same messages it will see live.</dd></div>
             <div><dt>One address, two worlds</dt><dd>Test and live run on separate servers with separate records. Your code keeps one base address; only the key changes.</dd></div>
@@ -399,17 +391,6 @@
         </div>
 
         <div class="plans">
-          <article class="plan reveal">
-            <h3 class="plan-name">Test mode</h3>
-            <p class="plan-price num">Free</p>
-            <p class="plan-note">For building and trying every outcome</p>
-            <ul class="plan-list">
-              <li>Unlimited test checkouts</li>
-              <li>Every payment outcome, simulated</li>
-              <li>Test webhooks to your server</li>
-              <li>Test-network coins</li>
-            </ul>
-          </article>
 
           <article class="plan plan-live reveal">
             <h3 class="plan-name">Live</h3>
@@ -421,7 +402,7 @@
               <li>A fresh address for every payment</li>
               <li>Alerts for every change to your account</li>
             </ul>
-            <a class="pill pill-light" href="#start">Start in test mode</a>
+            <a class="pill pill-light" href="#start">Create your account</a>
           </article>
 
           <article class="plan reveal">
@@ -443,12 +424,11 @@
       <section class="faq wrap ruled" id="faq" aria-labelledby="faq-title">
         <div class="head head-side">
           <h2 id="faq-title" class="h2">Plain answers</h2>
-          <p class="lede">What shop owners ask before their first payment.</p>
         </div>
         <div class="faq-list">
           <details>
             <summary>Do you hold my money?</summary>
-            <p>No. When a customer pays from a connected wallet, their own transaction pays you directly. When they send to an address, it's a one-time address that can only pass the money on to you. Neither has a way for us, or anyone who breaks into us, to take it.</p>
+            <p>No. When a customer pays from a connected wallet, their own transaction pays you directly. When they send to an address, it's a one-time address that can only pass the money on to you. Only you can receive it.</p>
           </details>
           <details>
             <summary>Which coins can my customers pay with?</summary>
@@ -460,15 +440,11 @@
           </details>
           <details>
             <summary>What if a customer sends too little, too late or on the wrong network?</summary>
-            <p>Too little: the checkout asks for the rest, and a top-up to the same address completes it. Too late: a payment that still arrives is still credited. Wrong network: the checkout checks the network before they send and warns them. And if a coin that can't be converted lands on your payment address, you can take it back yourself.</p>
+            <p>Too little: the checkout asks for the rest. Too late: it's still credited. Wrong network: the checkout warns them before they send.</p>
           </details>
           <details>
             <summary>How long does it take?</summary>
             <p>From a few seconds to a few minutes, depending on the network. Larger payments wait for more confirmations before they count.</p>
-          </details>
-          <details>
-            <summary>Can I try it without real money?</summary>
-            <p>Yes. Test mode is free, has no limits and needs only an email. Every outcome a real payment can have can be played out on demand.</p>
           </details>
         </div>
       </section>
@@ -477,18 +453,18 @@
       <section class="cta" aria-labelledby="cta-title">
         <div class="cta-panel wrap">
           <div>
-            <h2 id="cta-title" class="h2">Take your first test payment today</h2>
-            <p class="lede">An email is all it takes. Go live when you're ready.</p>
+            <h2 id="cta-title" class="h2">Start taking crypto payments</h2>
+            <p class="lede">Approval usually takes two working days.</p>
           </div>
           <div>
             <form class="signup" action="%VITE_SIGNUP_URL%" method="get" data-signup>
               <label class="sr" for="cta-email">Work email</label>
               <input id="cta-email" name="email" type="email" inputmode="email" autocomplete="email" placeholder="you@yourshop.com" required maxlength="254" />
               <input type="hidden" name="ref" value="" data-ref disabled />
-              <button class="pill pill-light" type="submit">Start in test mode<svg width="16" height="16" aria-hidden="true"><use href="#i-arrow" /></svg></button>
+              <button class="pill pill-light" type="submit">Create your account<svg width="16" height="16" aria-hidden="true"><use href="#i-arrow" /></svg></button>
             </form>
             <ul class="cta-points">
-              <li>Free in test mode</li>
+              <li>Free to sign up</li>
               <li>No card needed</li>
               <li>Sign in with a passkey</li>
             </ul>
@@ -509,7 +485,11 @@
           </div>
           <div>
             <p class="foot-h">Developers</p>
-            <a href="#developers">API</a><a href="#developers">Sandbox</a><a href="%VITE_SIGNIN_URL%" data-keep-ref>Sign in</a>
+            <a href="/docs/">Docs</a><a href="#developers">API</a><a href="/llms.txt">For AI assistants</a><a href="%VITE_SIGNIN_URL%" data-keep-ref>Sign in</a>
+          </div>
+          <div>
+            <p class="foot-h">Legal</p>
+            <a href="/terms/">Terms</a><a href="/privacy/">Privacy</a><a href="/acceptable-use/">Acceptable use</a><a href="/payer-terms/">Paying with Recievr</a>
           </div>
         </nav>
         <p class="foot-legal">Crypto payments are final once confirmed. Coins can change in value; dollar coins aim to stay at one dollar but can move. Nothing here is financial advice.</p>

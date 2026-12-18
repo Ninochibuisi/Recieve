@@ -334,3 +334,6 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 /* customer reports */
 .break { word-break: break-all; }
 .quote { white-space: pre-wrap; padding: 10px 12px; border-radius: var(--r-md); background: var(--sunken); }
+
+.level-row { padding: 14px 0; border-top: 1px solid var(--line); }
+.level-row:first-of-type { border-top: 0; }

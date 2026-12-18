@@ -68,6 +68,9 @@ export function httpApi(token: string, base = ""): CheckoutApi {
       if (!r.receipt) throw new ApiError("Something went wrong. Try again.");
       return r.receipt;
     },
+    setPayer: async (name, country) => {
+      await call("/v1/checkout/payer", { method: "POST", body: JSON.stringify({ name, country }) });
+    },
     feedback: async (rating, comment) => {
       await call("/v1/checkout/feedback", { method: "POST", body: JSON.stringify({ rating, ...(comment ? { comment } : {}) }) });
     },

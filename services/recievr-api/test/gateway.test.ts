@@ -13,6 +13,8 @@ test("routes by credential and fails closed", () => {
   assert.deepEqual(routeFor("GET", "/v1/sessions/x", { authorization: K("test", "rk") }), { to: "sandbox" });
   assert.deepEqual(routeFor("GET", "/v1/checkout", { "x-checkout-token": "cs_test_" + "b".repeat(38) }), { to: "sandbox" });
   assert.deepEqual(routeFor("GET", "/v1/checkout", { "x-checkout-token": "cs_" + "b".repeat(43) }), { to: "live" });
+  assert.deepEqual(routeFor("GET", "/l/plinkt_abcdefgh", {}), { to: "sandbox" }, "a test payment link");
+  assert.deepEqual(routeFor("GET", "/l/plink_abcdefgh", {}), { to: "live" }, "a live payment link never falls back to the sandbox");
   assert.deepEqual(routeFor("GET", "/pay?session=x", {}), { to: "live", shared: true });
   assert.deepEqual(routeFor("GET", "/assets/index-abc.js", {}), { to: "live", shared: true });
   assert.deepEqual(routeFor("OPTIONS", "/v1/checkout", {}), { to: "live", shared: true });

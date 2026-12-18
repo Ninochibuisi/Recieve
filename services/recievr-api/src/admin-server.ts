@@ -12,6 +12,7 @@
  * Secrets (API key, webhook secret, approval key) are shown once in the
  * response that creates them and are never readable again.
  */
+import { levelLimits, type Accounts, type Org } from "./accounts.js";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
@@ -49,6 +50,8 @@ export type AdminDeps = {
   reconciler?: Reconciler;
   /** Recievr's own fees. */
   revenue?: RevenueService;
+  /** Live merchant accounts, for approving businesses before live payments (live server only). */
+  accounts?: Accounts;
 };
 
 /**
@@ -197,6 +200,11 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
   /** Changes to keys, money or where money goes need a fresh passkey touch. */
   const stepUp = async (req: FastifyRequest) => {
     if (!deps.auth.useProof(tokenOf(req), (req.body as { proof?: unknown } | undefined)?.proof)) throw new Denied("Confirm with your passkey first.");
+  };
+  /** Puts a business's level on every one of its projects. */
+  const syncLimits = async (org: Org) => {
+    const limits = levelLimits(org);
+    if (limits && org.projects.length) await deps.engine.setBusinessLimits(org.projects, limits);
   };
   const audit = (req: FastifyRequest, action: string, project?: string, detail?: string) => {
     const by = deps.auth.session(tokenOf(req))?.email;
@@ -403,6 +411,95 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
       const r = await deps.engine.registerMerchant({ name: b.name, domain: b.domain, webhookUrl: b.webhookUrl, allowedOrigins: b.allowedOrigins, settlement: { chain: b.chain, symbol: b.symbol, address: b.address }, ...(b.settlementXpub ? { settlementXpub: b.settlementXpub } : {}), ...(b.singleAddress ? { singleAddress: true } : {}) });
       await audit(req, "project added", r.merchant.id, `${r.merchant.name}; settles ${b.symbol} on ${b.chain} to ${r.merchant.settlement.address}`);
       return reply.code(201).send({ project: projectView(r.merchant), apiKey: r.apiKey, webhookSecret: r.webhookSecret });
+    },
+  );
+
+  /* ----- businesses waiting to take live payments ----- */
+
+  app.get("/admin/api/reviews", async () => {
+    if (!deps.accounts) return { on: false, reviews: [] };
+    const list = await deps.accounts.reviews();
+    const order = { submitted: 0, declined: 1, approved: 2, draft: 3 } as const;
+    return {
+      on: true,
+      reviews: list
+        .map(({ org, owners }) => ({ id: org.id, name: org.name, owners, projects: org.projects.length, createdAt: org.createdAt, ...org.review, level: org.level ?? null, raise: org.raise ?? null }))
+        .sort((a, b) => order[a.status ?? "draft"] - order[b.status ?? "draft"] || String(b.submittedAt).localeCompare(String(a.submittedAt))),
+    };
+  });
+
+  app.post("/admin/api/reviews/:id/decide", { schema: { ...idParams, body: obj({ approve: { type: "boolean" }, note: { type: "string", maxLength: 600 }, proof: PROOF }, ["approve", "proof"]) } }, async (req, reply) => {
+    await stepUp(req);
+    if (!deps.accounts) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "Business reviews run on the live server." } });
+    const id = (req.params as { id: string }).id;
+    const b = req.body as { approve: boolean; note?: string };
+    const by = deps.auth.session(tokenOf(req))?.email ?? "owner";
+    const r = await deps.accounts.decide(id, b.approve, b.note ?? null, by, req.ip);
+    if ("refused" in r) return reply.code(r.status).send({ error: { code: r.code, message: r.refused } });
+    const org = await deps.accounts.store.org(id);
+    if (org) await syncLimits(org);
+    await audit(req, b.approve ? "business approved for live payments" : "business declined", undefined, `${id}${b.note ? `: ${b.note}` : ""}`);
+    return { review: r.review };
+  });
+
+  /* ----- finding and managing businesses and people ----- */
+  app.get("/admin/api/directory", { schema: { querystring: obj({ q: { type: "string", maxLength: 200 } }) } }, async (req, reply) => {
+    if (!deps.accounts) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "Businesses are kept on the live server." } });
+    const q = (req.query as { q?: string }).q ?? "";
+    const found = await deps.accounts.directory(q);
+    const paused = new Set((await deps.engine.merchants()).filter((m) => m.pausedAt).map((m) => m.id));
+    return {
+      results: found.map(({ org, people }) => ({
+        id: org.id,
+        name: org.name,
+        legalName: org.review?.business?.legalName ?? null,
+        country: org.review?.business?.country ?? null,
+        status: org.review?.status ?? null,
+        level: org.level?.tier ?? null,
+        projects: org.projects.length,
+        paused: org.projects.length > 0 && org.projects.every((id) => paused.has(id)),
+        createdAt: org.createdAt,
+        people,
+      })),
+    };
+  });
+
+  app.post("/admin/api/people/:id/suspend", { schema: { ...idParams, body: obj({ suspend: { type: "boolean" }, reason: { type: "string", maxLength: 300 }, proof: PROOF }, ["suspend", "proof"]) } }, async (req, reply) => {
+    await stepUp(req);
+    if (!deps.accounts) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "People are kept on the live server." } });
+    const b = req.body as { suspend: boolean; reason?: string };
+    const by = deps.auth.session(tokenOf(req))?.email ?? "owner";
+    const r = await deps.accounts.setSuspended((req.params as { id: string }).id, b.suspend, b.reason ?? null, by, req.ip);
+    if ("refused" in r) return reply.code(r.status).send({ error: { code: r.code, message: r.refused } });
+    await audit(req, b.suspend ? "person paused" : "person unpaused", undefined, `${r.account.email}${b.reason ? `: ${b.reason}` : ""}`);
+    return { suspended: !!r.account.suspended };
+  });
+
+  app.post("/admin/api/orgs/:id/pause", { schema: { ...idParams, body: obj({ paused: { type: "boolean" }, proof: PROOF }, ["paused", "proof"]) } }, async (req, reply) => {
+    await stepUp(req);
+    if (!deps.accounts) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "Businesses are kept on the live server." } });
+    const org = await deps.accounts.store.org((req.params as { id: string }).id);
+    if (!org) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "No such business." } });
+    const paused = (req.body as { paused: boolean }).paused;
+    for (const id of org.projects) await deps.engine.setPaused(id, paused);
+    await audit(req, paused ? "business paused" : "business unpaused", undefined, `${org.name} (${org.id}), ${org.projects.length} projects`);
+    return { paused };
+  });
+
+  app.post(
+    "/admin/api/reviews/:id/level",
+    { schema: { ...idParams, body: obj({ tier: { type: "string", enum: ["basic", "verified", "enhanced"] }, perCheckoutCents: { type: "integer", minimum: 100 }, monthlyCents: { type: "integer", minimum: 100 }, proof: PROOF }, ["tier", "proof"]) } },
+    async (req, reply) => {
+      await stepUp(req);
+      if (!deps.accounts) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "Business levels are set on the live server." } });
+      const id = (req.params as { id: string }).id;
+      const b = req.body as { tier: "basic" | "verified" | "enhanced"; perCheckoutCents?: number; monthlyCents?: number };
+      const by = deps.auth.session(tokenOf(req))?.email ?? "owner";
+      const r = await deps.accounts.setLevel(id, b.tier, { ...(b.perCheckoutCents !== undefined ? { perCheckoutCents: b.perCheckoutCents } : {}), ...(b.monthlyCents !== undefined ? { monthlyCents: b.monthlyCents } : {}) }, by, req.ip);
+      if ("refused" in r) return reply.code(r.status).send({ error: { code: r.code, message: r.refused } });
+      await syncLimits(r.org);
+      await audit(req, `business level set to ${b.tier}`, undefined, id);
+      return { level: r.org.level };
     },
   );
 

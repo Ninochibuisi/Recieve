@@ -6,6 +6,7 @@ import { NewProject } from "./screens/new-project";
 import { ProjectDetail } from "./screens/project";
 import { Projects } from "./screens/projects";
 import { Approvals } from "./screens/approvals";
+import { Businesses } from "./screens/businesses";
 import { Reports } from "./screens/reports";
 import { Security } from "./screens/security";
 import { Button, Field, Icon, StepUpHost, Toasts } from "./ui";
@@ -324,6 +325,7 @@ function Shell({ email, testServer, onOut }: { email: string; testServer: boolea
   const nav = [
     { path: "/", label: "Overview", icon: Icon.home, on: section === "" },
     { path: "/projects", label: "Projects", icon: Icon.projects, on: section === "projects" || section === "new" },
+    { path: "/businesses", label: "Businesses", icon: Icon.business, on: section === "businesses" },
     { path: "/approvals", label: "Approvals", icon: Icon.check, on: section === "approvals" },
     { path: "/reports", label: "Customer reports", icon: Icon.flag, on: section === "reports" },
     { path: "/activity", label: "Activity", icon: Icon.activity, on: section === "activity" },
@@ -336,6 +338,7 @@ function Shell({ email, testServer, onOut }: { email: string; testServer: boolea
   else if (section === "activity") page = <Activity />;
   else if (section === "security") page = <Security />;
   else if (section === "approvals") page = <Approvals />;
+  else if (section === "businesses") page = <Businesses />;
   else if (section === "reports") page = <Reports />;
   else page = <Overview />;
   const signOut = async () => {

@@ -2,8 +2,10 @@
  * The merchant dashboard's server (app.recievr.com): sign-up, sign-in,
  * recovery, organisations and members, and the projects an organisation owns.
  *
- *   sign-up     email code, then a passkey; opens in test mode only
- *   sign-in     passkey only; cookie session (__Host-, HttpOnly, Secure, Strict)
+ *   sign-up     email, password, then the emailed code; a passkey can follow
+ *   sign-in     email and password, then the passkey (or an emailed code or
+ *               link without it, or an authenticator code if added); or the
+ *               passkey alone; cookie session (__Host-, HttpOnly, Secure, Strict)
  *   changes     every change needs the session plus a same-origin request with
  *               the dashboard's header; keys, money, addresses and members also
  *               need the right role and a fresh passkey touch, and are locked
@@ -14,11 +16,12 @@
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { API_SCOPES, CHAINS, SETTLEMENT_ASSETS, findVerified, type ApiScope, type ChainId } from "@recievr/core";
-import { EngineError, type Merchant, type PayoutService, type RecievrEngine } from "@recievr/engine";
+import { API_SCOPES, BoundedMap, CHAINS, SETTLEMENT_ASSETS, TX_EXPLORERS, findVerified, isCheckoutChain, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
+import { EngineError, USE_CASES, type Merchant, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
-import { LIMITS, ROLES, isNo, type Accounts, type Action, type No } from "./accounts.js";
+import { LIMITS, ROLES, VOLUMES, isNo, levelLimits, type Accounts, type Action, type No, type Review } from "./accounts.js";
 import { SHIELD, type Shield, type ShieldVerdict } from "./shield.js";
 
 export type AppDeps = {
@@ -34,16 +37,38 @@ export type AppDeps = {
   logger?: boolean;
   /** The abuse shield in front of sign-up, sign-in and recovery. The server always has one. */
   shield?: Shield;
+  /** The other dashboard (the live one from test, the test one from live), for the switch at the top. */
+  otherDashboard?: string;
+  /**
+   * The one-way link between the dashboards. On live: where the test server is
+   * (inside the private network) and the shared secret, so one live account can
+   * open test mode. On test: the same secret, to accept those requests.
+   */
+  testLink?: { url?: string; secret: string };
 };
 
+/** What a business sees of its own review. Who decided stays with Recievr. */
+const reviewView = (r: Review | undefined) =>
+  r ? { status: r.status, business: r.business, submittedAt: r.submittedAt, decidedAt: r.decidedAt, note: r.status === "declined" ? r.note : null } : null;
+
 /** Routes anyone can call without an account: where floods, stuffing and guessing land. */
-const GUARDED = new Set(["/app/api/signup/start", "/app/api/signup/verify", "/app/api/login/options", "/app/api/login/finish", "/app/api/recover/code", "/app/api/recover/start"]);
-/** Where a browser becomes known: a passkey just worked. */
-const KNOWN_AFTER = new Set(["/app/api/login/finish", "/app/api/signup/passkey/finish"]);
+const GUARDED = new Set(["/app/api/signup/start", "/app/api/signup/verify", "/app/api/login/options", "/app/api/login/finish", "/app/api/recover/code", "/app/api/recover/start", "/app/api/signup/password", "/app/api/signin/password", "/app/api/signin/passkey", "/app/api/signin/email-instead", "/app/api/signin/code", "/app/api/signin/link", "/app/api/reset/code", "/app/api/reset"]);
+/** Where a sign-in finishes: the shield forgives this network its failures. */
+const SIGNED_IN_AT = new Set(["/app/api/login/finish", "/app/api/signin/code", "/app/api/signin/link", "/app/api/signin/passkey"]);
+/** Where a browser becomes known: a sign-in or sign-up just worked. */
+const KNOWN_AFTER = new Set(["/app/api/login/finish", "/app/api/signup/passkey/finish", "/app/api/signup/password", "/app/api/signin/code", "/app/api/signin/link", "/app/api/signin/passkey"]);
 
 const PAGE_CSP = ["default-src 'self'", "script-src 'self'", "style-src 'self'", "font-src 'self'", "img-src 'self' data:", "connect-src 'self'", "base-uri 'none'", "form-action 'self'", "object-src 'none'", "frame-ancestors 'none'"].join("; ");
 /** The dashboard's own pages; everything else under / is not found. */
-const PAGES = ["/", "/signup", "/signin", "/recover", "/recover/cancel", "/invite"];
+const PAGES = ["/", "/signup", "/signin", "/reset", "/recover", "/recover/cancel", "/invite"];
+
+/** A request from the live dashboard to the test server, on behalf of someone signed in on live. */
+export type LinkRequest = { at: number; email: string; live: string; orgName: string; method: "GET" | "POST"; path: string; body?: unknown };
+/** Signature for a live-to-test request: HMAC-SHA256 over every field, in order. */
+export const linkSignature = (secret: string, m: LinkRequest) =>
+  createHmac("sha256", secret).update(`recievr link v2\n${m.at}\n${m.email}\n${m.live}\n${m.orgName}\n${m.method}\n${m.path}\n${JSON.stringify(m.body ?? null)}`).digest("hex");
+/** What test mode reaches: who you are there, the options, and an organisation's projects. Never team, security or business details. */
+const TEST_PATHS = /^(me|options|orgs\/org_[a-f0-9]{18}\/projects(\/[A-Za-z0-9_-]{1,64}(\/[a-z-]{1,30}(\/([a-z-]{1,30}|plinkt_[A-Za-z0-9_-]{6,64}\/active|sess_[A-Za-z0-9_-]{6,64}))?)?)?)$/;
 
 const HEADERS: Record<string, string> = {
   "strict-transport-security": "max-age=63072000; includeSubDomains",
@@ -72,9 +97,25 @@ function projectView(m: Merchant) {
     restrictedKeys: (m.restrictedKeys ?? []).map((k) => ({ keyId: k.keyId, label: k.label, scopes: k.scopes, revoked: !!k.revokedAt })),
     settlement: { chain: m.settlement.chain, chainName: CHAINS[m.settlement.chain].name, symbol: symbolOf(m.settlement.chain, m.settlement.token), address: m.settlement.address },
     paused: !!m.pausedAt,
+    useCase: m.useCase ?? null,
+    webhookCheckedAt: m.webhookCheckedAt ?? null,
     createdAt: m.createdAt ?? null,
+    settings: { networks: m.settings?.networks ?? null, checkoutMinutes: m.settings?.checkoutMinutes ?? null, color: m.settings?.color ?? null, customerPaysFee: !!m.settings?.customerPaysFee },
   };
 }
+
+/** What went wrong with a test send, in words a developer can act on. */
+function testProblem(status: number, error: string | null): string {
+  if (error?.startsWith("url refused")) return "That webhook address can't be used. It must be a public https address.";
+  if (error?.startsWith("host resolves")) return "That address doesn't lead to a public server we can reach.";
+  if (status === 0) return "Your server didn't answer in time, or refused the connection.";
+  if (status === 401 || status === 403) return "Your server turned the event away. Check that it checks the signature with this project's webhook signing secret.";
+  if (status === 404) return "Your server says that page doesn't exist. Check the path of the webhook address.";
+  return "Your server answered, but not with success. It should answer with success once it has checked the signature.";
+}
+
+/** Test sends to a project's own webhook: a few in a row, then one every 12 seconds, so the button can't be used to hammer a server. */
+const TEST_SEND = { burst: 5, perSecond: 1 / 12 };
 
 const json = (v: unknown) => JSON.parse(JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x)));
 
@@ -165,7 +206,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
       if (req.method !== "POST") return payload;
       if (GUARDED.has(path) && (reply.statusCode === 401 || reply.statusCode === 403)) shield.failed(req.ip, cookieOf(req, deviceCookie));
       if (KNOWN_AFTER.has(path) && reply.statusCode < 300) {
-        if (path === "/app/api/login/finish") shield.succeeded(req.ip);
+        if (SIGNED_IN_AT.has(path)) shield.succeeded(req.ip);
         const cur = reply.getHeader("set-cookie");
         const mark = `${deviceCookie}=${shield.deviceMark()}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(SHIELD.deviceMs / 1000)}${secure ? "; Secure" : ""}`;
         reply.header("set-cookie", [...(Array.isArray(cur) ? cur : cur !== undefined ? [String(cur)] : []), mark]);
@@ -236,7 +277,77 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     return reply.code(201).send({ email: r.account.email, org: { id: r.org.id, name: r.org.name, mode: r.org.mode }, recoveryCodes: r.recoveryCodes, passkeys: 1, addSecondPasskey: true });
   });
 
+  app.post("/app/api/signup/password", { schema: { body: obj({ ticket: TOKEN, password: { type: "string", maxLength: 200 }, orgName: { type: "string", maxLength: 120 } }, ["ticket", "password"]) } }, async (req, reply) => {
+    const b = req.body as { ticket: string; password: string; orgName?: string };
+    const r = ok(await A.signupWithout(req.ip, b.ticket, b.password, b.orgName));
+    signedIn(reply, r.token);
+    return reply.code(201).send({ email: r.account.email, org: { id: r.org.id, name: r.org.name, mode: r.org.mode }, recoveryCodes: r.recoveryCodes, passkeys: 0, addSecondPasskey: false });
+  });
+
+  /* ----- test mode inside the live dashboard (one way: live to test) ----- */
+
+  const link = deps.testLink;
+  if (link && !link.url) {
+    // The test side: requests signed with the shared secret, within a minute, for project routes only.
+    app.post("/internal/link/proxy", { schema: { body: obj({ at: { type: "integer" }, email: EMAIL, live: { type: "string", maxLength: 40 }, orgName: { type: "string", maxLength: 120 }, method: { type: "string", enum: ["GET", "POST"] }, path: { type: "string", maxLength: 300 }, body: {} }, ["at", "email", "live", "orgName", "method", "path"]) } }, async (req, reply) => {
+      const b = req.body as LinkRequest;
+      const sig = String(req.headers["x-recievr-link"] ?? "");
+      const want = linkSignature(link.secret, b);
+      const okSig = sig.length === want.length && timingSafeEqual(Buffer.from(sig), Buffer.from(want));
+      if (!okSig || Math.abs(Date.now() - b.at) > 60_000 || !TEST_PATHS.test(b.path)) return reply.code(403).send({ error: { code: "FORBIDDEN", message: "refused" } });
+      const s = ok(await A.linkedSession(b.email, b.live, b.orgName));
+      try {
+        const r = await app.inject({ method: b.method, url: `/app/api/${b.path}`, headers: { cookie: `${cookieName}=${s.token}`, origin, "x-recievr-app": "1" }, ...(b.method === "POST" ? { payload: (b.body ?? {}) as object } : {}) });
+        return reply.code(r.statusCode).header("content-type", "application/json").send(r.body);
+      } finally {
+        await A.endSession(s.token);
+      }
+    });
+  }
+  if (link?.url) {
+    // The live side: the signed-in person's test projects, through the private link.
+    const forward = async (req: FastifyRequest, reply: FastifyReply) => {
+      const path = (req.params as { "*": string })["*"] ?? "";
+      if (!TEST_PATHS.test(path)) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "not found" } });
+      const r = ok(await A.me(tokenOf(req)));
+      if (r.session.kind !== "full") throw new Refusal({ refused: "Sign in again.", status: 401, code: "UNAUTHORIZED" });
+      const msg: LinkRequest = { at: Date.now(), email: r.account.email, live: r.account.id, orgName: r.orgs[0]?.org.name ?? "My business", method: req.method === "POST" ? "POST" : "GET", path, ...(req.method === "POST" ? { body: req.body ?? {} } : {}) };
+      const res = await fetch(`${link.url}/internal/link/proxy`, { method: "POST", headers: { "content-type": "application/json", "x-recievr-link": linkSignature(link.secret, msg) }, body: JSON.stringify(msg), signal: AbortSignal.timeout(10_000) }).catch(() => null);
+      if (!res) throw new Refusal({ refused: "Test mode isn't reachable right now. Try again in a minute.", status: 503, code: "UNAVAILABLE" });
+      return reply.code(res.status).header("content-type", "application/json").send(await res.text());
+    };
+    app.get("/app/api/test/*", forward);
+    app.post("/app/api/test/*", forward);
+  }
+
   /* ----- sign-in ----- */
+
+  /** A sign-in step either asks for the next code or, when done, sets the session. */
+  const signInReply = (reply: FastifyReply, r: Awaited<ReturnType<Accounts["signInCode"]>>) => {
+    const x = ok(r);
+    signedIn(reply, x.token);
+    return { done: true, email: x.account.email };
+  };
+  const CODE = { type: "string", maxLength: 40 };
+  app.post("/app/api/signin/password", { schema: { body: obj({ email: EMAIL, password: { type: "string", maxLength: 200 } }, ["email", "password"]) } }, async (req) => {
+    const b = req.body as { email: string; password: string };
+    return ok(await A.signInPassword(req.ip, b.email, b.password));
+  });
+  app.post("/app/api/signin/passkey", { schema: { body: obj({ flow: { type: "string", maxLength: 40 }, response: CRED }, ["flow", "response"]) } }, async (req, reply) => {
+    const b = req.body as { flow: string; response: AuthenticationResponseJSON };
+    return signInReply(reply, await A.signInPasskey(req.ip, b.flow, b.response));
+  });
+  app.post("/app/api/signin/email-instead", { schema: { body: obj({ flow: { type: "string", maxLength: 40 } }, ["flow"]) } }, async (req) => ok(await A.signInEmailInstead(req.ip, (req.body as { flow: string }).flow)));
+  app.post("/app/api/signin/code", { schema: { body: obj({ flow: { type: "string", maxLength: 40 }, code: CODE }, ["flow", "code"]) } }, async (req, reply) => {
+    const b = req.body as { flow: string; code: string };
+    return signInReply(reply, await A.signInCode(req.ip, b.flow, b.code));
+  });
+  app.post("/app/api/signin/link", { schema: { body: obj({ link: TOKEN }, ["link"]) } }, async (req, reply) => signInReply(reply, await A.signInLink(req.ip, (req.body as { link: string }).link)));
+  app.post("/app/api/reset/code", { schema: { body: obj({ email: EMAIL }, ["email"]) } }, async (req) => ok(await A.resetCode(req.ip, (req.body as { email: string }).email)));
+  app.post("/app/api/reset", { schema: { body: obj({ email: EMAIL, code: CODE, password: { type: "string", maxLength: 200 }, authCode: CODE }, ["email", "code", "password"]) } }, async (req) => {
+    const b = req.body as { email: string; code: string; password: string; authCode?: string };
+    return ok(await A.resetPassword(req.ip, b.email, b.code.replace(/\s/g, ""), b.password, b.authCode));
+  });
 
   app.post("/app/api/login/options", { schema: { body: obj({ email: EMAIL }, ["email"]) } }, async (req) => ok(await A.loginOptions(req.ip, (req.body as { email: string }).email)));
 
@@ -270,7 +381,10 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
       recoveryCodesLeft: a.recoveryCodes.length,
       recoveryContact: a.recoveryContact ? maskEmail(a.recoveryContact) : null,
       recovery: a.recovery ? { readyAt: a.recovery.readyAt, startedAt: a.recovery.startedAt } : null,
-      orgs: r.session.kind === "full" ? r.orgs.map((o) => ({ id: o.org.id, name: o.org.name, mode: o.org.mode, role: o.role })) : [],
+      password: !!a.password,
+      authenticator: !!a.totp,
+      holdUntil: a.holdUntil && Date.parse(a.holdUntil) > Date.now() ? a.holdUntil : null,
+      orgs: r.session.kind === "full" ? r.orgs.map((o) => ({ id: o.org.id, name: o.org.name, mode: o.org.mode ?? "test", role: o.role, review: o.org.review?.status ?? null })) : [],
     };
   });
 
@@ -282,7 +396,21 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     return ok(await A.stepUpFinish(tokenOf(req), b.flow, b.response));
   });
 
+  app.post("/app/api/step-up/email", async (req) => ok(await A.stepUpEmail(tokenOf(req))));
+  app.post("/app/api/step-up/code", { schema: { body: obj({ method: { type: "string", enum: ["authenticator", "email"] }, code: { type: "string", maxLength: 12 } }, ["method", "code"]) } }, async (req) => {
+    const b = req.body as { method: string; code: string };
+    return ok(await A.stepUpCode(tokenOf(req), b.method, b.code));
+  });
+
   /* ----- security ----- */
+
+  app.post("/app/api/security/password", { schema: { body: obj({ password: { anyOf: [{ type: "string", maxLength: 200 }, { type: "null" }] }, proof: PROOF }, ["password", "proof"]) } }, async (req) => {
+    const b = req.body as { password: string | null; proof: string };
+    return ok(await A.setPassword(req.ip, tokenOf(req), b.proof, b.password));
+  });
+  app.post("/app/api/security/authenticator/start", { schema: { body: obj({ proof: PROOF }, ["proof"]) } }, async (req) => ok(await A.totpStart(tokenOf(req), (req.body as { proof: string }).proof)));
+  app.post("/app/api/security/authenticator/finish", { schema: { body: obj({ code: { type: "string", maxLength: 12 } }, ["code"]) } }, async (req) => ok(await A.totpFinish(req.ip, tokenOf(req), (req.body as { code: string }).code)));
+  app.post("/app/api/security/authenticator/remove", { schema: { body: obj({ proof: PROOF }, ["proof"]) } }, async (req) => ok(await A.totpRemove(req.ip, tokenOf(req), (req.body as { proof: string }).proof)));
 
   app.post("/app/api/security/passkeys/options", { schema: { body: obj({ proof: PROOF }) } }, async (req) => ok(await A.addPasskeyOptions(tokenOf(req), (req.body as { proof?: string } | undefined)?.proof)));
 
@@ -331,7 +459,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     return { org: { id: r.org.id, name: r.org.name, mode: r.org.mode }, role: r.role };
   });
 
-  app.get("/app/api/options", async () => ({ publicUrl: deps.publicUrl ?? null, settlement: SETTLEMENT_ASSETS.map((a) => ({ chain: a.chain, chainName: CHAINS[a.chain].name, symbol: a.symbol })) }));
+  app.get("/app/api/options", async () => ({ mode: A.mode, otherDashboard: deps.otherDashboard ?? null, testMode: !!deps.testLink?.url, volumes: VOLUMES, publicUrl: deps.publicUrl ?? null, settlement: SETTLEMENT_ASSETS.map((a) => ({ chain: a.chain, chainName: CHAINS[a.chain].name, symbol: a.symbol })), networks: (Object.keys(CHAINS) as ChainId[]).filter((c) => isCheckoutChain(c)).map((c) => ({ id: c, name: CHAINS[c].name })) }));
 
   /* ----- an organisation ----- */
 
@@ -358,6 +486,66 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     const p = req.params as { org: string; id: string };
     return ok(await A.removeMember(req.ip, tokenOf(req), p.org, (req.body as { proof: string }).proof, p.id));
   });
+
+  /* ----- going live (live dashboard only) ----- */
+
+  app.get("/app/api/orgs/:org/limits", { schema: orgParams }, async (req) => {
+    const g = await allow(req, "view");
+    const first = g.org.projects[0];
+    const usage = first ? await deps.engine.limitUsage(first) : null;
+    return {
+      level: g.org.level ? { tier: g.org.level.tier, perCheckoutCents: g.org.level.perCheckoutCents, monthlyCents: g.org.level.monthlyCents } : null,
+      usedCents: usage && usage.window === "month" ? usage.usedCents : 0,
+      raise: g.org.raise ? { at: g.org.raise.at, monthlyCents: g.org.raise.monthlyCents } : null,
+    };
+  });
+
+  app.post(
+    "/app/api/orgs/:org/limits/raise",
+    { schema: { ...orgParams, body: obj({ monthlyCents: { type: "integer", minimum: 100, maximum: 100_000_000_000 }, note: { type: "string", maxLength: 1000 }, proof: PROOF }, ["monthlyCents", "note", "proof"]) } },
+    async (req) => {
+      const b = req.body as { monthlyCents: number; note: string; proof: unknown };
+      const r = ok(await A.requestRaise(req.ip, tokenOf(req), (req.params as { org: string }).org, b.proof, { monthlyCents: b.monthlyCents, note: b.note }));
+      return { raise: { at: r.raise.at, monthlyCents: r.raise.monthlyCents } };
+    },
+  );
+
+  app.get("/app/api/orgs/:org/review", { schema: orgParams }, async (req) => {
+    const g = await allow(req, "view");
+    return { mode: g.org.mode ?? "test", review: reviewView(g.org.review) };
+  });
+
+  app.post(
+    "/app/api/orgs/:org/review",
+    {
+      schema: {
+        ...orgParams,
+        body: obj(
+          {
+            business: obj(
+              {
+                legalName: { type: "string", maxLength: 200 },
+                country: { type: "string", maxLength: 2 },
+                website: { type: "string", maxLength: 300 },
+                sells: { type: "string", maxLength: 600 },
+                monthlyVolume: { type: "string", enum: [...VOLUMES] },
+                applicantRole: { type: "string", maxLength: 100 },
+              },
+              ["legalName", "country", "website", "sells", "monthlyVolume", "applicantRole"],
+            ),
+            submit: { type: "boolean" },
+            proof: PROOF,
+          },
+          ["business", "submit", "proof"],
+        ),
+      },
+    },
+    async (req) => {
+      const b = req.body as { business: unknown; submit: boolean; proof: string };
+      const r = ok(await A.saveBusiness(req.ip, tokenOf(req), (req.params as { org: string }).org, b.proof, b.business, b.submit));
+      return { review: reviewView(r.review) };
+    },
+  );
 
   app.get("/app/api/orgs/:org/activity", { schema: orgParams }, async (req) => {
     const g = await allow(req, "view");
@@ -386,6 +574,10 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
             symbol: { type: "string", enum: ["USDC", "USDT"] },
             address: { type: "string", maxLength: 100 },
             referralCode: { type: "string", pattern: "^[A-Za-z0-9_-]{3,40}$" },
+            useCase: { type: "string", enum: [...USE_CASES] },
+            // Live projects: a fresh payout address for every payment (an extended public key), or one address chosen knowingly.
+            settlementXpub: { type: "string", minLength: 100, maxLength: 120, pattern: "^[A-Za-z0-9]+$" },
+            singleAddress: { type: "boolean" },
             proof: PROOF,
           },
           ["name", "domain", "webhookUrl", "allowedOrigins", "chain", "symbol", "address", "proof"],
@@ -394,14 +586,24 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     },
     async (req, reply) => {
       const g = await allow(req, "projects.create");
-      const b = req.body as { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: ChainId; symbol: string; address: string; referralCode?: string };
+      const b = req.body as { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: ChainId; symbol: string; address: string; referralCode?: string; useCase?: UseCase; settlementXpub?: string; singleAddress?: boolean };
       // Locked for the whole step, so many requests at once can't pass the limit or drop each other's project.
       const r = await A.store.updateOrg(g.org.id, async (fresh) => {
         if (fresh.projects.length >= LIMITS.maxProjectsPerOrg) throw new Refusal({ refused: `An organisation can have up to ${LIMITS.maxProjectsPerOrg} projects.`, status: 400, code: "INVALID_REQUEST" });
-        const made = await deps.engine.registerMerchant({ name: b.name, domain: b.domain, webhookUrl: b.webhookUrl, allowedOrigins: b.allowedOrigins, settlement: { chain: b.chain, symbol: b.symbol, address: b.address } });
-        // Referral codes belong to live projects, so the code the person arrived with waits on the organisation until it goes live.
+        const input = { name: b.name, domain: b.domain, webhookUrl: b.webhookUrl, allowedOrigins: b.allowedOrigins, settlement: { chain: b.chain, symbol: b.symbol, address: b.address }, ...(b.useCase ? { useCase: b.useCase } : {}), ...(b.settlementXpub ? { settlementXpub: b.settlementXpub } : {}), ...(b.singleAddress ? { singleAddress: true } : {}) };
+        // Referral codes belong to live projects: on the live dashboard the code the business arrived with goes on
+        // its first project. A code nobody here knows (a typo, or a test project's) is dropped, never a reason to refuse.
+        const code = A.mode === "live" && fresh.projects.length === 0 ? (fresh.referral ?? b.referralCode?.toUpperCase()) : undefined;
+        const made = code
+          ? await deps.engine.registerMerchant({ ...input, referralCode: code }).catch((e: unknown) => (e instanceof EngineError && /referral code/.test(e.message) ? deps.engine.registerMerchant(input) : Promise.reject(e)))
+          : await deps.engine.registerMerchant(input);
+        // On the test dashboard the code waits on the organisation, for when the business goes live.
         const referral = b.referralCode && !fresh.referral ? { referral: b.referralCode.toUpperCase() } : {};
-        return { org: { ...fresh, ...referral, projects: [...fresh.projects, made.merchant.id] }, result: made };
+        const next = { ...fresh, ...referral, projects: [...fresh.projects, made.merchant.id] };
+        // The business's limits cover the new project too, counted with the others.
+        const limits = levelLimits(next);
+        if (limits) await deps.engine.setBusinessLimits(next.projects, limits);
+        return { org: next, result: made };
       });
       await audit(req, g.account.id, g.org.id, "project added", `${r.merchant.name} (${r.merchant.id})`);
       // Secrets are shown once, here.
@@ -419,6 +621,158 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
       destinations: money.destinations.map((d) => ({ id: d.id, chain: d.chain, symbol: d.symbol, address: d.address, label: d.label, usableFrom: d.usableFrom })),
       payouts: money.payouts.map((p) => ({ id: p.id, status: p.status, chain: p.chain, symbol: p.symbol, to: p.to, amountCents: p.amountCents, reference: p.reference, createdAt: p.createdAt, requestedBy: p.requestedBy ?? null, approvedBy: p.approvedBy ?? null })),
     });
+  });
+
+  /* ----- payments: the full list, and everything about one payment for checking it ----- */
+  const coinOf = (t: { chain: string; symbol: string; decimals: number } | undefined) => (t ? { symbol: t.symbol, chain: t.chain, chainName: CHAINS[t.chain as keyof typeof CHAINS]?.name ?? t.chain, decimals: t.decimals } : null);
+  app.get("/app/api/orgs/:org/projects/:id/payments", { schema: projParams }, async (req) => {
+    const g = await project(req, "view");
+    return {
+      payments: (await deps.engine.recentSessions(g.merchant.id, 500)).map((s) => ({
+        id: s.id,
+        reference: s.reference,
+        amountCents: s.amountCents,
+        priceCents: s.baseCents ?? s.amountCents,
+        state: s.state,
+        createdAt: s.createdAt,
+        coin: coinOf(s.quote?.token),
+        receivedCents: s.receivedCents ?? null,
+        linkId: s.linkId ?? null,
+      })),
+    };
+  });
+  app.get("/app/api/orgs/:org/projects/:id/payments/:sid", { schema: { params: obj({ org: ID, id: ID, sid: ID }, ["org", "id", "sid"]) } }, async (req) => {
+    const g = await project(req, "view");
+    const s = await deps.engine.sessionFor(g.merchant.id, (req.params as { sid: string }).sid);
+    if (!s) throw new Refusal({ refused: "not found", status: 404, code: "NOT_FOUND" });
+    const chain = s.quote?.token.chain ?? s.payment?.chain;
+    const tx = (h: string, c = chain) => ({ hash: h, url: c ? `${TX_EXPLORERS[c as keyof typeof TX_EXPLORERS] ?? ""}${h}` : null });
+    const deliveries = (await deps.engine.webhookDeliveries(g.merchant.id)).filter((o) => (o.event.data as { session_id?: string } | undefined)?.session_id === s.id);
+    return {
+      payment: {
+        id: s.id,
+        reference: s.reference,
+        state: s.state,
+        createdAt: s.createdAt,
+        expiresAt: s.expiresAt,
+        priceCents: s.baseCents ?? s.amountCents,
+        customerFeeCents: s.baseCents !== undefined ? s.amountCents - s.baseCents : 0,
+        amountCents: s.amountCents,
+        receivedCents: s.receivedCents ?? null,
+        linkId: s.linkId ?? null,
+        coin: coinOf(s.quote?.token),
+        quotedAmount: s.quote ? s.quote.payAmount.toString() : null,
+        how: s.quote ? (s.quote.mode === "deposit" ? "address" : "wallet") : null,
+        depositAddress: s.quote?.depositAddress ?? null,
+        payTo: s.payTo ?? g.merchant.settlement?.address ?? null,
+        settlesIn: coinOf(s.settlementToken),
+        deposits: s.deposits.map((d) => ({ ...tx(d.txHash), amount: d.amount.toString(), confirmations: d.depth, counted: d.succeeded && d.canonical, from: d.senders })),
+        walletPayments: s.routerEvents.map((e) => ({ ...tx(e.txHash, e.chain), from: e.payer, amount: e.merchantAmount.toString(), counted: e.succeeded && e.canonical })),
+        sentToYou: [...(s.forward?.transfers ?? []), ...(s.tunnel?.transfers ?? [])].map((t) => ({ ...tx(t.txHash, t.chain), to: t.to, amount: t.amount.toString(), confirmations: t.depth })),
+        sentPending: (s.forward?.hashes ?? []).filter((h) => !(s.forward?.transfers ?? []).some((t) => t.txHash === h)).map((h) => tx(h)),
+        duplicates: s.duplicates.map((h) => tx(h)),
+        payer: s.payer ?? null,
+        history: s.history.map((h) => ({ at: h.at, event: h.event, state: h.state })),
+        webhooks: deliveries.map((o) => ({ id: o.id, type: o.event.type, createdAt: new Date(o.event.created * 1000).toISOString(), status: o.status, attempts: o.attempts })),
+      },
+    };
+  });
+
+  app.post("/app/api/orgs/:org/projects/:id/use-case", { schema: { ...projParams, body: obj({ useCase: { type: "string", enum: [...USE_CASES] } }, ["useCase"]) } }, async (req) => {
+    const g = await project(req, "projects.develop");
+    const m = await deps.engine.updateMerchant(g.merchant.id, { useCase: (req.body as { useCase: UseCase }).useCase });
+    return { project: projectView(m) };
+  });
+
+  /* ----- webhook log: what was sent, how it went, send again ----- */
+  app.get("/app/api/orgs/:org/projects/:id/webhooks", { schema: projParams }, async (req) => {
+    const g = await project(req, "projects.develop");
+    return {
+      deliveries: (await deps.engine.webhookDeliveries(g.merchant.id)).slice(0, 50).map((o) => ({
+        id: o.id,
+        type: o.event.type,
+        sessionId: (o.event.data as { session_id?: string } | undefined)?.session_id ?? null,
+        createdAt: new Date(o.event.created * 1000).toISOString(),
+        status: o.status,
+        attempts: o.attempts,
+        nextAt: o.status === "pending" ? o.nextAt : null,
+        problem: o.status === "delivered" ? null : o.lastError ? testProblem(0, o.lastError) : o.attempts > 0 ? testProblem(500, null) : null,
+      })),
+    };
+  });
+  app.post("/app/api/orgs/:org/projects/:id/webhooks/:event/resend", { schema: { params: obj({ org: ID, id: ID, event: ID }, ["org", "id", "event"]) } }, async (req) => {
+    const g = await project(req, "projects.develop");
+    await deps.engine.redeliver(g.merchant.id, (req.params as { event: string }).event);
+    await audit(req, g.account.id, g.org.id, "webhook sent again", g.merchant.id);
+    return { ok: true };
+  });
+
+  /* ----- payment links and invoices ----- */
+  const linkView = (l: { id: string; amountCents: number; label: string; reference: string; once: boolean; active: boolean; createdAt: Date; opened: number }) => ({
+    ...l,
+    url: `${(deps.publicUrl ?? "").replace(/\/+$/, "")}/l/${l.id}`,
+  });
+  app.get("/app/api/orgs/:org/projects/:id/links", { schema: projParams }, async (req) => {
+    const g = await project(req, "view");
+    return { links: (await deps.engine.links(g.merchant.id)).map(linkView) };
+  });
+  app.post(
+    "/app/api/orgs/:org/projects/:id/links",
+    { schema: { ...projParams, body: obj({ amountCents: { type: "integer", minimum: 100, maximum: 100_000_000 }, label: { type: "string", minLength: 1, maxLength: 120 }, reference: { type: "string", maxLength: 100 }, once: { type: "boolean" } }, ["amountCents", "label"]) } },
+    async (req, reply) => {
+      const g = await project(req, "projects.develop");
+      const b = req.body as { amountCents: number; label: string; reference?: string; once?: boolean };
+      const l = await deps.engine.createLink(g.merchant.id, { amountCents: b.amountCents, label: b.label, ...(b.reference ? { reference: b.reference } : {}), ...(b.once ? { once: true } : {}) });
+      await audit(req, g.account.id, g.org.id, b.once ? "invoice made" : "payment link made", `${g.merchant.id} ${l.id}`);
+      return reply.code(201).send({ link: linkView(l) });
+    },
+  );
+  app.post("/app/api/orgs/:org/projects/:id/links/:link/active", { schema: { params: obj({ org: ID, id: ID, link: { type: "string", maxLength: 80 } }, ["org", "id", "link"]), body: obj({ active: { type: "boolean" } }, ["active"]) } }, async (req) => {
+    const g = await project(req, "projects.develop");
+    const l = await deps.engine.setLinkActive(g.merchant.id, (req.params as { link: string }).link, (req.body as { active: boolean }).active);
+    await audit(req, g.account.id, g.org.id, l.active ? "payment link turned on" : "payment link turned off", `${g.merchant.id} ${l.id}`);
+    return { link: linkView(l) };
+  });
+
+  // Checkout settings: what customers see and can pay with. Changes nothing about where money goes.
+  app.post(
+    "/app/api/orgs/:org/projects/:id/settings",
+    {
+      schema: {
+        ...projParams,
+        body: obj({
+          networks: { type: "array", minItems: 1, maxItems: 20, items: { type: "string", maxLength: 20 } },
+          checkoutMinutes: { type: "integer", minimum: 15, maximum: 1440 },
+          color: { type: "string", pattern: "^#[0-9a-fA-F]{6}$" },
+          customerPaysFee: { type: "boolean" },
+        }),
+      },
+    },
+    async (req) => {
+      const g = await project(req, "projects.develop");
+      const b = req.body as { networks?: ChainId[]; checkoutMinutes?: number; color?: string; customerPaysFee?: boolean };
+      const m = await deps.engine.updateMerchant(g.merchant.id, { settings: { ...(b.networks ? { networks: b.networks } : {}), ...(b.checkoutMinutes ? { checkoutMinutes: b.checkoutMinutes } : {}), ...(b.color ? { color: b.color } : {}), ...(b.customerPaysFee ? { customerPaysFee: true } : {}) } });
+      await audit(req, g.account.id, g.org.id, "checkout settings changed", g.merchant.id);
+      return { project: projectView(m) };
+    },
+  );
+
+  // Where payment updates go. A change is audited and needs a fresh passkey touch, like a key.
+  app.post("/app/api/orgs/:org/projects/:id/webhook", { schema: { ...projParams, body: obj({ webhookUrl: { type: "string", minLength: 8, maxLength: 2048 }, proof: PROOF }, ["webhookUrl", "proof"]) } }, async (req) => {
+    const g = await project(req, "keys.manage");
+    const m = await deps.engine.updateMerchant(g.merchant.id, { webhookUrl: (req.body as { webhookUrl: string }).webhookUrl });
+    await audit(req, g.account.id, g.org.id, "webhook address changed", g.merchant.id);
+    return { project: projectView(m) };
+  });
+
+  const testSends = new BoundedMap<string, Bucket>(10_000);
+  app.post("/app/api/orgs/:org/projects/:id/webhook/test", { schema: projParams }, async (req) => {
+    const g = await project(req, "projects.develop");
+    const t = take(testSends.get(g.merchant.id), TEST_SEND, Date.now());
+    testSends.set(g.merchant.id, t.bucket);
+    if (!t.allowed) throw new Refusal({ refused: `Wait ${Math.ceil(t.retryAfterMs / 1000)} seconds before sending another test.`, status: 429, code: "RATE_LIMITED" });
+    const r = await deps.engine.sendTestWebhook(g.merchant.id);
+    return { delivered: r.delivered, status: r.status, problem: r.delivered ? null : testProblem(r.status, r.error), eventId: r.eventId, ms: r.ms };
   });
 
   app.post("/app/api/orgs/:org/projects/:id/rotate-key", { schema: { ...projParams, body: obj({ proof: PROOF }, ["proof"]) } }, async (req) => {

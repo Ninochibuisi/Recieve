@@ -18,13 +18,13 @@ Any number of live servers can answer requests; one at a time runs the timed job
 ## Steps
 
 1. **Build the image.** `docker build -f deploy/Dockerfile -t recievr .` It runs as an unprivileged user on a read-only filesystem, with a health check on `/readyz`, and includes `pg_dump` for backups. It builds with the classic builder too (`DOCKER_BUILDKIT=0`), so a host without BuildKit should build this file rather than detect the app on its own. The public site has its own image, `deploy/site.Dockerfile`: a static server that sends the security headers written in `apps/recievr-site/public/_headers`. Use it wherever the host doesn't read `_headers` files.
-2. **Settings.** Copy `services/recievr-api/.env.example` to `deploy/live.env` and `deploy/sandbox.env` and fill them in. Secrets stay in those files or your secret store; `deploy/*.env` is never committed.
+2. **Settings.** Copy `services/recievr-api/.env.example` to `deploy/live.env` and `deploy/sandbox.env` and fill them in. Secrets stay in those files or your secret store; `deploy/*.env` is never committed. Businesses sign up and sign in on the live server's dashboard (`live.recievr.com`, port 8790). Test mode is a switch inside it: the live server passes those requests to the sandbox server over the signed test link (below), so there is no second sign-in. In `live.env` set `RECIEVR_APP_ORIGIN=https://live.recievr.com`. The sandbox server's own dashboard need not be public. Both need `RECIEVR_APP_SMTP_URL` and `RECIEVR_APP_MAIL_FROM` for sign-up codes.
 3. **Database.** One Postgres per server kind. Run schema changes as the owner login: `docker compose -f deploy/compose.yml run --rm live cli migrate`. For the separate logins (the server can only add ledger rows, never change them) see `docs/sql/recievr-roles.sql`.
 4. **Owners.** `... run --rm live cli owner add --email <owner>` for each of the two owners, then restart the live server so the owner dashboard starts. Each owner opens their link within 30 minutes and adds a passkey on the device they'll use, then a second passkey on another device.
 5. **Revenue wallet** (below).
 6. **Preflight.** `... run --rm live cli doctor`. Fix every `FIX` line; read every `check` line. It exits non-zero while anything blocks taking real money.
 7. **Start.** `docker compose -f deploy/compose.yml up -d`, then the edge proxy. Check `/readyz` from inside the network (the proxy hides it from outside).
-8. **First live project.** `... run --rm live cli projects add ...` after the owners have looked at the business. Going live is by invitation until business verification is decided.
+8. **Live businesses.** Businesses sign up on `live.recievr.com` and send their business details. Approve or decline each one under Businesses in the owner dashboard (a passkey touch); approved businesses make their own live projects and keys. `... run --rm live cli projects add ...` still works for a project you set up yourself.
 
 ## The revenue wallet: where Recievr's fees go
 
@@ -55,3 +55,12 @@ Set `RECIEVR_BACKUP_KEY` (`recievr backup-key new`; keep a copy off the server, 
 ## Changing secrets
 
 The data key, backup key and webhook secrets rotate as `recievr-operations.md` describes. For the pepper: set the new `RECIEVR_PEPPER` and `RECIEVR_OLD_PEPPER` to the old one, pause money going out, stop every server, run `recievr pepper rotate` (a dry run that changes nothing and shows one sample of each kind of change), then `recievr pepper rotate --apply`. It rebuilds the merchant account and team activity lookups in one transaction and signs everyone out. API keys and approval keys can't be rebuilt, because Recievr never kept them: reissue them (`recievr projects rotate-key`) and tell each merchant.
+
+### Test mode inside the live dashboard
+
+Merchants have one account, on the live dashboard. Test mode is a switch at the top of it that shows their test projects, served by the sandbox server through a private, one-way link. Set the same random secret (at least 32 characters) on both servers:
+
+- `live.env`: `RECIEVR_TEST_LINK_URL=http://sandbox:8789` and `RECIEVR_TEST_LINK_SECRET=<secret>`
+- `sandbox.env`: `RECIEVR_TEST_LINK_SECRET=<secret>`
+
+The live server can ask the sandbox for a signed-in person's test projects. The sandbox has no way into the live server. The edge proxy refuses `/internal/` from the internet.

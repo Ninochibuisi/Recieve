@@ -12,7 +12,11 @@ export class ApiError extends Error {
 }
 
 export type Role = "owner" | "admin" | "developer" | "finance" | "viewer";
-export type OrgRef = { id: string; name: string; mode: "test"; role: Role };
+export type Limits = { level: { tier: "basic" | "verified" | "enhanced"; perCheckoutCents: number; monthlyCents: number } | null; usedCents: number; raise: { at: string; monthlyCents: number } | null };
+export type OrgRef = { id: string; name: string; mode: "test" | "live"; role: Role; review: ReviewStatus | null };
+export type ReviewStatus = "draft" | "submitted" | "approved" | "declined";
+export type Business = { legalName: string; country: string; website: string; sells: string; monthlyVolume: string; applicantRole: string };
+export type Review = { status: ReviewStatus; business: Business | null; submittedAt: string | null; decidedAt: string | null; note: string | null };
 export type Me = {
   email: string;
   session: "full" | "recovery";
@@ -21,6 +25,9 @@ export type Me = {
   recoveryCodesLeft: number;
   recoveryContact: string | null;
   recovery: { readyAt: string; startedAt: string } | null;
+  password: boolean;
+  authenticator: boolean;
+  holdUntil: string | null;
   orgs: OrgRef[];
 };
 export type Project = {
@@ -33,16 +40,64 @@ export type Project = {
   restrictedKeys: { keyId: string; label: string; scopes: string[]; revoked: boolean }[];
   settlement: { chain: string; chainName: string; symbol: string; address: string };
   paused: boolean;
+  useCase: UseCase | null;
+  webhookCheckedAt: string | null;
   createdAt: string | null;
+  settings: { networks: string[] | null; checkoutMinutes: number | null; color: string | null; customerPaysFee: boolean };
 };
+export type Delivery = { id: string; type: string; sessionId: string | null; createdAt: string; status: "pending" | "delivered" | "dead"; attempts: number; nextAt: string | null; problem: string | null };
+export type PayLink = { id: string; url: string; amountCents: number; label: string; reference: string; once: boolean; active: boolean; createdAt: string; opened: number };
+export type UseCase = "store" | "invoices" | "subscriptions" | "donations" | "platform" | "custom";
 export type ProjectDetail = {
   project: Project;
   sessions: { id: string; reference: string; amountCents: number; state: string; createdAt: string }[];
   balances: { chain: string; chainName: string; symbol: string; decimals: number | null; available: string; reserved: string }[];
   payouts: { id: string; status: string; chain: string; symbol: string; to: string; amountCents: number | null; reference: string; createdAt: string }[];
 };
+export type Coin = { symbol: string; chain: string; chainName: string; decimals: number };
+export type PaymentRow = { id: string; reference: string; amountCents: number; priceCents: number; state: string; createdAt: string; coin: Coin | null; receivedCents: number | null; linkId: string | null };
+export type Tx = { hash: string; url: string | null };
+export type PaymentRecord = {
+  id: string;
+  reference: string;
+  state: string;
+  createdAt: string;
+  expiresAt: string;
+  priceCents: number;
+  customerFeeCents: number;
+  amountCents: number;
+  receivedCents: number | null;
+  linkId: string | null;
+  coin: Coin | null;
+  quotedAmount: string | null;
+  how: "address" | "wallet" | null;
+  depositAddress: string | null;
+  payTo: string | null;
+  settlesIn: Coin | null;
+  deposits: (Tx & { amount: string; confirmations: number; counted: boolean; from: string[] })[];
+  walletPayments: (Tx & { from: string; amount: string; counted: boolean })[];
+  sentToYou: (Tx & { to: string; amount: string; confirmations: number })[];
+  sentPending: Tx[];
+  duplicates: Tx[];
+  payer: { name: string; country: string; at: string } | null;
+  history: { at: string; event: string; state: string }[];
+  webhooks: { id: string; type: string; createdAt: string; status: "pending" | "delivered" | "dead"; attempts: number }[];
+};
 export type Member = { id: string; email: string; role: Role; addedAt: string };
-export type NewProject = { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: string; symbol: string; address: string; referralCode?: string };
+export type NewProject = { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: string; symbol: string; address: string; referralCode?: string; useCase?: UseCase; settlementXpub?: string; singleAddress?: boolean };
+
+export type SignInStep = { flow: string; next: "email" | "authenticator" | "passkey"; sent?: string; options?: PublicKeyCredentialRequestOptionsJSON };
+export type StepUpMethod = "passkey" | "authenticator" | "email";
+
+/** The confirm dialog registers itself here; it resolves with a proof or rejects as cancelled. */
+let askCode: (methods: ("authenticator" | "email")[]) => Promise<string> = () => Promise.reject(Object.assign(new Error("cancelled"), { name: "AbortError" }));
+export const whenCodeNeeded = (fn: typeof askCode) => (askCode = fn);
+
+/** Test mode inside the live dashboard: project calls go to the test server through the live one. */
+let testing = false;
+export const setTesting = (on: boolean) => (testing = on);
+export const isTesting = () => testing;
+const TEST_ROUTE = /^\/(me|options|orgs\/[^/]+\/projects)(\/|$)/;
 
 let onSignedOut: () => void = () => {};
 export const whenSignedOut = (fn: () => void) => (onSignedOut = fn);
@@ -50,7 +105,7 @@ export const whenSignedOut = (fn: () => void) => (onSignedOut = fn);
 async function call<T>(method: "GET" | "POST", path: string, body?: unknown, work?: string): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(`/app/api${path}`, {
+    res = await fetch(`/app/api${testing && TEST_ROUTE.test(path) ? `/test${path}` : path}`, {
       method,
       credentials: "same-origin",
       headers: method === "POST" ? { "content-type": "application/json", "x-recievr-app": "1", ...(work ? { "x-recievr-work": work } : {}) } : {},
@@ -98,10 +153,29 @@ export const api = {
   async signupPasskey(ticket: string, orgName: string) {
     const o = await call<Flow<PublicKeyCredentialCreationOptionsJSON>>("POST", "/signup/passkey/options", { ticket, ...(orgName ? { orgName } : {}) });
     const response = await startRegistration({ optionsJSON: o.options });
-    return call<{ email: string; org: { id: string; name: string; mode: "test" }; recoveryCodes: string[] }>("POST", "/signup/passkey/finish", { ticket, flow: o.flow, response, name: deviceName() });
+    return call<{ email: string; org: { id: string; name: string; mode: "test" | "live" }; recoveryCodes: string[] }>("POST", "/signup/passkey/finish", { ticket, flow: o.flow, response, name: deviceName() });
   },
 
   /* sign-in */
+  signupPassword: (ticket: string, password: string, orgName: string) =>
+    call<{ email: string; org: { id: string; name: string; mode: "test" | "live" }; recoveryCodes: string[] }>("POST", "/signup/password", { ticket, password, ...(orgName ? { orgName } : {}) }),
+  signInPassword: (email: string, password: string) => call<SignInStep>("POST", "/signin/password", { email, password }),
+  async signInPasskeyStep(step: SignInStep) {
+    const response = await startAuthentication({ optionsJSON: step.options! });
+    return call<{ done: true; email: string }>("POST", "/signin/passkey", { flow: step.flow, response });
+  },
+  signInEmailInstead: (flow: string) => call<SignInStep>("POST", "/signin/email-instead", { flow }),
+  signInCode: (flow: string, code: string) => call<{ done: true; email: string }>("POST", "/signin/code", { flow, code }),
+  signInLink: (link: string) => call<{ done: true; email: string }>("POST", "/signin/link", { link }),
+  resetCode: (email: string) => call<{ sent: string }>("POST", "/reset/code", { email }),
+  reset: (email: string, code: string, password: string, authCode: string) => call<{ ok: true; lockedUntil: string }>("POST", "/reset", { email, code, password, ...(authCode ? { authCode } : {}) }),
+  stepUpEmail: () => call<{ sent: string }>("POST", "/step-up/email"),
+  stepUpCode: (method: "authenticator" | "email", code: string) => call<{ proof: string }>("POST", "/step-up/code", { method, code }),
+  setPassword: (password: string | null, proof: string) => call<{ ok: true }>("POST", "/security/password", { password, proof }),
+  totpStart: (proof: string) => call<{ secret: string; otpauth: string }>("POST", "/security/authenticator/start", { proof }),
+  totpFinish: (code: string) => call<{ ok: true }>("POST", "/security/authenticator/finish", { code }),
+  totpRemove: (proof: string) => call<{ ok: true }>("POST", "/security/authenticator/remove", { proof }),
+
   async signIn(email: string) {
     const o = await call<Flow<PublicKeyCredentialRequestOptionsJSON>>("POST", "/login/options", { email });
     const response = await startAuthentication({ optionsJSON: o.options });
@@ -111,10 +185,20 @@ export const api = {
   signOutEverywhere: () => call<{ ok: true }>("POST", "/logout-everywhere"),
 
   /** A fresh passkey touch, good for one change within two minutes. */
+  /** Confirms it's the signed-in person: their passkey when they have one, otherwise a code (asked for in a dialog). */
   async proof(): Promise<string> {
-    const o = await call<Flow<PublicKeyCredentialRequestOptionsJSON>>("POST", "/step-up/options");
-    const response = await startAuthentication({ optionsJSON: o.options });
-    return (await call<{ proof: string }>("POST", "/step-up/finish", { flow: o.flow, response })).proof;
+    // Test coins only, and they're signed in on live: nothing to confirm.
+    if (testing) return "test-mode-no-proof";
+    const o = await call<{ methods: StepUpMethod[]; flow?: string; options?: PublicKeyCredentialRequestOptionsJSON }>("POST", "/step-up/options");
+    if (o.flow && o.options && passkeysWork()) {
+      try {
+        const response = await startAuthentication({ optionsJSON: o.options });
+        return (await call<{ proof: string }>("POST", "/step-up/finish", { flow: o.flow, response })).proof;
+      } catch (e) {
+        if (!cancelled(e) || o.methods.length < 2) throw e;
+      }
+    }
+    return askCode(o.methods.filter((m): m is "authenticator" | "email" => m !== "passkey"));
   },
 
   /* security */
@@ -134,7 +218,13 @@ export const api = {
   recoverFinish: (resume: string) => call<{ session: "recovery" }>("POST", "/recover/finish", { resume }),
   recoverCancel: (cancel: string) => call<{ ok: true }>("POST", "/recover/cancel", { cancel }),
 
-  options: () => call<{ publicUrl: string | null; settlement: { chain: string; chainName: string; symbol: string }[] }>("GET", "/options"),
+  options: () => call<{ mode: "test" | "live"; otherDashboard: string | null; testMode?: boolean; volumes: string[]; publicUrl: string | null; settlement: { chain: string; chainName: string; symbol: string }[]; networks: { id: string; name: string }[] }>("GET", "/options"),
+  webhooks: (org: string, id: string) => call<{ deliveries: Delivery[] }>("GET", `/orgs/${org}/projects/${id}/webhooks`),
+  resendWebhook: (org: string, id: string, event: string) => call<{ ok: true }>("POST", `/orgs/${org}/projects/${id}/webhooks/${event}/resend`),
+  links: (org: string, id: string) => call<{ links: PayLink[] }>("GET", `/orgs/${org}/projects/${id}/links`),
+  makeLink: (org: string, id: string, l: { amountCents: number; label: string; reference?: string; once?: boolean }) => call<{ link: PayLink }>("POST", `/orgs/${org}/projects/${id}/links`, l),
+  setLinkActive: (org: string, id: string, link: string, active: boolean) => call<{ link: PayLink }>("POST", `/orgs/${org}/projects/${id}/links/${link}/active`, { active }),
+  saveSettings: (org: string, id: string, s: { networks?: string[]; checkoutMinutes?: number; color?: string; customerPaysFee?: boolean }) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/settings`, s),
 
   /* organisations */
   acceptInvite: (token: string) => call<{ org: { id: string; name: string }; role: Role }>("POST", "/invites/accept", { token }),
@@ -142,8 +232,17 @@ export const api = {
   invite: (org: string, email: string, role: Role, proof: string) => call<{ invited: string }>("POST", `/orgs/${org}/invites`, { email, role, proof }),
   setRole: (org: string, id: string, role: Role, proof: string) => call<{ ok: true }>("POST", `/orgs/${org}/members/${id}/role`, { role, proof }),
   removeMember: (org: string, id: string, proof: string) => call<{ ok: true }>("POST", `/orgs/${org}/members/${id}/remove`, { proof }),
+  review: (org: string) => call<{ mode: "test" | "live"; review: Review | null }>("GET", `/orgs/${org}/review`),
+  limits: (org: string) => call<Limits>("GET", `/orgs/${org}/limits`),
+  raiseLimits: (org: string, monthlyCents: number, note: string, proof: string) => call<{ raise: { at: string; monthlyCents: number } }>("POST", `/orgs/${org}/limits/raise`, { monthlyCents, note, proof }),
+  saveReview: (org: string, business: Business, submit: boolean, proof: string) => call<{ review: Review }>("POST", `/orgs/${org}/review`, { business, submit, proof }),
   projects: (org: string) => call<Project[]>("GET", `/orgs/${org}/projects`),
+  payments: (org: string, id: string) => call<{ payments: PaymentRow[] }>("GET", `/orgs/${org}/projects/${id}/payments`),
+  payment: (org: string, id: string, sid: string) => call<{ payment: PaymentRecord }>("GET", `/orgs/${org}/projects/${id}/payments/${sid}`),
   project: (org: string, id: string) => call<ProjectDetail>("GET", `/orgs/${org}/projects/${id}`),
   createProject: (org: string, p: NewProject, proof: string) => call<{ project: Project; apiKey: string; webhookSecret: string }>("POST", `/orgs/${org}/projects`, { ...p, proof }),
+  setUseCase: (org: string, id: string, useCase: UseCase) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/use-case`, { useCase }),
+  setWebhook: (org: string, id: string, webhookUrl: string, proof: string) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/webhook`, { webhookUrl, proof }),
+  testWebhook: (org: string, id: string) => call<{ delivered: boolean; status: number; problem: string | null; eventId: string; ms: number }>("POST", `/orgs/${org}/projects/${id}/webhook/test`),
   rotateKey: (org: string, id: string, proof: string) => call<{ apiKey: string }>("POST", `/orgs/${org}/projects/${id}/rotate-key`, { proof }),
 };

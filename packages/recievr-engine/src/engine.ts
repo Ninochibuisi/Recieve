@@ -198,6 +198,13 @@ export type EngineConfig = {
   stableSwapToleranceBps: number;
   /** Live projects must give an xpub for fresh payout addresses, or opt in to a single address explicitly. */
   privatePayoutsByDefault: boolean;
+  /**
+   * Checkouts at or above this many cents ask the customer for their name and country before a token can be
+   * picked, as money laundering rules expect for one-off payments of $1,000 or more. 0 turns it off.
+   */
+  payerDetailsCents: number;
+  /** Countries (two letters) whose customers can't pay: the comprehensively sanctioned ones by default. */
+  blockedCountries: readonly string[];
   maxPriceImpactBps: number;
   walletQuoteSeconds: number;
   depositQuoteSeconds: number;
@@ -257,6 +264,8 @@ export const DEFAULT_CONFIG: Omit<EngineConfig, "pepper" | "checkoutBase" | "rou
   slippageBps: 50,
   stableSwapToleranceBps: 30,
   privatePayoutsByDefault: true,
+  payerDetailsCents: 100_000,
+  blockedCountries: ["CU", "IR", "KP", "SY"],
   maxPriceImpactBps: 100,
   walletQuoteSeconds: 120,
   depositQuoteSeconds: 900,
@@ -276,6 +285,13 @@ export const DEFAULT_CONFIG: Omit<EngineConfig, "pepper" | "checkoutBase" | "rou
 /* ------------------------------------------------------------------ */
 /* Records                                                             */
 /* ------------------------------------------------------------------ */
+
+/** What the project is for. It picks the dashboard's setup steps and code samples; it changes no money rule. */
+export const USE_CASES = ["store", "invoices", "subscriptions", "donations", "platform", "custom"] as const;
+export type UseCase = (typeof USE_CASES)[number];
+
+/** What one test delivery to a project's webhook address did. */
+export type WebhookTestResult = { delivered: boolean; status: number; error: string | null; eventId: string; ms: number };
 
 export type Merchant = {
   id: string;
@@ -300,8 +316,61 @@ export type Merchant = {
   pausedAt?: Date;
   /** False when the shop has turned off the line on its receipts inviting customers to take crypto payments too. */
   receiptInvite?: boolean;
+  useCase?: UseCase;
+  /** When a test event last reached the current webhook address with success. Cleared when the address changes. */
+  webhookCheckedAt?: Date;
   createdAt?: Date;
+  /**
+   * The business's own limits, set from its verification level. When present they replace the launch limits.
+   * `group` holds every project of the business (this one included): the month is counted across all of them,
+   * so a business can't pass its limit by making more projects.
+   */
+  limits?: BusinessLimits;
+  /** The project's checkout settings. Unset fields keep the defaults. */
+  settings?: CheckoutSettings;
+  /** Payment links and invoices, newest first. */
+  links?: PaymentLink[];
 };
+
+export type PaymentLink = {
+  id: string;
+  amountCents: number;
+  /** What the customer is paying for, shown on the checkout. */
+  label: string;
+  /** Comes back on every checkout and webhook from this link. */
+  reference: string;
+  /** An invoice: one payment, and the same checkout until it's paid or runs out. */
+  once: boolean;
+  active: boolean;
+  createdAt: Date;
+  /** How many checkouts the link has made. */
+  opened: number;
+  /** An invoice's current checkout, so a second visit reopens it. Stored sealed with the project, never shown. */
+  open?: { sessionId: string; token: string };
+};
+export const LINK_LIMITS = { perProject: 100, kept: 500, perLink: { burst: 30, perSecond: 30 / 3600 }, perVisitor: { burst: 10, perSecond: 10 / 3600 } };
+const cleanLabel = (x: unknown) => (typeof x === "string" ? x.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) : "");
+
+/**
+ * What a business can choose for its checkout: the networks customers may pay on (all when unset), how long a
+ * checkout stays open, and an accent colour.
+ */
+export type CheckoutSettings = { networks?: ChainId[]; checkoutMinutes?: number; color?: string; customerPaysFee?: boolean };
+
+/**
+ * The price to ask when the customer pays Recievr's fee: the smallest amount that still leaves the business its
+ * full price after the fee. Fees round down, so this never leaves the business short.
+ */
+export function withFee(baseCents: number, feeBps: number, minCents: number): number {
+  let g = baseCents + feeCents(baseCents, feeBps, minCents);
+  while (g - feeCents(g, feeBps, minCents) < baseCents) g++;
+  while (g - 1 - feeCents(g - 1, feeBps, minCents) >= baseCents) g--;
+  return g;
+}
+export const CHECKOUT_MINUTES = { min: 15, max: 1440 };
+
+export type BusinessLimits = { perCheckoutCents?: number; monthlyCents?: number; group: string[] };
+const MONTH_MS = 30 * 86_400_000;
 
 export type SessionQuote = {
   mode: PaymentMode;
@@ -320,6 +389,10 @@ export type Session = {
   merchantId: string;
   reference: string;
   amountCents: number;
+  /** When the customer pays Recievr's fee: the business's own price. amountCents is this plus the fee. */
+  baseCents?: number;
+  /** The payment link or invoice this checkout was opened from. */
+  linkId?: string;
   settlementToken: Token;
   state: SessionState;
   createdAt: Date;
@@ -365,6 +438,8 @@ export type Session = {
   feedback?: Feedback;
   /** The customer asked for an emailed receipt. The address is kept only until it is sent. */
   receipt?: SessionReceipt;
+  /** Who paid, for payments at or above `payerDetailsCents`. Kept with the payment record. */
+  payer?: { name: string; country: string; at: string };
 };
 
 /** A report a person still has to look at. */
@@ -391,13 +466,15 @@ export class EngineError extends Error {
 /** What the hosted checkout may see. No merchant secrets, no other sessions. */
 export type CheckoutView = {
   id: string;
-  merchant: { name: string; domain: string };
+  merchant: { name: string; domain: string; networks?: ChainId[]; color?: string };
   /** Link to Recievr's site carrying this project's referral code, when the server has a public site. */
   poweredBy?: string;
   /** Show the invitation line on the receipt, after the payment is done. Only with poweredBy. */
   receiptInvite?: boolean;
   reference: string;
   amountCents: number;
+  /** Set when the customer pays Recievr's fee: the part of amountCents that is the fee. */
+  feeCents?: number;
   settlement: { symbol: string; chain: ChainId };
   state: SessionState;
   expiresAt: string;
@@ -410,6 +487,8 @@ export type CheckoutView = {
   receipts?: boolean;
   /** The customer asked for one: where it goes (masked) and how far it got. */
   receipt?: { to: string; status: "waiting" | "queued" | "sent" | "failed" };
+  /** A payment this size asks for the customer's name and country first. */
+  payerDetails?: "needed" | "given";
 };
 
 /* ------------------------------------------------------------------ */
@@ -454,7 +533,7 @@ export class RecievrEngine {
 
   /* ---------- merchants ---------- */
 
-  async registerMerchant(input: { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; settlement: { chain: ChainId; symbol: string; address: string }; settlementXpub?: string; singleAddress?: boolean; referralCode?: string }): Promise<{
+  async registerMerchant(input: { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; settlement: { chain: ChainId; symbol: string; address: string }; settlementXpub?: string; singleAddress?: boolean; referralCode?: string; useCase?: UseCase }): Promise<{
     merchant: Merchant;
     apiKey: string;
     webhookSecret: string;
@@ -493,6 +572,10 @@ export class RecievrEngine {
       createdAt: now,
     };
     if (input.settlementXpub) merchant.settlementXpub = input.settlementXpub;
+    if (input.useCase !== undefined) {
+      if (!USE_CASES.includes(input.useCase)) throw new EngineError("INVALID_REQUEST", "unknown use case");
+      merchant.useCase = input.useCase;
+    }
     if (input.referralCode) {
       // An unknown code is refused rather than dropped, so a typo is caught while the referrer is still around.
       const referrer = await this.byReferralCode(input.referralCode);
@@ -615,9 +698,32 @@ export class RecievrEngine {
     return next;
   }
 
-  async updateMerchant(merchantId: string, input: { name?: string; webhookUrl?: string; allowedOrigins?: string[]; receiptInvite?: boolean }): Promise<Merchant> {
+  async updateMerchant(merchantId: string, input: { name?: string; webhookUrl?: string; allowedOrigins?: string[]; receiptInvite?: boolean; useCase?: UseCase; settings?: CheckoutSettings }): Promise<Merchant> {
     const m = await this.merchant(merchantId);
     const next: Merchant = { ...m };
+    if (input.settings !== undefined) {
+      const { networks, checkoutMinutes, color } = input.settings;
+      const clean: CheckoutSettings = {};
+      if (networks !== undefined) {
+        const list = [...new Set(networks)];
+        if (!list.length || list.some((c) => !CHAINS[c] || !isCheckoutChain(c))) throw new EngineError("INVALID_REQUEST", "pick at least one network customers can pay on");
+        clean.networks = list.sort();
+      }
+      if (checkoutMinutes !== undefined) {
+        if (!Number.isSafeInteger(checkoutMinutes) || checkoutMinutes < CHECKOUT_MINUTES.min || checkoutMinutes > CHECKOUT_MINUTES.max) throw new EngineError("INVALID_REQUEST", `checkouts stay open ${CHECKOUT_MINUTES.min} to ${CHECKOUT_MINUTES.max} minutes`);
+        clean.checkoutMinutes = checkoutMinutes;
+      }
+      if (color !== undefined) {
+        if (!/^#[0-9a-f]{6}$/i.test(color)) throw new EngineError("INVALID_REQUEST", "the colour is a hex code like #1a6cff");
+        clean.color = color.toLowerCase();
+      }
+      if (input.settings.customerPaysFee) clean.customerPaysFee = true;
+      next.settings = clean;
+    }
+    if (input.useCase !== undefined) {
+      if (!USE_CASES.includes(input.useCase)) throw new EngineError("INVALID_REQUEST", "unknown use case");
+      next.useCase = input.useCase;
+    }
     if (input.receiptInvite !== undefined) next.receiptInvite = input.receiptInvite;
     if (input.name !== undefined) {
       if (!input.name.trim()) throw new EngineError("INVALID_REQUEST", "name can't be empty");
@@ -626,6 +732,7 @@ export class RecievrEngine {
     if (input.webhookUrl !== undefined) {
       const hook = checkWebhookUrl(input.webhookUrl, !this.cfg.livemode);
       if (!hook.ok) throw new EngineError("INVALID_REQUEST", `webhook URL ${hook.reason}`);
+      if (hook.url.toString() !== m.webhookUrl) delete next.webhookCheckedAt;
       next.webhookUrl = hook.url.toString();
     }
     if (input.allowedOrigins !== undefined) {
@@ -657,6 +764,13 @@ export class RecievrEngine {
 
   async recentSessions(merchantId: string, limit = 50): Promise<Session[]> {
     return this.store.sessionsFor(merchantId, limit);
+  }
+
+  /** One of this merchant's payments, or null: another merchant's id reads as not found. */
+  async sessionFor(merchantId: string, id: string): Promise<Session | null> {
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) return null;
+    const s = (await this.store.getSession(id))?.value;
+    return s && s.merchantId === merchantId ? s : null;
   }
 
   async webhookDeliveries(merchantId: string): Promise<Outbox[]> {
@@ -732,24 +846,69 @@ export class RecievrEngine {
   private dayTotal(recent: Session[], since: number): number {
     return recent.filter((x) => x.createdAt.getTime() >= since && x.state !== "expired").reduce((n, x) => n + x.amountCents, 0);
   }
-  private async usedToday(merchantId: string): Promise<number> {
-    return this.dayTotal(await this.store.sessionsFor(merchantId, 2_000), this.ports.clock.now().getTime() - 86_400_000);
-  }
 
-  private async checkLaunchLimits(merchantId: string, cents: number): Promise<void> {
+
+  /** The limits that apply to a project, and whether a running total must be counted. */
+  private limitsFor(m: Merchant): { max?: number; total?: { cents: number; windowMs: number; ids: string[]; what: "day" | "month" } } {
+    if (m.limits) {
+      const ids = m.limits.group.includes(m.id) ? m.limits.group : [m.id, ...m.limits.group];
+      return { ...(m.limits.perCheckoutCents !== undefined ? { max: m.limits.perCheckoutCents } : {}), ...(m.limits.monthlyCents !== undefined ? { total: { cents: m.limits.monthlyCents, windowMs: MONTH_MS, ids, what: "month" as const } } : {}) };
+    }
     const { maxCheckoutCents: max, dailyCheckoutCents: daily } = this.cfg;
-    if (max !== undefined && cents > max) throw new EngineError("INVALID_REQUEST", `a single checkout can be at most ${dollars(max)} for now`);
-    if (daily === undefined) return;
-    const since = this.ports.clock.now().getTime() - 86_400_000;
-    const SCAN = 2_000;
-    const recent = await this.store.sessionsFor(merchantId, SCAN);
-    // Rows come newest change first; fewer than asked for means every checkout of the last day is here.
-    if (recent.length >= SCAN && recent.every((x) => x.createdAt.getTime() >= since)) throw new EngineError("INVALID_REQUEST", "this project has reached today's checkout limit; it frees up over the next 24 hours");
-    const used = this.dayTotal(recent, since);
-    if (used + cents > daily) throw new EngineError("INVALID_REQUEST", `this project can take at most ${dollars(daily)} in checkouts a day for now; ${dollars(Math.max(0, daily - used))} is left`);
+    return { ...(max !== undefined ? { max } : {}), ...(daily !== undefined ? { total: { cents: daily, windowMs: 86_400_000, ids: [m.id], what: "day" as const } } : {}) };
   }
 
-  async createSession(apiKey: string, body: { amount_cents: number; reference: string }, idempotencyKey: string): Promise<{ id: string; checkout_url: string; client_token: string; expires_at: string }> {
+  /** What a project's business has asked for in checkouts in the window, or null if too many to count safely. */
+  private async usedIn(ids: string[], windowMs: number): Promise<number | null> {
+    const since = this.ports.clock.now().getTime() - windowMs;
+    const SCAN = 10_000;
+    let used = 0;
+    for (const id of ids) {
+      const recent = await this.store.sessionsFor(id, SCAN);
+      // Rows come newest change first; fewer than asked for means every checkout of the window is here.
+      if (recent.length >= SCAN && recent.every((x) => x.createdAt.getTime() >= since)) return null;
+      used += this.dayTotal(recent, since);
+    }
+    return used;
+  }
+
+  private async checkLaunchLimits(m: Merchant, cents: number): Promise<void> {
+    const { max, total } = this.limitsFor(m);
+    if (max !== undefined && cents > max) throw new EngineError("INVALID_REQUEST", m.limits ? `a single checkout can be at most ${dollars(max)} at this business's verification level` : `a single checkout can be at most ${dollars(max)} for now`);
+    if (!total) return;
+    const used = await this.usedIn(total.ids, total.windowMs);
+    const span = total.what === "day" ? "today's" : "this month's";
+    if (used === null) throw new EngineError("INVALID_REQUEST", `this ${m.limits ? "business" : "project"} has reached ${span} checkout limit`);
+    if (used + cents > total.cents)
+      throw new EngineError("INVALID_REQUEST", m.limits ? `this business can take at most ${dollars(total.cents)} in checkouts over 30 days at its verification level; ${dollars(Math.max(0, total.cents - used))} is left` : `this project can take at most ${dollars(total.cents)} in checkouts a day for now; ${dollars(Math.max(0, total.cents - used))} is left`);
+  }
+
+  /** How much of its rolling limit a project's business has used, for the dashboard. */
+  async limitUsage(merchantId: string): Promise<{ perCheckoutCents: number | null; totalCents: number | null; usedCents: number; window: "day" | "month" | null }> {
+    const m = await this.merchant(merchantId);
+    const { max, total } = this.limitsFor(m);
+    const used = total ? ((await this.usedIn(total.ids, total.windowMs)) ?? total.cents) : 0;
+    return { perCheckoutCents: max ?? null, totalCents: total?.cents ?? null, usedCents: used, window: total?.what ?? null };
+  }
+
+  /**
+   * Sets a business's limits on every one of its projects, or takes them off (null) so the launch limits apply.
+   * The caller passes all of the business's project ids.
+   */
+  async setBusinessLimits(merchantIds: string[], limits: { perCheckoutCents?: number; monthlyCents?: number } | null): Promise<void> {
+    for (const v of [limits?.perCheckoutCents, limits?.monthlyCents]) if (v !== undefined && (!Number.isSafeInteger(v) || v < 100)) throw new EngineError("INVALID_REQUEST", "limits are whole cents, at least 100");
+    const group = [...new Set(merchantIds)].sort();
+    for (const id of group) {
+      const m = await this.store.getMerchant(id);
+      if (!m) throw new EngineError("NOT_FOUND", "no such project");
+      const next: Merchant = { ...m };
+      if (limits) next.limits = { ...(limits.perCheckoutCents !== undefined ? { perCheckoutCents: limits.perCheckoutCents } : {}), ...(limits.monthlyCents !== undefined ? { monthlyCents: limits.monthlyCents } : {}), group };
+      else delete next.limits;
+      await this.store.putMerchant(next);
+    }
+  }
+
+  async createSession(apiKey: string, body: { amount_cents: number; reference: string }, idempotencyKey: string): Promise<{ id: string; checkout_url: string; client_token: string; expires_at: string; amount_cents: number; fee_cents?: number }> {
     let m = await this.authenticate(apiKey, "sessions:write");
     this.limit(`create:${m.id}`, LIMITS.createSession);
     if (!/^[A-Za-z0-9_.:-]{8,128}$/.test(idempotencyKey)) throw new EngineError("INVALID_REQUEST", "idempotency key must be 8 to 128 safe characters");
@@ -760,12 +919,27 @@ export class RecievrEngine {
     if (prior.kind === "conflict") throw new EngineError("IDEMPOTENCY_CONFLICT", "this idempotency key was used for a different request");
     if (!Number.isSafeInteger(body.amount_cents) || body.amount_cents < 100 || body.amount_cents > 100_000_000) throw new EngineError("INVALID_REQUEST", "amount_cents must be a whole number from 100 to 100000000");
     checkReference(body.reference);
+    const { s, tok } = await this.startSession(m, body.amount_cents, body.reference);
+    const response = this.sessionReply(s, tok.token);
+    await this.store.putIdempotency(idemKey, { fingerprint: fp, response });
+    return response;
+  }
+
+  private sessionReply(s: Session, token: string): { id: string; checkout_url: string; client_token: string; expires_at: string; amount_cents: number; fee_cents?: number } {
+    return { id: s.id, checkout_url: `${this.cfg.checkoutBase}/?session=${s.id}#${token}`, client_token: token, expires_at: s.expiresAt.toISOString(), amount_cents: s.amountCents, ...(s.baseCents !== undefined ? { fee_cents: s.amountCents - s.baseCents } : {}) };
+  }
+
+  /** Makes and saves a checkout for a project, within its limits. The caller has checked the amount and reference. */
+  private async startSession(m: Merchant, amountCents: number, reference: string, extra: Partial<Session> = {}): Promise<{ s: Session; tok: { token: string; hash: string } }> {
+    const body = { amount_cents: amountCents, reference };
     // The day's limit is checked and the checkout saved one at a time per project in this process. Across
     // servers, each checkout is counted again after it is saved and withdrawn if the day is over: the last
     // checkout to count always sees every one that stayed, so together they never pass the limit.
-    const daily = this.cfg.dailyCheckoutCents !== undefined;
-    const { s, tok } = await this.oneAtATime(daily ? `limit:${m.id}` : null, async () => {
-    await this.checkLaunchLimits(m.id, body.amount_cents);
+    const total = this.limitsFor(m).total;
+    return this.oneAtATime(total ? `limit:${total.ids.slice().sort()[0]}` : null, async () => {
+    // When the customer pays the fee, the checkout asks for the price plus the fee; the business still receives its price.
+    const charged = m.settings?.customerPaysFee ? withFee(body.amount_cents, this.cfg.feeBps, this.cfg.feeMinCents) : body.amount_cents;
+    await this.checkLaunchLimits(m, charged);
 
     if (this.ports.vaults && m.vault === undefined) {
       // A company from before per-company wallets gets its own now.
@@ -780,11 +954,12 @@ export class RecievrEngine {
       id,
       merchantId: m.id,
       reference: body.reference,
-      amountCents: body.amount_cents,
+      amountCents: charged,
+      ...(charged !== body.amount_cents ? { baseCents: body.amount_cents } : {}),
       settlementToken: asset,
       state: "open",
       createdAt: now,
-      expiresAt: new Date(now.getTime() + this.cfg.sessionSeconds * 1000),
+      expiresAt: new Date(now.getTime() + (m.settings?.checkoutMinutes ? m.settings.checkoutMinutes * 60 : this.cfg.sessionSeconds) * 1000),
       clientTokenHash: tok.hash,
       ref: sessionRef(id),
       payTo: m.settlementXpub && this.ports.payTo ? await this.ports.payTo(m) : m.settlement.address,
@@ -794,19 +969,78 @@ export class RecievrEngine {
       duplicates: [],
       notes: [],
       history: [{ at: now, event: "created", state: "open" }],
+      ...extra,
     };
     const version = await this.store.saveSession(s, null, []);
-    if (daily && (await this.usedToday(m.id)) > (this.cfg.dailyCheckoutCents as number)) {
+    if (total && ((await this.usedIn(total.ids, total.windowMs)) ?? Infinity) > total.cents) {
       const at = this.ports.clock.now();
-      await this.store.saveSession({ ...s, state: "expired", history: [...s.history, { at, event: "window_closed_empty", state: "expired", note: "withdrawn: over the day's limit" }] }, version, []);
-      throw new EngineError("INVALID_REQUEST", "this project has reached today's checkout limit; it frees up over the next 24 hours");
+      await this.store.saveSession({ ...s, state: "expired", history: [...s.history, { at, event: "window_closed_empty", state: "expired", note: `withdrawn: over the ${total.what}'s limit` }] }, version, []);
+      throw new EngineError("INVALID_REQUEST", total.what === "day" ? "this project has reached today's checkout limit; it frees up over the next 24 hours" : "this business has reached its checkout limit for the last 30 days");
     }
     return { s, tok };
     });
-    const id = s.id;
-    const response = { id, checkout_url: `${this.cfg.checkoutBase}/?session=${id}#${tok.token}`, client_token: tok.token, expires_at: s.expiresAt.toISOString() };
-    await this.store.putIdempotency(idemKey, { fingerprint: fp, response });
-    return response;
+  }
+
+  /* ---------- payment links and invoices ---------- */
+
+  /**
+   * A payment link: a fixed amount anyone with the link can pay, each visit its own checkout. An invoice is a
+   * link for one payment: every visit opens the same checkout until it is paid or runs out, then a fresh one
+   * until one is paid.
+   */
+  async createLink(merchantId: string, input: { amountCents: number; label: string; reference?: string; once?: boolean }): Promise<PaymentLink> {
+    const m = await this.merchant(merchantId);
+    if (!Number.isSafeInteger(input.amountCents) || input.amountCents < 100 || input.amountCents > 100_000_000) throw new EngineError("INVALID_REQUEST", "the amount is whole cents, from 100 to 100000000");
+    const label = cleanLabel(input.label);
+    if (!label) throw new EngineError("INVALID_REQUEST", "give the link a name customers will recognise");
+    const reference = input.reference?.trim() || label.slice(0, 100);
+    checkReference(reference);
+    const live = (m.links ?? []).filter((l) => l.active);
+    if (live.length >= LINK_LIMITS.perProject) throw new EngineError("INVALID_REQUEST", `a project can have up to ${LINK_LIMITS.perProject} active links`);
+    const link: PaymentLink = { id: this.ports.random.id(this.cfg.livemode ? "plink" : "plinkt"), amountCents: input.amountCents, label, reference, once: !!input.once, active: true, createdAt: this.ports.clock.now(), opened: 0 };
+    await this.store.putMerchant({ ...m, links: [link, ...(m.links ?? [])].slice(0, LINK_LIMITS.kept) });
+    await this.store.putIdempotency(`link:${link.id}`, { fingerprint: m.id, response: null });
+    return link;
+  }
+
+  async links(merchantId: string): Promise<PaymentLink[]> {
+    return ((await this.merchant(merchantId)).links ?? []).map(({ open: _open, ...l }) => l);
+  }
+
+  async setLinkActive(merchantId: string, linkId: string, active: boolean): Promise<PaymentLink> {
+    const m = await this.merchant(merchantId);
+    const link = (m.links ?? []).find((l) => l.id === linkId);
+    if (!link) throw new EngineError("NOT_FOUND", "no such link");
+    const next = { ...link, active };
+    await this.store.putMerchant({ ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? next : l)) });
+    const { open: _open, ...shown } = next;
+    return shown;
+  }
+
+  /** Someone opened a link: the checkout to send them to. `visitor` is the address they came from, for pacing. */
+  async openLink(linkId: string, visitor: string): Promise<{ checkout_url: string }> {
+    if (typeof linkId !== "string" || !/^plinkt?_[A-Za-z0-9_-]{6,64}$/.test(linkId)) throw new EngineError("NOT_FOUND", "this link doesn't exist");
+    const owner = await this.store.getIdempotency(`link:${linkId}`);
+    if (!owner) throw new EngineError("NOT_FOUND", "this link doesn't exist");
+    this.limit(`link-visitor:${visitor}`, LINK_LIMITS.perVisitor);
+    let m = await this.merchant(owner.fingerprint);
+    const link = (m.links ?? []).find((l) => l.id === linkId);
+    if (!link || !link.active || m.pausedAt) throw new EngineError("NOT_FOUND", "this link is no longer active");
+    return this.oneAtATime(`link:${linkId}`, async () => {
+      m = await this.merchant(m.id);
+      const cur = (m.links ?? []).find((l) => l.id === linkId) as PaymentLink;
+      // An invoice reopens the checkout already made for it while that one can still be paid.
+      if (cur.once && cur.open) {
+        const prev = await this.store.getSession(cur.open.sessionId);
+        if (prev && ["paid", "converting", "forwarding", "settled", "held"].includes(prev.value.state)) throw new EngineError("SESSION_CLOSED", "this invoice is already paid");
+        if (prev && prev.value.state !== "expired" && prev.value.expiresAt > this.ports.clock.now()) return { checkout_url: this.sessionReply(prev.value, cur.open.token).checkout_url };
+      }
+      this.limit(`link:${linkId}`, LINK_LIMITS.perLink);
+      const { s, tok } = await this.startSession(m, cur.amountCents, cur.reference, { linkId });
+      const next: PaymentLink = { ...cur, opened: cur.opened + 1, ...(cur.once ? { open: { sessionId: s.id, token: tok.token } } : {}) };
+      await this.store.putMerchant({ ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? next : l)) });
+      return { checkout_url: this.sessionReply(s, tok.token).checkout_url };
+    });
   }
 
   private symbolOf(a: SettlementAddress): string {
@@ -842,10 +1076,11 @@ export class RecievrEngine {
     const m = (await this.store.getMerchant(s.merchantId)) as Merchant;
     const view: CheckoutView = {
       id: s.id,
-      merchant: { name: m.name, domain: m.domain },
+      merchant: { name: m.name, domain: m.domain, ...(m.settings?.networks ? { networks: m.settings.networks } : {}), ...(m.settings?.color ? { color: m.settings.color } : {}) },
       ...(this.cfg.siteUrl ? { poweredBy: `${this.cfg.siteUrl.replace(/\/+$/, "")}/?ref=${this.referralCode(m)}`, ...(m.receiptInvite !== false ? { receiptInvite: true } : {}) } : {}),
       reference: s.reference,
       amountCents: s.amountCents,
+      ...(s.baseCents !== undefined ? { feeCents: s.amountCents - s.baseCents } : {}),
       settlement: { symbol: s.settlementToken.symbol, chain: s.settlementToken.chain },
       state: s.state,
       expiresAt: s.expiresAt.toISOString(),
@@ -869,6 +1104,7 @@ export class RecievrEngine {
       const received = s.receivedCents ?? 0;
       view.short = { receivedCents: received, missingCents: Math.max(0, s.amountCents - received) };
     }
+    if (this.cfg.payerDetailsCents > 0 && s.amountCents >= this.cfg.payerDetailsCents) view.payerDetails = s.payer ? "given" : "needed";
     if (this.ports.receipts) view.receipts = true;
     if (s.receipt) view.receipt = { to: s.receipt.masked, status: s.receipt.sentAt ? "sent" : s.receipt.failedAt ? "failed" : s.receipt.queuedAt ? "queued" : "waiting" };
     return view;
@@ -888,12 +1124,14 @@ export class RecievrEngine {
     if (s.state !== "open" && s.state !== "awaiting_payment") throw new EngineError("SESSION_CLOSED", "this checkout can no longer change token");
     if (now >= s.expiresAt) throw new EngineError("SESSION_CLOSED", "this checkout has expired");
     if (s.deposits.length > 0 || s.routerEvents.length > 0) throw new EngineError("SESSION_CLOSED", "a payment has already been seen for this checkout");
+    if (this.cfg.payerDetailsCents > 0 && s.amountCents >= this.cfg.payerDetailsCents && !s.payer) throw new EngineError("QUOTE_REFUSED", "For a payment this size, add your name and country first.");
 
     const c = CHAINS[pick.chain];
     if (!c) throw new EngineError("INVALID_REQUEST", "unknown network");
     if (pick.mode === "wallet" && (!c.walletMode || !this.cfg.routers[pick.chain])) throw new EngineError("QUOTE_REFUSED", "Paying from a connected wallet isn't available on this network. Send to an address instead.");
     if (!isCheckoutChain(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This network isn't available for payments. Pick another one.");
     const m = (await this.store.getMerchant(s.merchantId)) as Merchant;
+    if (m.settings?.networks && !m.settings.networks.includes(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This shop doesn't take payments on this network. Pick another one.");
     // A wallet payment goes straight to the payout address in the customer's own transaction, so it waits out
     // a just-changed address exactly like a forwarder does. Paying to an address still works: that money is held.
     if (pick.mode === "wallet" && !canForwardTo(m.settlement, now)) throw new EngineError("QUOTE_REFUSED", "Paying from a connected wallet isn't available for this checkout right now. Send to an address instead.");
@@ -1117,6 +1355,24 @@ export class RecievrEngine {
    * Before the payment is final the address waits in the session; once it is
    * final (or straight away, if it already is) the receipt is queued.
    */
+  /** The customer's name and country, for payments at or above `payerDetailsCents`. */
+  async setPayer(clientToken: string, input: { name: string; country: string }): Promise<CheckoutView> {
+    const id = await this.sessionIdByToken(clientToken);
+    this.limit(`payer:${id}`, RECEIPT_LIMITS);
+    const name = String(input.name ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim();
+    const country = String(input.country ?? "").trim().toUpperCase();
+    if (name.length < 2 || name.length > 100 || !/\p{L}/u.test(name)) throw new EngineError("INVALID_REQUEST", "Enter your full name.");
+    if (!/^[A-Z]{2}$/.test(country)) throw new EngineError("INVALID_REQUEST", "Pick your country.");
+    if (this.cfg.blockedCountries.includes(country)) throw new EngineError("FORBIDDEN", "We can't take payments from this country.");
+    const s = await this.mutate(id, (s) => {
+      if (s.state !== "open" && s.state !== "awaiting_payment") throw new EngineError("SESSION_CLOSED", "This checkout can no longer change.");
+      if (s.deposits.length > 0 || s.routerEvents.length > 0) throw new EngineError("SESSION_CLOSED", "A payment has already been seen for this checkout.");
+      s.payer = { name, country, at: this.ports.clock.now().toISOString() };
+    });
+    if (!s) throw new EngineError("NOT_FOUND", "checkout not found");
+    return this.view(s);
+  }
+
   async requestReceipt(clientToken: string, input: { email: string; consent: boolean }): Promise<CheckoutView> {
     const id = await this.sessionIdByToken(clientToken);
     if (!this.ports.receipts) throw new EngineError("INVALID_REQUEST", "Emailed receipts aren't available for this payment.");
@@ -1880,7 +2136,7 @@ export class RecievrEngine {
       type,
       created: Math.floor(now.getTime() / 1000),
       livemode: this.cfg.livemode,
-      data: { session_id: s.id, reference: s.reference, amount_cents: s.amountCents, ...(s.tunnel ? { forwarder: this.forwarderOf(s) } : {}), ...data },
+      data: { session_id: s.id, reference: s.reference, amount_cents: s.amountCents, ...(s.baseCents !== undefined ? { price_cents: s.baseCents, customer_fee_cents: s.amountCents - s.baseCents } : {}), ...(s.linkId ? { payment_link_id: s.linkId } : {}), ...(s.tunnel ? { forwarder: this.forwarderOf(s) } : {}), ...data },
     };
     const out = this.pending.get(s);
     if (!out) throw new Error("events can only be raised while a session is being changed");
@@ -1898,29 +2154,9 @@ export class RecievrEngine {
       }
       const m = await this.store.getMerchant(o.merchantId);
       if (!m) continue;
-      const body = JSON.stringify(o.event);
-      let status = 0;
-      const check = checkWebhookUrl(m.webhookUrl, !this.cfg.livemode);
-      if (!check.ok) o.lastError = `url refused: ${check.reason}`;
-      else {
-        let ips: string[] = [];
-        try {
-          ips = await this.ports.resolver.resolve(check.url.hostname);
-        } catch {
-          ips = [];
-        }
-        if (!allPublic(ips)) o.lastError = "host resolves to a private or no address; not sent";
-        else {
-          const headers = {
-            "content-type": "application/json",
-            "user-agent": "Recievr-Webhooks/1",
-            "recievr-signature": signWebhook(m.webhookSecrets[0] as string, body, Math.floor(now.getTime() / 1000)),
-            "recievr-event-id": o.id,
-          };
-          status = await this.ports.webhooks.post(check.url, ips[0] as string, headers, body).catch(() => 0);
-          if (!isDelivered(status)) o.lastError = `status ${status}`;
-        }
-      }
+      const sent = await this.postWebhook(m, o.event, now);
+      const status = sent.status;
+      if (sent.error) o.lastError = sent.error;
       o.attempts++;
       if (isDelivered(status)) {
         o.status = "delivered";
@@ -1932,6 +2168,46 @@ export class RecievrEngine {
       }
       await this.store.updateOutbox(o);
     }
+  }
+
+  /** One signed delivery to the project's webhook address, with every check a real event gets. */
+  private async postWebhook(m: Merchant, event: WebhookEvent, now: Date): Promise<{ status: number; error: string | null }> {
+    const check = checkWebhookUrl(m.webhookUrl, !this.cfg.livemode);
+    if (!check.ok) return { status: 0, error: `url refused: ${check.reason}` };
+    let ips: string[] = [];
+    try {
+      ips = await this.ports.resolver.resolve(check.url.hostname);
+    } catch {
+      ips = [];
+    }
+    if (!allPublic(ips)) return { status: 0, error: "host resolves to a private or no address; not sent" };
+    const body = JSON.stringify(event);
+    const headers = {
+      "content-type": "application/json",
+      "user-agent": "Recievr-Webhooks/1",
+      "recievr-signature": signWebhook(m.webhookSecrets[0] as string, body, Math.floor(now.getTime() / 1000)),
+      "recievr-event-id": event.id,
+    };
+    const status = await this.ports.webhooks.post(check.url, ips[0] as string, headers, body).catch(() => 0);
+    return { status, error: isDelivered(status) ? null : `status ${status}` };
+  }
+
+  /**
+   * Sends one signed `webhook.test` event now, so a developer can check their endpoint and its signature check
+   * before any payment. It isn't queued or retried and carries no payment, so nothing can be fulfilled from it.
+   */
+  async sendTestWebhook(merchantId: string): Promise<WebhookTestResult> {
+    const m = await this.merchant(merchantId);
+    const now = this.ports.clock.now();
+    const event: WebhookEvent = { id: this.ports.random.id("evt"), type: "webhook.test", created: Math.floor(now.getTime() / 1000), livemode: this.cfg.livemode, data: { project_id: m.id, message: "This is a test from your Recievr dashboard. No payment is attached." } };
+    const started = Date.now();
+    const r = await this.postWebhook(m, event, now);
+    if (isDelivered(r.status)) {
+      // Read again so a change made while the test was on its way isn't overwritten, and only mark the address that was tested.
+      const fresh = await this.merchant(merchantId);
+      if (fresh.webhookUrl === m.webhookUrl) await this.store.putMerchant({ ...fresh, webhookCheckedAt: now });
+    }
+    return { delivered: isDelivered(r.status), status: r.status, error: r.error, eventId: event.id, ms: Date.now() - started };
   }
 
   /** Events for a merchant, newest last. For the merchant dashboard and tests. */

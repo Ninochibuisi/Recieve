@@ -123,6 +123,23 @@ export const CHAINS: Readonly<Record<ChainId, Chain>> = Object.freeze({
 
 export const CHAIN_IDS = Object.keys(CHAINS) as ChainId[];
 
+/** Where anyone can look a transaction up, by chain: the transaction hash goes on the end. For people checking a payment. */
+export const TX_EXPLORERS: Readonly<Record<ChainId, string>> = Object.freeze({
+  ethereum: "https://etherscan.io/tx/",
+  arbitrum: "https://arbiscan.io/tx/",
+  base: "https://basescan.org/tx/",
+  optimism: "https://optimistic.etherscan.io/tx/",
+  polygon: "https://polygonscan.com/tx/",
+  bsc: "https://bscscan.com/tx/",
+  avalanche: "https://snowtrace.io/tx/",
+  unichain: "https://uniscan.xyz/tx/",
+  tron: "https://tronscan.org/#/transaction/",
+  solana: "https://solscan.io/tx/",
+  bitcoin: "https://mempool.space/tx/",
+  litecoin: "https://litecoinspace.org/tx/",
+  dogecoin: "https://blockchair.com/dogecoin/transaction/",
+});
+
 /**
  * Networks customers may pay on. Each has years of operation without long
  * outages, withdrawals from the large exchanges, and deep dollar stablecoin

@@ -389,6 +389,7 @@ Every checkout event's `data` carries `session_id`, `reference` and `amount_cent
 | `payout.sent`, `payout.failed` | A payout you created was sent or failed | |
 | `balance.credited` | A top-up reached your balance | |
 | `project.payout_address_changed`, `project.payout_destination_added`, `project.api_key_created`, `project.api_key_revoked` | Security alerts about your project. Treat any you didn't expect as a takeover attempt | |
+| `webhook.test` | Someone pressed Send test event in the dashboard. Signed like any other event; never queued or retried, and carries no payment, so never fulfil anything from it | `message` |
 
 ### Verifying a webhook
 
@@ -571,7 +572,7 @@ All settings start with `RECIEVR_`. The full annotated list is `services/recievr
 | `RECIEVR_ADMIN_DIST` | Where the built dashboard lives |
 | `RECIEVR_SMTP_URL`, `RECIEVR_ALERT_FROM` | Sign-in and change alerts by email |
 | `RECIEVR_ALERT_PUSH_URL` | Every owner alert to your phone too: `https://ntfy.sh/<topic>` (or `ntfy+https://<your server>/<topic>`), `https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>`, or a chat webhook |
-| `RECIEVR_APP_ORIGIN`, `RECIEVR_APP_PORT`, `RECIEVR_APP_SMTP_URL`, `RECIEVR_APP_MAIL_FROM` | Merchant sign-up dashboard (sandbox server only) |
+| `RECIEVR_APP_ORIGIN`, `RECIEVR_APP_PORT`, `RECIEVR_APP_SMTP_URL`, `RECIEVR_APP_MAIL_FROM`, `RECIEVR_APP_OTHER_URL` | Merchant dashboard: the test one on the sandbox server, the live one (business review first) on the live server; `RECIEVR_APP_OTHER_URL` is the other one, for the Test / Live switch |
 
 ### Recievr server: sandbox, gateway and backups
 

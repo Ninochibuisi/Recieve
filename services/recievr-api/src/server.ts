@@ -53,6 +53,11 @@ export type ServerDeps = {
    * don't exist at all.
    */
   sandbox?: SandboxSimulator;
+  /**
+   * Blocked countries for customers, read from the edge's country header (for example cf-ipcountry).
+   * Without a header name nothing is read, and the country the customer gives is still checked.
+   */
+  geo?: { header: string; blocked: readonly string[] };
 };
 
 /** What the customer's wallet sends: exact allowances first (never unlimited), then the payment. */
@@ -192,6 +197,10 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       return reply.code(429).send({ error: { code: "RATE_LIMITED", message: "too many requests" } });
     }
     const origin = req.headers.origin;
+    if (checkoutRoute(req.url) && deps.geo) {
+      const c = String(req.headers[deps.geo.header] ?? "").toUpperCase();
+      if (c && deps.geo.blocked.includes(c)) return reply.code(451).send({ error: { code: "FORBIDDEN", message: "Payments aren't available in your region." } });
+    }
     if (checkoutRoute(req.url)) {
       if (origin === deps.checkoutOrigin) {
         reply.header("access-control-allow-origin", origin);
@@ -323,9 +332,21 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     return cached.options;
   };
 
+  // A payment link or invoice: straight to its checkout. Anything wrong is a short page in plain words.
+  app.get("/l/:id", { schema: { params: S.obj({ id: { type: "string", maxLength: 80 } }, ["id"]) } }, async (req, reply) => {
+    try {
+      const r = await deps.engine.openLink((req.params as { id: string }).id, req.ip);
+      return reply.code(303).header("cache-control", "no-store").redirect(r.checkout_url, 303);
+    } catch (e) {
+      const msg = e instanceof EngineError && e.code === "SESSION_CLOSED" ? "This invoice is already paid." : e instanceof EngineError && e.code === "RATE_LIMITED" ? "Too many tries. Wait a little and open the link again." : "This payment link isn't active. Ask the shop for a new one.";
+      return reply.code(e instanceof EngineError && e.code === "RATE_LIMITED" ? 429 : 404).header("cache-control", "no-store").type("text/html; charset=utf-8").send(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Payment link</title><p>${msg}</p>`);
+    }
+  });
+
   app.get("/v1/checkout", async (req) => {
     const v = await deps.engine.checkout(checkoutToken(req));
-    const options = currentOptions();
+    const allowed = v.merchant.networks;
+    const options = allowed ? currentOptions().filter((o) => allowed.includes(o.chain)) : currentOptions();
     const networks = [...new Set(options.map((o) => o.chain))].map((id) => ({ id, name: CHAINS[id].name, walletMode: deps.walletChains.includes(id), fee: FEE_LEVEL[id], etaSeconds: etaSeconds(id, confirmationsFor(id, v.amountCents)) }));
     return {
       id: v.id,
@@ -333,6 +354,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       merchantDomain: v.merchant.domain,
       reference: v.reference,
       amountCents: v.amountCents,
+      ...(v.feeCents !== undefined ? { feeCents: v.feeCents } : {}),
       settlement: { symbol: v.settlement.symbol, chainName: CHAINS[v.settlement.chain].name },
       networks,
       options,
@@ -343,7 +365,15 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       ...(v.poweredBy && v.receiptInvite ? { receiptInvite: true } : {}),
       // Emailed receipts: offered with the exact promise the customer agrees to.
       ...(v.receipts ? { receipts: { consent: RECEIPT_CONSENT, ...(v.receipt ? { requested: v.receipt } : {}) } } : {}),
+      ...(v.payerDetails ? { payerDetails: v.payerDetails } : {}),
+      ...(v.merchant.color ? { brandColor: v.merchant.color } : {}),
     };
+  });
+
+  app.post("/v1/checkout/payer", { schema: { body: S.obj({ name: { type: "string", minLength: 1, maxLength: 100 }, country: { type: "string", minLength: 2, maxLength: 2 } }, ["name", "country"]) } }, async (req) => {
+    const b = req.body as { name: string; country: string };
+    const v = await deps.engine.setPayer(checkoutToken(req), b);
+    return { payerDetails: v.payerDetails ?? "given" };
   });
 
   app.post("/v1/checkout/quote", { schema: { body: S.obj({ option_id: { type: "string", maxLength: 120 }, mode: { type: "string", enum: ["wallet", "deposit"] } }, ["option_id", "mode"]) } }, async (req) => {

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CHAINS, NATIVE, verifyWebhook, type ChainId } from "@recievr/core";
-import { EngineError, toleranceFor } from "../src/index.js";
+import { EngineError, toleranceFor, withFee } from "../src/index.js";
+import { FEE_BPS, FEE_MIN_CENTS, feeCents } from "@recievr/core";
 import { DEPOSIT_TRON, HOT_ARB, MERCHANT_ADDR, deposit, ethArb, newCheckout, routerEvent, usdcArb, usdtTron, world } from "./helpers.js";
 
 /* ---------- merchant onboarding and API ---------- */
@@ -35,6 +36,38 @@ test("launch limits hold when many checkouts arrive at the same moment", async (
   assert.equal(made, 2, `the day's $10,000 allows two $5,000 checkouts, not ${made}`);
 });
 
+test("business limits: replace the launch limits and count the month across every project of the business", async () => {
+  const w = await world({ limits: { max: 500_000, daily: 1_000_000 } });
+  const second = await w.engine.registerMerchant({ name: "Y", domain: "y.example", allowedOrigins: ["https://y.example"], webhookUrl: "https://y.example/h", settlement: { chain: "arbitrum", symbol: "USDC", address: MERCHANT_ADDR } });
+  const ids = [w.reg.merchant.id, second.merchant.id];
+  await w.engine.setBusinessLimits(ids, { perCheckoutCents: 100_000, monthlyCents: 500_000 });
+  const make = (key: string, cents: number, n: string) => w.engine.createSession(key, { amount_cents: cents, reference: n }, `biz-${n}-0000`);
+  await assert.rejects(make(w.reg.apiKey, 100_001, "big"), /at most \$1,000 at this business's verification level/);
+  for (let i = 0; i < 3; i++) await make(w.reg.apiKey, 100_000, `a${i}`);
+  await make(second.apiKey, 100_000, "b0");
+  // the other project's checkouts count too
+  await assert.rejects(make(second.apiKey, 100_000 + 1, "b1"), /at most/);
+  await make(second.apiKey, 100_000, "b2");
+  await assert.rejects(make(w.reg.apiKey, 100, "over"), /\$5,000 in checkouts over 30 days.*\$0 is left/);
+  assert.deepEqual(await w.engine.limitUsage(second.merchant.id), { perCheckoutCents: 100_000, totalCents: 500_000, usedCents: 500_000, window: "month" });
+  w.advance(30 * 86_400_000 + 1);
+  await make(second.apiKey, 100_000, "later");
+  // raising the level lifts both; taking the limits off brings the launch limits back
+  await w.engine.setBusinessLimits(ids, { perCheckoutCents: 1_000_000, monthlyCents: 5_000_000 });
+  await make(w.reg.apiKey, 900_000, "raised");
+  await w.engine.setBusinessLimits(ids, null);
+  await assert.rejects(make(w.reg.apiKey, 500_001, "off"), /for now/);
+});
+
+test("business limits hold when many checkouts arrive at once across two projects", async () => {
+  const w = await world();
+  const second = await w.engine.registerMerchant({ name: "Y", domain: "y.example", allowedOrigins: ["https://y.example"], webhookUrl: "https://y.example/h", settlement: { chain: "arbitrum", symbol: "USDC", address: MERCHANT_ADDR } });
+  await w.engine.setBusinessLimits([w.reg.merchant.id, second.merchant.id], { monthlyCents: 1_000_000 });
+  const keys = [w.reg.apiKey, second.apiKey];
+  const all = await Promise.allSettled(Array.from({ length: 10 }, (_, i) => w.engine.createSession(keys[i % 2] as string, { amount_cents: 500_000, reference: `brace-${i}` }, `brace-${i}-0000`)));
+  assert.equal(all.filter((r) => r.status === "fulfilled").length, 2);
+});
+
 test("sessions need a valid key, are idempotent and rate limited", async () => {
   const w = await world();
   await assert.rejects(() => w.engine.createSession("rcsk_test_AAAAAAAAAAAA_" + "a".repeat(43), { amount_cents: 100, reference: "x" }, "idem-00001"), EngineError);
@@ -62,6 +95,77 @@ test("the checkout link carries its token in the fragment, which browsers never 
   const view = (await w.engine.checkout(s.client_token));
   assert.equal(view.merchant.domain, "northwind.example");
   assert.equal(view.state, "open");
+});
+
+test("checkout settings: networks a shop takes, how long a checkout stays open, its colour", async () => {
+  const w = await world({ aged: true });
+  const id = w.reg.merchant.id;
+  await assert.rejects(w.engine.updateMerchant(id, { settings: { networks: [] } }), /at least one network/);
+  await assert.rejects(w.engine.updateMerchant(id, { settings: { networks: ["nowhere" as ChainId] } }), /at least one network/);
+  await assert.rejects(w.engine.updateMerchant(id, { settings: { checkoutMinutes: 5 } }), /15 to 1440 minutes/);
+  await assert.rejects(w.engine.updateMerchant(id, { settings: { color: "red;}" } }), /hex code/);
+  await w.engine.updateMerchant(id, { settings: { networks: ["tron"], checkoutMinutes: 30, color: "#1A6CFF" } });
+  const s = await newCheckout(w);
+  const v = await w.engine.checkout(s.client_token);
+  assert.deepEqual(v.merchant.networks, ["tron"]);
+  assert.equal(v.merchant.color, "#1a6cff");
+  assert.equal(Date.parse(s.expires_at) - Date.parse(v.expiresAt) === 0 ? Date.parse(s.expires_at) : 0, Date.parse(v.expiresAt));
+  assert.ok(Math.abs(Date.parse(s.expires_at) - (w.engine as unknown as { ports: { clock: { now(): Date } } }).ports.clock.now().getTime() - 30 * 60_000) < 1000);
+  await assert.rejects(w.engine.quote(s.client_token, { chain: "arbitrum", token: NATIVE, mode: "wallet" }), /doesn't take payments on this network/);
+  // back to every network
+  await w.engine.updateMerchant(id, { settings: {} });
+  await w.engine.quote(s.client_token, { chain: "arbitrum", token: NATIVE, mode: "wallet" });
+});
+
+test("customer pays the fee: the checkout asks for price plus fee, and the business still gets its full price", async () => {
+  for (let base = 100; base < 200_000; base += 37) {
+    const g = withFee(base, FEE_BPS, FEE_MIN_CENTS);
+    assert.ok(g - feeCents(g, FEE_BPS, FEE_MIN_CENTS) >= base, `${base}: never short`);
+    assert.ok(g - 1 - feeCents(g - 1, FEE_BPS, FEE_MIN_CENTS) < base, `${base}: never more than needed`);
+  }
+  const w = await world();
+  await w.engine.updateMerchant(w.reg.merchant.id, { settings: { customerPaysFee: true } });
+  const s = await w.engine.createSession(w.reg.apiKey, { amount_cents: 10_000, reference: "fee-1" }, "fee-payer-0001");
+  assert.equal(s.amount_cents, 10_101);
+  assert.equal(s.fee_cents, 101);
+  const v = await w.engine.checkout(s.client_token);
+  assert.equal(v.amountCents, 10_101);
+  assert.equal(v.feeCents, 101);
+  // off again: the price is the price
+  await w.engine.updateMerchant(w.reg.merchant.id, { settings: {} });
+  const plain = await w.engine.createSession(w.reg.apiKey, { amount_cents: 10_000, reference: "fee-2" }, "fee-payer-0002");
+  assert.equal(plain.amount_cents, 10_000);
+  assert.equal(plain.fee_cents, undefined);
+});
+
+test("payment links: each visit its own checkout; an invoice reopens one checkout until it's paid; visitors are paced", async () => {
+  const w = await world();
+  const id = w.reg.merchant.id;
+  await assert.rejects(w.engine.createLink(id, { amountCents: 50, label: "Tiny" }), /from 100/);
+  await assert.rejects(w.engine.createLink(id, { amountCents: 2_500, label: "  " }), /name/);
+  const link = await w.engine.createLink(id, { amountCents: 2_500, label: "Studio tote bag" });
+  const a = await w.engine.openLink(link.id, "1.1.1.1");
+  const b = await w.engine.openLink(link.id, "1.1.1.2");
+  assert.notEqual(a.checkout_url, b.checkout_url, "a reusable link makes a checkout per visit");
+  const va = await w.engine.checkout(a.checkout_url.split("#")[1] as string);
+  assert.equal(va.amountCents, 2_500);
+  assert.equal(va.reference, "Studio tote bag");
+
+  const inv = await w.engine.createLink(id, { amountCents: 120_000, label: "Invoice 2026-014", reference: "inv-2026-014", once: true });
+  const first = await w.engine.openLink(inv.id, "2.2.2.2");
+  assert.equal((await w.engine.openLink(inv.id, "2.2.2.3")).checkout_url, first.checkout_url, "an invoice reopens its checkout");
+  w.advance(3 * 3600_000);
+  const later = await w.engine.openLink(inv.id, "2.2.2.4");
+  assert.notEqual(later.checkout_url, first.checkout_url, "once it runs out, a fresh one");
+
+  // turned off, unknown, or opened too often from one address
+  await w.engine.setLinkActive(id, link.id, false);
+  await assert.rejects(w.engine.openLink(link.id, "1.1.1.1"), /no longer active/);
+  await assert.rejects(w.engine.openLink("plink_doesnotexist", "1.1.1.1"), /doesn't exist/);
+  await w.engine.setLinkActive(id, link.id, true);
+  const tries = await Promise.allSettled(Array.from({ length: 15 }, () => w.engine.openLink(link.id, "9.9.9.9")));
+  assert.equal(tries.filter((t) => t.status === "fulfilled").length, 10);
+  assert.ok(!("open" in ((await w.engine.links(id)).find((l) => l.id === inv.id) as object)), "an invoice's checkout token is never listed");
 });
 
 /* ---------- wallet mode, end to end ---------- */
