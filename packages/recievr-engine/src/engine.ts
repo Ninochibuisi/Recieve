@@ -299,8 +299,12 @@ export type Merchant = {
   /** Shown to customers on the checkout so they can see who they are paying. */
   domain: string;
   webhookUrl: string;
-  /** Newest first. Deliveries are signed with the first. */
+  /** Newest first. Deliveries are signed with the first, and also with the second for a day after a change. */
   webhookSecrets: string[];
+  /** When the signing secret last changed. */
+  webhookSecretChangedAt?: Date;
+  /** The event types this project wants. Unset means every type. */
+  webhookEvents?: WebhookEventType[];
   allowedOrigins: string[];
   settlement: SettlementAddress;
   /** When set, each payment settles to a fresh address derived from this xpub (privacy). */
@@ -706,12 +710,45 @@ export class RecievrEngine {
     this.cfg.onEvent?.(m.id, type, event.data);
   }
 
-  /** New webhook secret first; the previous one keeps verifying for the overlap so nothing is dropped. */
+  /**
+   * New webhook secret first. For WEBHOOK_SECRET_OVERLAP_MS every delivery carries a signature from
+   * both, so a server still on the old secret keeps accepting events while it's updated.
+   */
   async rotateWebhookSecret(merchantId: string): Promise<string> {
     const m = await this.merchant(merchantId);
     const secret = newWebhookSecret();
-    await this.store.putMerchant({ ...m, webhookSecrets: [secret, ...m.webhookSecrets].slice(0, 2) });
+    await this.store.putMerchant({ ...m, webhookSecrets: [secret, ...m.webhookSecrets].slice(0, 2), webhookSecretChangedAt: this.ports.clock.now() });
     return secret;
+  }
+
+  /** Which event types reach the project's webhook. An empty or full list means every type. */
+  async setWebhookEvents(merchantId: string, types: string[]): Promise<Merchant> {
+    const m = await this.merchant(merchantId);
+    const picked = [...new Set(types)];
+    if (picked.some((t) => !SUBSCRIBABLE_EVENTS.includes(t as WebhookEventType))) throw new EngineError("INVALID_REQUEST", "unknown event type");
+    if (!picked.length) throw new EngineError("INVALID_REQUEST", "pick at least one event");
+    const next: Merchant = { ...m };
+    if (picked.length === SUBSCRIBABLE_EVENTS.length) delete next.webhookEvents;
+    else next.webhookEvents = SUBSCRIBABLE_EVENTS.filter((t) => picked.includes(t));
+    await this.store.putMerchant(next);
+    return next;
+  }
+
+  /**
+   * A made-up event of one type, signed and sent like a real one, so a developer can test each
+   * handler. Test mode only: a sample "paid" event must never reach a live server, which could
+   * act on it. Every sample carries `"sample": true` and ids that start with sample_.
+   */
+  async sendSampleWebhook(merchantId: string, type: string): Promise<WebhookTestResult> {
+    if (this.cfg.livemode) throw new EngineError("FORBIDDEN", "sample events are sent from test mode only");
+    if (!SUBSCRIBABLE_EVENTS.includes(type as WebhookEventType)) throw new EngineError("INVALID_REQUEST", "unknown event type");
+    const m = await this.merchant(merchantId);
+    const now = this.ports.clock.now();
+    const event: WebhookEvent = { id: this.ports.random.id("evt"), type: type as WebhookEventType, created: Math.floor(now.getTime() / 1000), livemode: false, data: { project_id: m.id, sample: true, ...sampleData(type as WebhookEventType) } };
+    const started = Date.now();
+    const r = await this.postWebhook(m, event, now);
+    await this.store.appendOutbox([{ id: event.id, merchantId: m.id, event, attempts: 1, nextAt: now, status: isDelivered(r.status) ? "delivered" : "dead", sample: true, ...(r.error ? { lastError: r.error } : {}) }]);
+    return { delivered: isDelivered(r.status), status: r.status, error: r.error, eventId: event.id, ms: Date.now() - started };
   }
 
   async setPaused(merchantId: string, paused: boolean): Promise<Merchant> {
@@ -806,7 +843,7 @@ export class RecievrEngine {
   async redeliver(merchantId: string, eventId: string): Promise<void> {
     const o = (await this.store.outboxFor(merchantId)).find((x) => x.id === eventId && !x.receipt);
     if (!o) throw new EngineError("NOT_FOUND", "no such event");
-    await this.store.updateOutbox({ ...o, status: "pending", nextAt: this.ports.clock.now() });
+    await this.store.updateOutbox({ ...o, status: "pending", nextAt: this.ports.clock.now(), manual: true });
   }
 
   /**
@@ -2179,6 +2216,11 @@ export class RecievrEngine {
       }
       const m = await this.store.getMerchant(o.merchantId);
       if (!m) continue;
+      if (m.webhookEvents && !o.manual && !m.webhookEvents.includes(o.event.type) && o.event.type !== "webhook.test") {
+        o.status = "skipped";
+        await this.store.updateOutbox(o);
+        continue;
+      }
       const sent = await this.postWebhook(m, o.event, now);
       const status = sent.status;
       if (sent.error) o.lastError = sent.error;
@@ -2210,7 +2252,7 @@ export class RecievrEngine {
     const headers = {
       "content-type": "application/json",
       "user-agent": "Recievr-Webhooks/1",
-      "recievr-signature": signWebhook(m.webhookSecrets[0] as string, body, Math.floor(now.getTime() / 1000)),
+      "recievr-signature": webhookSignature(m, body, now),
       "recievr-event-id": event.id,
     };
     const status = await this.ports.webhooks.post(check.url, ips[0] as string, headers, body).catch(() => 0);
@@ -2289,4 +2331,73 @@ function countedAmount(s: Session, q: SessionQuote, r: DepositEvaluation): bigin
     sum += d.amount;
   }
   return sum;
+}
+
+/** Every event type a project can turn on or off. The dashboard's test ping is always sent. */
+export const SUBSCRIBABLE_EVENTS: readonly WebhookEventType[] = [
+  "checkout.session.completed",
+  "checkout.session.payment_detected",
+  "checkout.session.underpaid",
+  "checkout.session.expired",
+  "checkout.session.held",
+  "checkout.session.refund_due",
+  "checkout.session.issue_reported",
+  "payout.settled",
+  "payout.sent",
+  "payout.failed",
+  "balance.credited",
+  "project.payout_address_changed",
+  "project.payout_destination_added",
+  "project.api_key_created",
+  "project.api_key_revoked",
+];
+
+/** Signs with the newest secret, and with the one before it for a day after a change. */
+export const WEBHOOK_SECRET_OVERLAP_MS = 24 * 3_600_000;
+function webhookSignature(m: Merchant, body: string, now: Date): string {
+  const t = Math.floor(now.getTime() / 1000);
+  const first = signWebhook(m.webhookSecrets[0] as string, body, t);
+  const old = m.webhookSecrets[1];
+  if (!old || !m.webhookSecretChangedAt || now.getTime() - new Date(m.webhookSecretChangedAt).getTime() > WEBHOOK_SECRET_OVERLAP_MS) return first;
+  return `${first},v1=${signWebhook(old, body, t).split(",v1=")[1]}`;
+}
+
+/** The shape of a real event of each type, with made-up values that can't match a real order. */
+function sampleData(type: WebhookEventType): Record<string, unknown> {
+  const session = { session_id: "sample_sess_0001", reference: "sample-order-0001", amount_cents: 4900 };
+  const tx = "0x" + "0".repeat(64);
+  switch (type) {
+    case "checkout.session.completed":
+      return { ...session, mode: "deposit", tx_hash: tx, received_cents: 4900, overpaid_cents: 0 };
+    case "checkout.session.payment_detected":
+      return { ...session, mode: "deposit", confirmations_needed: 12 };
+    case "checkout.session.underpaid":
+      return { ...session, received_cents: 4000, shortfall_cents: 900 };
+    case "checkout.session.expired":
+      return session;
+    case "checkout.session.held":
+      return { ...session, reason: "screening" };
+    case "checkout.session.refund_due":
+      return { ...session, tx_hash: tx, reason: "duplicate_payment" };
+    case "checkout.session.issue_reported":
+      return { ...session, report_id: "sample_rep_0001", category: "paid_not_confirmed", outcome: "escalated" };
+    case "payout.settled":
+      return { ...session, chain: "base", to: "0x" + "0".repeat(40), amount: "4851000", fee: "49000", tx_hash: tx };
+    case "payout.sent":
+      return { payout_id: "sample_po_0001", chain: "base", to: "0x" + "0".repeat(40), amount: "100000000", symbol: "USDC", tx_hash: tx, reference: "sample-payout-0001" };
+    case "payout.failed":
+      return { payout_id: "sample_po_0001", reason: "the payout could not be sent; the amount is back in your balance", reference: "sample-payout-0001" };
+    case "balance.credited":
+      return { chain: "base", symbol: "USDC", amount: "100000000", tx_hash: tx };
+    case "project.payout_address_changed":
+      return { chain: "base", previous_address: "0x" + "0".repeat(40), new_address: "0x" + "1".repeat(40), usable_from: new Date(0).toISOString() };
+    case "project.payout_destination_added":
+      return { destination_id: "sample_dest_0001", chain: "base", symbol: "USDC", address: "0x" + "0".repeat(40), label: "Sample", usable_from: new Date(0).toISOString() };
+    case "project.api_key_created":
+      return { key_id: "sample000001", label: "Sample key", scopes: ["sessions:read"] };
+    case "project.api_key_revoked":
+      return { key_id: "sample000001", label: "Sample key" };
+    default:
+      return {};
+  }
 }

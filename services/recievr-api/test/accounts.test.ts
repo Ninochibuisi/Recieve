@@ -1097,3 +1097,37 @@ test("API request log and limited keys: calls show up without bodies or keys, a 
   const after = await t.h.app.inject({ method: "GET", url: `/v1/sessions/${(ok.json() as { id: string }).id}`, headers: { authorization: `Bearer ${limited.key}` } });
   assert.equal(after.statusCode, 401);
 });
+
+test("webhook settings: pick the updates, a sample of each in test mode only, a new signing secret with a passkey touch", async () => {
+  const t = await setup();
+  const owner = await t.signup("ada@northwind.example");
+  const p = await t.newProject(owner);
+  const base = `/app/api/orgs/${owner.org}/projects/${p.project.id}/webhook`;
+  assert.equal((await t.post(`${base}/events`, { events: ["checkout.session.completed"] }, owner.cookie)).statusCode, 400, "no proof, no change");
+  const saved = await t.post(`${base}/events`, { events: ["checkout.session.completed", "payout.sent"], proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
+  assert.equal(saved.statusCode, 200);
+  assert.deepEqual(saved.json().project.webhookEvents, ["checkout.session.completed", "payout.sent"]);
+  const sample = await t.post(`${base}/sample`, { type: "checkout.session.underpaid" }, owner.cookie);
+  assert.equal(sample.statusCode, 200);
+  assert.equal(sample.json().delivered, true);
+  assert.equal((await t.post(`${base}/sample`, { type: "webhook.test" }, owner.cookie)).statusCode, 400);
+  const log = (await t.get(`/app/api/orgs/${owner.org}/projects/${p.project.id}/webhooks`, owner.cookie)).json().deliveries as { type: string; sample: boolean }[];
+  assert.deepEqual([log[0]!.type, log[0]!.sample], ["checkout.session.underpaid", true]);
+  assert.equal((await t.post(`${base}/secret`, {}, owner.cookie)).statusCode, 400);
+  const sec = await t.post(`${base}/secret`, { proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
+  assert.match(sec.json().webhookSecret, /^whsec_/);
+  assert.ok(sec.json().project.webhookSecretChangedAt);
+  const other = await t.signup("eve@other.example");
+  assert.equal((await t.post(`/app/api/orgs/${other.org}/projects/${p.project.id}/webhook/sample`, { type: "payout.sent" }, other.cookie)).statusCode, 404);
+});
+
+test("webhook samples are refused on the live server, so a made-up payment never reaches a live shop", async () => {
+  const t = await setup("live");
+  const owner = await t.signup("ada@northwind.example");
+  const made = await t.post(`/app/api/orgs/${owner.org}/projects`, { name: "Northwind", domain: "northwind.example", webhookUrl: "https://northwind.example/hooks", allowedOrigins: ["https://northwind.example"], chain: "arbitrum", symbol: "USDC", address: ADDR, singleAddress: true, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
+  assert.equal(made.statusCode, 201, made.body);
+  const p = made.json() as { project: { id: string } };
+  const r = await t.post(`/app/api/orgs/${owner.org}/projects/${p.project.id}/webhook/sample`, { type: "checkout.session.completed" }, owner.cookie);
+  assert.equal(r.statusCode, 403);
+  assert.match(r.body, /test mode only/);
+});

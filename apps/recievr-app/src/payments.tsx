@@ -188,7 +188,7 @@ const EVENT_WORDS: Record<string, string> = {
   pipeline_failed: "Stopped; a person is looking at it",
   settled_direct: "Paid straight to your wallet",
 };
-const UPDATE_WORDS: Record<string, string> = { pending: "Sending", delivered: "Delivered", dead: "Failed" };
+const UPDATE_WORDS: Record<string, string> = { pending: "Sending", delivered: "Delivered", dead: "Failed", skipped: "Not sent, turned off" };
 
 const short = (v: string) => (v.length > 20 ? `${v.slice(0, 10)}…${v.slice(-8)}` : v);
 

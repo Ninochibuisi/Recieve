@@ -42,11 +42,13 @@ export type Project = {
   paused: boolean;
   useCase: UseCase | null;
   webhookCheckedAt: string | null;
+  webhookEvents: string[] | null;
+  webhookSecretChangedAt: string | null;
   createdAt: string | null;
   settings: { networks: string[] | null; checkoutMinutes: number | null; color: string | null; customerPaysFee: boolean };
 };
 export type ApiRequest = { id: string; at: string; method: string; path: string; status: number; ms: number; key: { kind: "secret" | "restricted"; keyId: string }; requestId: string };
-export type Delivery = { id: string; type: string; sessionId: string | null; createdAt: string; status: "pending" | "delivered" | "dead"; attempts: number; nextAt: string | null; problem: string | null };
+export type Delivery = { id: string; type: string; sessionId: string | null; createdAt: string; status: "pending" | "delivered" | "dead" | "skipped"; attempts: number; sample: boolean; nextAt: string | null; problem: string | null };
 export type PayLink = { id: string; url: string; amountCents: number; label: string; reference: string; once: boolean; active: boolean; createdAt: string; opened: number };
 export type UseCase = "store" | "invoices" | "subscriptions" | "donations" | "platform" | "custom";
 export type ProjectDetail = {
@@ -82,7 +84,7 @@ export type PaymentRecord = {
   duplicates: Tx[];
   payer: { name: string; country: string; at: string } | null;
   history: { at: string; event: string; state: string }[];
-  webhooks: { id: string; type: string; createdAt: string; status: "pending" | "delivered" | "dead"; attempts: number }[];
+  webhooks: { id: string; type: string; createdAt: string; status: "pending" | "delivered" | "dead" | "skipped"; attempts: number }[];
 };
 export type Member = { id: string; email: string; role: Role; addedAt: string };
 export type NewProject = { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: string; symbol: string; address: string; referralCode?: string; useCase?: UseCase; settlementXpub?: string; singleAddress?: boolean };
@@ -248,5 +250,8 @@ export const api = {
   rotateKey: (org: string, id: string, proof: string) => call<{ apiKey: string }>("POST", `/orgs/${org}/projects/${id}/rotate-key`, { proof }),
   newRestrictedKey: (org: string, id: string, label: string, scopes: string[], proof: string) => call<{ key: string; key_id: string; scopes: string[] }>("POST", `/orgs/${org}/projects/${id}/restricted-keys`, { label, scopes, proof }),
   revokeRestrictedKey: (org: string, id: string, keyId: string, proof: string) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/restricted-keys/revoke`, { keyId, proof }),
+  setWebhookEvents: (org: string, id: string, events: string[], proof: string) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/webhook/events`, { events, proof }),
+  sampleWebhook: (org: string, id: string, type: string) => call<{ delivered: boolean; status: number; problem: string | null; eventId: string; ms: number }>("POST", `/orgs/${org}/projects/${id}/webhook/sample`, { type }),
+  newWebhookSecret: (org: string, id: string, proof: string) => call<{ webhookSecret: string; project: Project }>("POST", `/orgs/${org}/projects/${id}/webhook/secret`, { proof }),
   requests: (org: string, id: string) => call<{ requests: ApiRequest[] }>("GET", `/orgs/${org}/projects/${id}/requests`),
 };

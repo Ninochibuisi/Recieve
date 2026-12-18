@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CHAINS, NATIVE, verifyWebhook, type ChainId } from "@recievr/core";
-import { EngineError, toleranceFor, withFee } from "../src/index.js";
+import { EngineError, SUBSCRIBABLE_EVENTS, toleranceFor, withFee } from "../src/index.js";
 import { FEE_BPS, FEE_MIN_CENTS, feeCents } from "@recievr/core";
 import { DEPOSIT_TRON, HOT_ARB, MERCHANT_ADDR, deposit, ethArb, newCheckout, routerEvent, usdcArb, usdtTron, world } from "./helpers.js";
 
@@ -491,4 +491,54 @@ test("a checkout where nobody picked a coin still tells the merchant it expired"
   await w.engine.tick();
   assert.equal((await w.engine.checkout(s.client_token)).state, "expired");
   assert.deepEqual(w.sent.map((h) => JSON.parse(h.body).type), ["checkout.session.expired"]);
+});
+
+/* ---------- webhook settings ---------- */
+
+test("webhook settings: turned-off types are skipped but can be sent by hand; a new secret overlaps the old for a day", async () => {
+  const w = await world();
+  const id = w.reg.merchant.id;
+  await assert.rejects(w.engine.setWebhookEvents(id, []), /at least one/);
+  await assert.rejects(w.engine.setWebhookEvents(id, ["checkout.session.completed", "nope"]), /unknown/);
+  const m = await w.engine.setWebhookEvents(id, ["checkout.session.completed"]);
+  assert.deepEqual(m.webhookEvents, ["checkout.session.completed"]);
+  await w.engine.issueRestrictedKey(id, { label: "x", scopes: ["sessions:read"] });
+  await w.engine.tick();
+  assert.equal(w.sent.length, 0, "a key event is off, so nothing is sent");
+  const skipped = (await w.engine.webhookDeliveries(id))[0]!;
+  assert.equal(skipped.status, "skipped");
+  await w.engine.redeliver(id, skipped.id);
+  await w.engine.tick();
+  assert.equal(w.sent.length, 1, "sent again by hand goes even when turned off");
+
+  const old = w.reg.webhookSecret;
+  const fresh = await w.engine.rotateWebhookSecret(id);
+  await w.engine.redeliver(id, skipped.id);
+  await w.engine.tick();
+  const h = w.sent[1]!;
+  const now = Math.floor(w.now().getTime() / 1000);
+  assert.ok(verifyWebhook([old], h.headers["recievr-signature"]!, h.body, now).ok, "a server still on the old secret accepts it");
+  assert.ok(verifyWebhook([fresh], h.headers["recievr-signature"]!, h.body, now).ok, "and so does one on the new secret");
+  w.advance(25 * 3_600_000);
+  await w.engine.redeliver(id, skipped.id);
+  await w.engine.tick();
+  const later = w.sent[2]!;
+  const t2 = Math.floor(w.now().getTime() / 1000);
+  assert.equal(verifyWebhook([old], later.headers["recievr-signature"]!, later.body, t2).ok, false, "after a day only the new secret signs");
+  assert.ok(verifyWebhook([fresh], later.headers["recievr-signature"]!, later.body, t2).ok);
+
+  assert.equal((await w.engine.setWebhookEvents(id, [...SUBSCRIBABLE_EVENTS])).webhookEvents, undefined, "every type ticked is the same as all");
+});
+
+test("sample events: one of each type, marked as samples, refused on the live server", async () => {
+  const w = await world();
+  const r = await w.engine.sendSampleWebhook(w.reg.merchant.id, "checkout.session.completed");
+  assert.equal(r.delivered, true);
+  const body = JSON.parse(w.sent[0]!.body);
+  assert.equal(body.type, "checkout.session.completed");
+  assert.equal(body.data.sample, true);
+  assert.match(body.data.session_id, /^sample_/);
+  assert.ok(verifyWebhook([w.reg.webhookSecret], w.sent[0]!.headers["recievr-signature"]!, w.sent[0]!.body, Math.floor(w.now().getTime() / 1000)).ok);
+  assert.equal((await w.engine.webhookDeliveries(w.reg.merchant.id))[0]!.sample, true);
+  await assert.rejects(w.engine.sendSampleWebhook(w.reg.merchant.id, "webhook.test"), /unknown/);
 });

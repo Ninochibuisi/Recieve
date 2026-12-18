@@ -36,7 +36,7 @@ export type Outflows = { paused: boolean; reason: string; since: string | null; 
 
 export type SessionRow = { id: string; reference: string; amountCents: number; state: string; createdAt: string; paidWith: { chain: string; symbol: string; mode: string } | null; txHash: string | null };
 export type PayoutRow = { id: string; status: string; chain: string; symbol: string; to: string; amountCents: number; reference: string; createdAt: string; txHash: string | null; failure: string | null };
-export type Delivery = { id: string; type: string; created: number; status: "pending" | "delivered" | "dead"; attempts: number; lastError: string | null };
+export type Delivery = { id: string; type: string; created: number; status: "pending" | "delivered" | "dead" | "skipped"; attempts: number; lastError: string | null };
 export type Detail = {
   project: Project;
   sessions: SessionRow[];

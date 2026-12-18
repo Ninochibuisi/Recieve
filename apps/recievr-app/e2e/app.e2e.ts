@@ -258,6 +258,16 @@ try {
     assert.match(await page.locator("tr").filter({ hasText: "GET /v1/balance" }).innerText(), /Refused[\s\S]*403/);
     await page.getByLabel("Failed only").check();
     assert.equal(await page.getByText("POST /v1/sessions").count(), 0, "the call that worked is hidden");
+    await page.getByLabel("Failed only").uncheck();
+    // webhook: turn an update off, then send a sample of one
+    await page.getByRole("checkbox", { name: /Balance topped up/ }).uncheck();
+    await page.getByRole("button", { name: "Save updates" }).click();
+    await page.getByText("Saved", { exact: true }).waitFor();
+    const events = (await h.engine.merchant((await h.engine.merchants())[0]!.id)).webhookEvents ?? [];
+    assert.ok(events.length > 0 && !events.includes("balance.credited"), "the one unticked is off, the rest stay");
+    await page.getByLabel("Sample event").selectOption("checkout.session.underpaid");
+    await page.getByRole("button", { name: "Send sample" }).click();
+    await page.getByText(/Your server took it/).waitFor();
     await shot(page, "8i-developers");
     await page.getByRole("button", { name: "Turn off" }).click();
     await page.getByRole("cell", { name: /Store plugin/ }).waitFor({ state: "detached" });

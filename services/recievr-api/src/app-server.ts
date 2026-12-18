@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { API_SCOPES, BoundedMap, CHAINS, SETTLEMENT_ASSETS, TX_EXPLORERS, findVerified, isCheckoutChain, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
-import { EngineError, USE_CASES, type Merchant, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
+import { EngineError, SUBSCRIBABLE_EVENTS, USE_CASES, type Merchant, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { LIMITS, ROLES, VOLUMES, isNo, levelLimits, type Accounts, type Action, type No, type Review } from "./accounts.js";
 import { SHIELD, type Shield, type ShieldVerdict } from "./shield.js";
@@ -99,6 +99,8 @@ function projectView(m: Merchant) {
     paused: !!m.pausedAt,
     useCase: m.useCase ?? null,
     webhookCheckedAt: m.webhookCheckedAt ?? null,
+    webhookEvents: m.webhookEvents ?? null,
+    webhookSecretChangedAt: m.webhookSecretChangedAt ?? null,
     createdAt: m.createdAt ?? null,
     settings: { networks: m.settings?.networks ?? null, checkoutMinutes: m.settings?.checkoutMinutes ?? null, color: m.settings?.color ?? null, customerPaysFee: !!m.settings?.customerPaysFee },
   };
@@ -695,8 +697,9 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
         createdAt: new Date(o.event.created * 1000).toISOString(),
         status: o.status,
         attempts: o.attempts,
+        sample: !!o.sample,
         nextAt: o.status === "pending" ? o.nextAt : null,
-        problem: o.status === "delivered" ? null : o.lastError ? testProblem(0, o.lastError) : o.attempts > 0 ? testProblem(500, null) : null,
+        problem: o.status === "delivered" || o.status === "skipped" ? null : o.lastError ? testProblem(0, o.lastError) : o.attempts > 0 ? testProblem(500, null) : null,
       })),
     };
   });
@@ -773,6 +776,31 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     if (!t.allowed) throw new Refusal({ refused: `Wait ${Math.ceil(t.retryAfterMs / 1000)} seconds before sending another test.`, status: 429, code: "RATE_LIMITED" });
     const r = await deps.engine.sendTestWebhook(g.merchant.id);
     return { delivered: r.delivered, status: r.status, problem: r.delivered ? null : testProblem(r.status, r.error), eventId: r.eventId, ms: r.ms };
+  });
+
+  /** A made-up event of one type, test mode only. Shares the test send limit. */
+  app.post("/app/api/orgs/:org/projects/:id/webhook/sample", { schema: { ...projParams, body: obj({ type: { type: "string", enum: [...SUBSCRIBABLE_EVENTS] } }, ["type"]) } }, async (req) => {
+    const g = await project(req, "projects.develop");
+    if (deps.engine.livemode) throw new Refusal({ refused: "Sample events are sent from test mode only, so a made-up payment never reaches your live server.", status: 403, code: "FORBIDDEN" });
+    const t = take(testSends.get(g.merchant.id), TEST_SEND, Date.now());
+    testSends.set(g.merchant.id, t.bucket);
+    if (!t.allowed) throw new Refusal({ refused: `Wait ${Math.ceil(t.retryAfterMs / 1000)} seconds before sending another test.`, status: 429, code: "RATE_LIMITED" });
+    const r = await deps.engine.sendSampleWebhook(g.merchant.id, (req.body as { type: string }).type);
+    return { delivered: r.delivered, status: r.status, problem: r.delivered ? null : testProblem(r.status, r.error), eventId: r.eventId, ms: r.ms };
+  });
+
+  app.post("/app/api/orgs/:org/projects/:id/webhook/events", { schema: { ...projParams, body: obj({ events: { type: "array", minItems: 1, maxItems: 30, items: { type: "string", enum: [...SUBSCRIBABLE_EVENTS] } }, proof: PROOF }, ["events", "proof"]) } }, async (req) => {
+    const g = await project(req, "keys.manage");
+    const m = await deps.engine.setWebhookEvents(g.merchant.id, (req.body as { events: string[] }).events);
+    await audit(req, g.account.id, g.org.id, "webhook events changed", `${g.merchant.id}: ${m.webhookEvents ? m.webhookEvents.join(" ") : "all"}`);
+    return { project: projectView(m) };
+  });
+
+  app.post("/app/api/orgs/:org/projects/:id/webhook/secret", { schema: { ...projParams, body: obj({ proof: PROOF }, ["proof"]) } }, async (req) => {
+    const g = await project(req, "keys.manage");
+    const webhookSecret = await deps.engine.rotateWebhookSecret(g.merchant.id);
+    await audit(req, g.account.id, g.org.id, "webhook signing secret replaced", g.merchant.id);
+    return { webhookSecret, project: projectView(await deps.engine.merchant(g.merchant.id)) };
   });
 
   app.post("/app/api/orgs/:org/projects/:id/rotate-key", { schema: { ...projParams, body: obj({ proof: PROOF }, ["proof"]) } }, async (req) => {

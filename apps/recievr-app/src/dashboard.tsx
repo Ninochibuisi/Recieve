@@ -1090,6 +1090,16 @@ function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: string 
                 onChanged={load}
               />
             ) : null}
+            {canDevelop ? (
+              <WebhookSettings
+                org={org.id}
+                project={project}
+                testing={kind === "test"}
+                canChange={may(org.role, "keys")}
+                onProject={setProject}
+                onSecret={(secret) => setShown({ title: "Your new webhook signing secret", secrets: [{ label: "Signing secret", value: secret, where: "Put it in your server's settings. For the next 24 hours each update is signed with both the old and the new secret, so nothing is lost while you change it." }] })}
+              />
+            ) : null}
             {canDevelop ? <RequestLog org={org.id} project={project} /> : null}
             {canDevelop ? <WebhookLog org={org.id} project={project} /> : null}
           </>
@@ -1312,6 +1322,7 @@ const DELIVERY: Record<Delivery["status"], { label: string; tone: string }> = {
   delivered: { label: "Delivered", tone: "ok" },
   pending: { label: "Retrying", tone: "wait" },
   dead: { label: "Gave up", tone: "warn" },
+  skipped: { label: "Turned off", tone: "wait" },
 };
 
 /** Every update sent to this project's webhook: how it went, and a way to send one again. */
@@ -1419,6 +1430,159 @@ function RestrictedKeys({ org, project, kind, onKey, onChanged }: { org: string;
           </Button>
         </div>
       </form>
+    </div>
+  );
+}
+
+const EVENT_GROUPS: { title: string; events: { id: string; label: string }[] }[] = [
+  {
+    title: "Payments",
+    events: [
+      { id: "checkout.session.completed", label: "Paid in full" },
+      { id: "checkout.session.payment_detected", label: "Payment seen, confirming" },
+      { id: "checkout.session.underpaid", label: "Paid too little" },
+      { id: "checkout.session.expired", label: "Checkout ran out of time" },
+      { id: "checkout.session.held", label: "Payment on hold for review" },
+      { id: "checkout.session.refund_due", label: "Refund due" },
+      { id: "checkout.session.issue_reported", label: "Customer reported a problem" },
+    ],
+  },
+  {
+    title: "Money out",
+    events: [
+      { id: "payout.settled", label: "Payment sent to you" },
+      { id: "payout.sent", label: "Payout sent" },
+      { id: "payout.failed", label: "Payout failed" },
+      { id: "balance.credited", label: "Balance topped up" },
+    ],
+  },
+  {
+    title: "Account",
+    events: [
+      { id: "project.payout_address_changed", label: "Payout address changed" },
+      { id: "project.payout_destination_added", label: "Payout address added" },
+      { id: "project.api_key_created", label: "Limited key made" },
+      { id: "project.api_key_revoked", label: "Limited key turned off" },
+    ],
+  },
+];
+const ALL_EVENTS = EVENT_GROUPS.flatMap((g) => g.events.map((e) => e.id));
+
+/** Which updates go to the webhook, a sample of each in test mode, and the signing secret. */
+function WebhookSettings({ org, project, testing, canChange, onProject, onSecret }: { org: string; project: Project; testing: boolean; canChange: boolean; onProject: (p: Project) => void; onSecret: (s: string) => void }) {
+  const [picked, setPicked] = useState<string[]>(project.webhookEvents ?? ALL_EVENTS);
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [sample, setSample] = useState(ALL_EVENTS[0] as string);
+  const dirty = [...picked].sort().join() !== [...(project.webhookEvents ?? ALL_EVENTS)].sort().join();
+  const run = async (what: string, fn: () => Promise<void>, fallback: string) => {
+    setBusy(what);
+    setError(null);
+    setNote(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(errText(e, fallback));
+    } finally {
+      setBusy("");
+    }
+  };
+  return (
+    <div className="panel stack">
+      <div className="panel-head">
+        <div>
+          <h2 className="h2">Webhook</h2>
+          <p className="mono small break">{project.webhookUrl}</p>
+        </div>
+        {canChange ? (
+          <Button
+            kind="soft"
+            className="btn-sm"
+            busy={busy === "secret"}
+            onClick={() =>
+              confirm("Make a new signing secret? The old one keeps working for 24 hours.") &&
+              void run("secret", async () => {
+                const r = await api.newWebhookSecret(org, project.id, await api.proof());
+                onProject(r.project);
+                onSecret(r.webhookSecret);
+              }, "Couldn't make a new secret.")
+            }
+          >
+            New signing secret
+          </Button>
+        ) : null}
+      </div>
+      <fieldset className="stack-sm" disabled={!canChange}>
+        <legend className="muted small">Updates to send</legend>
+        <div className="event-groups">
+          {EVENT_GROUPS.map((g) => (
+            <div key={g.title} className="stack-sm">
+              <p className="small strong">{g.title}</p>
+              {g.events.map((e) => (
+                <label key={e.id} className="check">
+                  <input type="checkbox" checked={picked.includes(e.id)} onChange={() => setPicked((x) => (x.includes(e.id) ? x.filter((y) => y !== e.id) : [...x, e.id]))} />
+                  <span className="event-label">
+                    {e.label}
+                    <span className="mono muted small">{e.id}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          ))}
+        </div>
+      </fieldset>
+      {canChange ? (
+        <div className="row">
+          <Button
+            kind="ink"
+            className="btn-sm"
+            busy={busy === "events"}
+            disabled={!dirty || !picked.length}
+            onClick={() =>
+              void run("events", async () => {
+                onProject((await api.setWebhookEvents(org, project.id, picked, await api.proof())).project);
+                setNote("Saved");
+              }, "Couldn't save.")
+            }
+          >
+            Save updates
+          </Button>
+          {!picked.includes("checkout.session.completed") ? <span className="muted small">Without "Paid in full" your server won't hear when an order is paid.</span> : null}
+        </div>
+      ) : null}
+      {testing ? (
+        <div className="row">
+          <select className="input fit" aria-label="Sample event" value={sample} onChange={(e) => setSample(e.target.value)}>
+            {EVENT_GROUPS.flatMap((g) => g.events).map((e) => (
+              <option key={e.id} value={e.id}>
+                {e.label}
+              </option>
+            ))}
+          </select>
+          <Button
+            kind="soft"
+            className="btn-sm"
+            busy={busy === "sample"}
+            onClick={() =>
+              void run("sample", async () => {
+                const r = await api.sampleWebhook(org, project.id, sample);
+                setNote(r.delivered ? `Your server took it (${r.ms} ms).` : (r.problem ?? "Your server didn't take it."));
+              }, "Couldn't send the sample.")
+            }
+          >
+            Send sample
+          </Button>
+        </div>
+      ) : (
+        <p className="muted small">Samples of each update are sent from test mode, so a made-up payment never reaches your live server.</p>
+      )}
+      {note ? (
+        <p className="small" role="status">
+          {note}
+        </p>
+      ) : null}
+      <Problem error={error} />
     </div>
   );
 }
