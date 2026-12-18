@@ -12,7 +12,7 @@ export class ApiError extends Error {
 }
 
 export type Role = "owner" | "admin" | "developer" | "finance" | "viewer";
-export type Limits = { level: { tier: "basic" | "verified" | "enhanced"; perCheckoutCents: number; monthlyCents: number } | null; usedCents: number; raise: { at: string; monthlyCents: number } | null };
+export type Limits = { level: { tier: "starter" | "basic" | "verified" | "enhanced"; perCheckoutCents: number; monthlyCents: number } | null; usedCents: number; raise: { at: string; monthlyCents: number } | null };
 export type OrgRef = { id: string; name: string; mode: "test" | "live"; role: Role; review: ReviewStatus | null };
 export type ReviewStatus = "draft" | "submitted" | "approved" | "declined";
 export type Business = { legalName: string; country: string; website: string; sells: string; monthlyVolume: string; applicantRole: string };

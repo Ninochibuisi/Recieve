@@ -23,9 +23,10 @@
  *    account's address and its recovery contact are told at once and can
  *    cancel. After the wait the person may add a passkey and nothing else.
  *  - Five roles. A large payout needs a second person to approve it.
- *  - On the sandbox server new accounts open in test mode. On the live server
- *    (the live dashboard) a new organisation can do nothing with money until it
- *    has sent its business details and an owner of Recievr has approved them.
+ *  - On the sandbox server new accounts open in test mode. On the live server a
+ *    new organisation takes live payments at once, within small starter limits.
+ *    Sending business details, approved by an owner of Recievr, raises them.
+ *    A declined business can do nothing with money.
  */
 import { createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import {
@@ -99,7 +100,7 @@ const SENSITIVE = new Set<Action>(["business.manage", "projects.create", "keys.m
 
 export const can = (role: Role, action: Action) => CAN[action].includes(role);
 
-/** On the live dashboard these wait until Recievr has approved the business. */
+/** On the live dashboard these stop if Recievr has declined the business. */
 const NEEDS_APPROVAL = new Set<Action>(["projects.develop", "projects.create", "keys.manage", "addresses.manage", "payouts.create", "payouts.approve"]);
 
 /* ---------- records ---------- */
@@ -178,8 +179,11 @@ export type Org = {
  * proof of the business, checked by Recievr. Enhanced has limits set by hand after a closer look.
  * Limits count every project of the business together: one checkout, and all checkouts over 30 days.
  */
-export type Tier = "basic" | "verified" | "enhanced";
+export type Tier = "starter" | "basic" | "verified" | "enhanced";
 export const TIERS: Record<Exclude<Tier, "enhanced">, { perCheckoutCents: number; monthlyCents: number }> = {
+  // Every new live business starts here, with no review: small enough for the checks that run on every payment
+  // (sanctions and address screening) to be the right control. Sending business details moves it up.
+  starter: { perCheckoutCents: 50_000, monthlyCents: 200_000 },
   basic: { perCheckoutCents: 100_000, monthlyCents: 500_000 },
   verified: { perCheckoutCents: 1_000_000, monthlyCents: 5_000_000 },
 };
@@ -691,7 +695,7 @@ export class Accounts {
       id: `org_${randomBytes(9).toString("hex")}`,
       name: orgName || "My business",
       mode: this.mode,
-      ...(live ? { review: { status: "draft" as const, business: null, submittedAt: null, submittedBy: null, decidedAt: null, decidedBy: null, note: null } } : {}),
+      ...(live ? { review: { status: "draft" as const, business: null, submittedAt: null, submittedBy: null, decidedAt: null, decidedBy: null, note: null }, level: { tier: "starter" as const, ...TIERS.starter, setAt: this.iso(), setBy: "automatic" } } : {}),
       projects: [],
       createdAt: this.iso(),
     };
@@ -1261,8 +1265,8 @@ export class Accounts {
     if (action === "payouts.approve" && m.addedBy !== null && this.now() - Date.parse(m.roleSince ?? m.addedAt) < LIMITS.approverWaitMs) {
       return no("New team members, and people whose role just changed, can approve payouts after their first day.", 403, "FORBIDDEN");
     }
-    if (this.mode === "live" && NEEDS_APPROVAL.has(action) && o.review?.status !== "approved") {
-      return no("Live payments open once we've approved your business details. Send them from Go live.", 403, "REVIEW_PENDING");
+    if (this.mode === "live" && NEEDS_APPROVAL.has(action) && o.review?.status === "declined") {
+      return no("We couldn't approve your business, so live payments are off. Change your details and send them again from Business.", 403, "REVIEW_DECLINED");
     }
     // Test mode opened from the live dashboard: test coins only, and the person already signed in on live.
     if (SENSITIVE.has(action) && !(this.mode === "test" && a.linkedLive)) {
@@ -1678,7 +1682,7 @@ export class Accounts {
     const review = await this.store.updateOrg(orgId, async (o) => {
       if (o.mode !== "live" || o.review?.status !== "submitted") throw new ReviewLocked();
       const next: Review = { ...o.review, status: approve ? "approved" : "declined", decidedAt: this.iso(), decidedBy: by, note: clean };
-      const level: Partial<Org> = approve && !o.level ? { level: { tier: "basic", ...TIERS.basic, setAt: this.iso(), setBy: by } } : {};
+      const level: Partial<Org> = approve && (!o.level || o.level.tier === "starter") ? { level: { tier: "basic", ...TIERS.basic, setAt: this.iso(), setBy: by } } : {};
       return { org: { ...o, review: next, ...level }, result: next };
     }).catch((e: unknown) => (e instanceof ReviewLocked || (e instanceof Error && e.message === "no such organisation") ? null : Promise.reject(e)));
     if (!review) return no("That business isn't waiting for a decision.", 409, "CONFLICT");

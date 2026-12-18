@@ -312,7 +312,7 @@ try {
     await phone.close();
   });
 
-  await step("live dashboard: its own sign-up, business details, Recievr's approval, then a live project with live keys", async () => {
+  await step("live dashboard: sign-up, a live project at once within starter limits, then business details and approval raise them", async () => {
     await page.goto(`${LIVE}/signup?email=${encodeURIComponent(ME)}`);
     await page.getByRole("heading", { name: "Create your Recievr account" }).waitFor();
     await page.getByLabel("Password", { exact: true }).fill(PASS);
@@ -325,41 +325,12 @@ try {
     await page.getByLabel(/saved these somewhere safe/).check();
     await page.getByRole("button", { name: "Continue" }).click();
     await page.getByRole("button", { name: "Skip for now" }).click();
-    // a new live business starts at Go live, and can't make projects yet
-    await page.getByRole("heading", { name: "Go live" }).waitFor();
+    // a new live business lands on Home with its first steps, and can make a live project at once
+    await page.getByRole("heading", { name: "Home" }).waitFor();
+    await page.getByRole("heading", { name: "Get started" }).waitFor();
     assert.equal(await page.getByRole("switch", { name: "Test mode" }).isChecked(), false);
-    await page.getByLabel("Legal business name").fill("Northwind Audio Ltd");
-    await page.getByLabel("Country").selectOption("GB");
-    await page.getByLabel("Website").fill("northwind.example");
-    await page.getByLabel("What you sell").fill("Headphones and speakers, shipped in the UK");
-    await page.getByLabel("Payments you expect").selectOption("10k-100k");
-    await page.getByLabel("Your role").fill("Founder");
-    await shot(page, "9b-live-business");
-    await page.getByRole("button", { name: "Send for review" }).click();
-    await confirmByEmail(page, ME);
-    await page.getByText(/We have your details/).waitFor();
-    await side("Projects");
-    await page.getByText("Live projects open after we check your business").waitFor();
-    await shot(page, "9c-live-waiting");
-    // a Recievr owner approves (the owner dashboard's button calls this)
-    const org = (await liveAccounts.reviews())[0]?.org.id as string;
-    const decided = await liveAccounts.decide(org, true, null, "owner@recievr.example", "127.0.0.1");
-    assert.ok(!("refused" in decided));
-    await page.reload();
-    await side("Projects");
-    await side("Business");
-    await page.getByText("You can take live payments").waitFor();
-    // limits: basic to start, and a request for more
-    await page.getByText("$0 of $5,000, $5,000 left").waitFor();
-    await page.getByRole("button", { name: "Ask for higher limits" }).click();
-    await page.getByLabel("Expected a month, in dollars").fill("20,000");
-    await page.getByLabel("What you sell and who buys it").fill("Studio headphones, sold to shops in Europe.");
-    await page.getByRole("button", { name: "Send request" }).click();
-    await confirmByEmail(page, ME);
-    await page.getByText(/You asked for \$20,000 a month/).waitFor();
-    await shot(page, "9b2-live-limits");
-    await page.getByRole("button", { name: "Make a live project" }).click();
-    await page.getByRole("button", { name: "Create a live project" }).click();
+    await shot(page, "9a-live-home");
+    await page.getByRole("link", { name: "Create project" }).click();
     const d = page.getByRole("dialog");
     await d.getByText("Online store").click();
     await d.getByRole("button", { name: "Continue" }).click();
@@ -377,6 +348,36 @@ try {
     await page.getByRole("button", { name: "I've saved them" }).click();
     await page.locator(".badge", { hasText: "Live" }).first().waitFor();
     await shot(page, "9e-live-projects");
+    // starter limits apply until the business sends its details
+    await side("Business");
+    await page.getByText("$0 of $2,000, $2,000 left").waitFor();
+    assert.equal(await page.getByRole("button", { name: "Ask for higher limits" }).count(), 0, "starter raises by sending details");
+    await page.getByLabel("Legal business name").fill("Northwind Audio Ltd");
+    await page.getByLabel("Country").selectOption("GB");
+    await page.getByLabel("Website").fill("northwind.example");
+    await page.getByLabel("What you sell").fill("Headphones and speakers, shipped in the UK");
+    await page.getByLabel("Payments you expect").selectOption("10k-100k");
+    await page.getByLabel("Your role").fill("Founder");
+    await shot(page, "9b-live-business");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await confirmByEmail(page, ME);
+    await page.getByText(/We have your details/).waitFor();
+    await shot(page, "9c-live-waiting");
+    // a Recievr owner approves (the owner dashboard's button calls this): limits go up to basic
+    const org = (await liveAccounts.reviews())[0]?.org.id as string;
+    const decided = await liveAccounts.decide(org, true, null, "owner@recievr.example", "127.0.0.1");
+    assert.ok(!("refused" in decided));
+    await page.reload();
+    await side("Business");
+    await page.getByText("Your business is verified").waitFor();
+    await page.getByText("$0 of $5,000, $5,000 left").waitFor();
+    await page.getByRole("button", { name: "Ask for higher limits" }).click();
+    await page.getByLabel("Expected a month, in dollars").fill("20,000");
+    await page.getByLabel("What you sell and who buys it").fill("Studio headphones, sold to shops in Europe.");
+    await page.getByRole("button", { name: "Send request" }).click();
+    await confirmByEmail(page, ME);
+    await page.getByText(/You asked for \$20,000 a month/).waitFor();
+    await shot(page, "9b2-live-limits");
     // Locally both dashboards are "localhost", so they share one cookie jar and the live sign-in replaced the
     // test one. In production they are different names with __Host- cookies, each with its own session.
     await page.goto(`${ORIGIN}/signin`);

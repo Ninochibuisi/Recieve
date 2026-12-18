@@ -387,3 +387,8 @@ a.link { color: inherit; text-decoration: underline; text-underline-offset: 3px;
 .timeline li { position: relative; display: flex; flex-direction: column; font-size: 14px; }
 .timeline li::before { content: ""; position: absolute; left: -24px; top: 6px; width: 10px; height: 10px; border-radius: 50%; background: var(--white); border: 2px solid var(--ink-0); }
 .timeline li:first-child::before { background: var(--ink-0); }
+.start { list-style: none; margin: 12px 0 0; padding: 0; }
+.start > li { display: flex; gap: 14px; align-items: center; padding: 14px 0; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.start > li.done .check-mark { background: var(--ok-bg); border-color: transparent; color: var(--ok); }
+.start > li.now .check-mark { background: var(--ink-0); border-color: var(--ink-0); color: var(--ink-text); }
+.start > li.done .strong { color: var(--text-2); }
