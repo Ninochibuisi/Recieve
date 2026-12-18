@@ -216,6 +216,21 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     }
   });
 
+  // The request log a developer sees in the dashboard: merchant API calls made with a working key.
+  // Path, method, status and timing only. Never the query, the body or the key itself.
+  app.addHook("onResponse", async (req, reply) => {
+    const path = req.url.split("?")[0] ?? "";
+    if (!path.startsWith("/v1/") || checkoutRoute(path) || path.startsWith("/v1/merchants") || req.method === "OPTIONS") return;
+    const h = req.headers.authorization;
+    if (typeof h !== "string" || !h.startsWith("Bearer ")) return;
+    const ms = Math.round(reply.elapsedTime);
+    void (async () => {
+      const who = await deps.engine.whoIs(h.slice(7));
+      if (!who) return;
+      await deps.engine.logRequest({ merchantId: who.merchantId, method: req.method, path: path.slice(0, 200), status: reply.statusCode, ms, key: { kind: who.kind, keyId: who.keyId }, requestId: String(req.id) });
+    })().catch((e) => req.log?.warn?.({ err: e }, "request log write failed"));
+  });
+
   const isPage = (url: string) => url.startsWith("/pay") || url === "/" || url.startsWith("/?") || url.startsWith("/assets/");
   app.addHook("onSend", async (req, reply, payload) => {
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) {

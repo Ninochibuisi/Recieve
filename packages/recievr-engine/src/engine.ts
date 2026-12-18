@@ -94,7 +94,7 @@ import {
   type WebhookEventType,
   isSignerPending,
 } from "@recievr/core";
-import { ConflictError, MemoryStore, encode, type EngineStore, type Outbox } from "./store.js";
+import { ConflictError, MemoryStore, encode, type EngineStore, type Outbox, type ApiRequestEntry } from "./store.js";
 import { RECEIPT_CONSENT_VERSION, RECEIPT_LIMITS, maskEmail, type ReceiptMail, type ReceiptPort, type SessionReceipt } from "./receipts.js";
 import { REPORT_LIMITS, cleanText, isEmail, isTxId, normalizeTx, reportAnswer, type Feedback, type LookedUp, type Report, type ReportCategory, type ReportOutcome } from "./reports.js";
 
@@ -671,6 +671,31 @@ export class RecievrEngine {
     const now = this.ports.clock.now();
     await this.store.putMerchant({ ...m, restrictedKeys: (m.restrictedKeys ?? []).map((x) => (x.keyId === keyId ? { ...x, revokedAt: now } : x)) });
     await this.notify(m, "project.api_key_revoked", { key_id: keyId, label: k.label });
+  }
+
+  /**
+   * Which project and key made an API call, for the request log. Checks the key in full, and answers
+   * null for anything that isn't a working key of this server, so a bad key leaves no trace in any log.
+   */
+  async whoIs(apiKey: string): Promise<{ merchantId: string; kind: "secret" | "restricted"; keyId: string } | null> {
+    if (/^rc(?:sk|rk)_(live|test)_/.exec(apiKey)?.[1] !== (this.cfg.livemode ? "live" : "test")) return null;
+    if (apiKey.startsWith("rcrk_")) {
+      const r = parseRestrictedKey(apiKey);
+      const m = r ? await this.store.getMerchant(r.merchantId) : null;
+      const k = m?.restrictedKeys?.find((x) => x.keyId === r?.keyId);
+      return m && k && verifyRestrictedKey(apiKey, k, this.cfg.pepper) ? { merchantId: m.id, kind: "restricted", keyId: k.keyId } : null;
+    }
+    const p = parseApiKey(apiKey);
+    const m = p?.kind === "secret" ? await this.store.merchantByKeyId(p.keyId) : null;
+    return m && p && verifyApiKey(apiKey, m.apiKey, this.cfg.pepper) ? { merchantId: m.id, kind: "secret", keyId: p.keyId } : null;
+  }
+
+  async logRequest(e: Omit<ApiRequestEntry, "id" | "at">): Promise<void> {
+    await this.store.logRequest({ ...e, id: this.ports.random.id("areq"), at: this.ports.clock.now() });
+  }
+
+  async requestLog(merchantId: string, limit = 100): Promise<ApiRequestEntry[]> {
+    return this.store.requestsFor(merchantId, Math.min(Math.max(limit, 1), 200));
   }
 
   /** An event about the project itself rather than one checkout. */

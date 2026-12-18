@@ -237,6 +237,35 @@ try {
     await page.getByRole("heading", { name: "Projects" }).waitFor();
   });
 
+  await step("developers: a limited key, and the log of calls the server made", async () => {
+    await page.locator(".list-row").first().click();
+    await page.locator(".subtabs").getByRole("link", { name: "Developers" }).click();
+    await page.getByRole("heading", { name: "Limited keys" }).waitFor();
+    await page.getByLabel("Name", { exact: true }).fill("Store plugin");
+    await page.getByRole("checkbox", { name: "Read checkouts" }).uncheck();
+    await page.getByRole("button", { name: "Make a limited key" }).click();
+    await page.getByRole("heading", { name: "Your new limited key" }).waitFor();
+    const limited = (await page.locator(".secret-v").first().textContent()) ?? "";
+    assert.match(limited, /^rcrk_test_/);
+    await page.getByRole("button", { name: /I've saved/ }).click();
+    await page.getByRole("cell", { name: /Store plugin/ }).waitFor();
+    const call = (key: string, ref: string) => h.app.inject({ method: "POST", url: "/v1/sessions", headers: { authorization: `Bearer ${key}`, "idempotency-key": `e2e-log-${ref}` }, payload: { amount_cents: 1_500, reference: ref } });
+    assert.equal((await call(limited, "order-2001")).statusCode, 201, "it can create checkouts");
+    assert.equal((await h.app.inject({ method: "GET", url: "/v1/balance", headers: { authorization: `Bearer ${limited}` } })).statusCode, 403, "and nothing else");
+    await new Promise((r) => setTimeout(r, 100));
+    await page.getByRole("button", { name: "Refresh" }).click();
+    await page.getByText("GET /v1/balance").waitFor();
+    assert.match(await page.locator("tr").filter({ hasText: "GET /v1/balance" }).innerText(), /Refused[\s\S]*403/);
+    await page.getByLabel("Failed only").check();
+    assert.equal(await page.getByText("POST /v1/sessions").count(), 0, "the call that worked is hidden");
+    await shot(page, "8i-developers");
+    await page.getByRole("button", { name: "Turn off" }).click();
+    await page.getByRole("cell", { name: /Store plugin/ }).waitFor({ state: "detached" });
+    assert.equal((await call(limited, "order-2002")).statusCode, 401, "a key turned off stops at once");
+    await side("Projects");
+    await page.getByRole("heading", { name: "Projects" }).waitFor();
+  });
+
   await step("team: invite someone as a viewer", async () => {
     await side("Team");
     await page.getByRole("heading", { name: "Team" }).waitFor();

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { api, ApiError, cancelled, setTesting, type Me, type Member, type Delivery, type Limits, type OrgRef, type PaymentRow, type PayLink, type Project, type ProjectDetail, type Role } from "./api";
+import { api, ApiError, cancelled, setTesting, type Me, type Member, type Delivery, type ApiRequest, type Limits, type OrgRef, type PaymentRow, type PayLink, type Project, type ProjectDetail, type Role } from "./api";
 import { store } from "./local";
 import { CASES, NewProjectFlow, SetupGuide } from "./setup";
 import { GoLive } from "./golive";
@@ -1081,6 +1081,16 @@ function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: string 
                 ) : null}
               </div>
             </div>
+            {may(org.role, "keys") ? (
+              <RestrictedKeys
+                org={org.id}
+                project={project}
+                kind={kind}
+                onKey={(key) => (setShown({ title: "Your new limited key", secrets: [{ label: "Limited key", value: key, where: "Put it where it's needed. It can only do what you ticked." }] }), load())}
+                onChanged={load}
+              />
+            ) : null}
+            {canDevelop ? <RequestLog org={org.id} project={project} /> : null}
             {canDevelop ? <WebhookLog org={org.id} project={project} /> : null}
           </>
         ) : networks.length ? (
@@ -1305,6 +1315,176 @@ const DELIVERY: Record<Delivery["status"], { label: string; tone: string }> = {
 };
 
 /** Every update sent to this project's webhook: how it went, and a way to send one again. */
+const SCOPES: { id: string; label: string }[] = [
+  { id: "sessions:write", label: "Create checkouts" },
+  { id: "sessions:read", label: "Read checkouts" },
+  { id: "payouts:read", label: "Read payouts and balance" },
+  { id: "payouts:write", label: "Send payouts" },
+];
+const scopeWords = (s: string) => SCOPES.find((x) => x.id === s)?.label ?? s;
+
+/** Keys that can do only some things, for a plugin, a worker or a teammate's tool. */
+function RestrictedKeys({ org, project, kind, onKey, onChanged }: { org: string; project: Project; kind: string; onKey: (k: string) => void; onChanged: () => void }) {
+  const [label, setLabel] = useState("");
+  const [scopes, setScopes] = useState<string[]>(["sessions:write", "sessions:read"]);
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const keys = project.restrictedKeys.filter((k) => !k.revoked);
+  const create = async () => {
+    setBusy("new");
+    setError(null);
+    try {
+      const r = await api.newRestrictedKey(org, project.id, label.trim(), scopes, await api.proof());
+      setLabel("");
+      onKey(r.key);
+    } catch (e) {
+      setError(errText(e, "Couldn't make the key."));
+    } finally {
+      setBusy("");
+    }
+  };
+  const revoke = async (keyId: string, name: string) => {
+    if (!confirm(`Turn off "${name}"? Anything using it stops working at once.`)) return;
+    setBusy(keyId);
+    setError(null);
+    try {
+      await api.revokeRestrictedKey(org, project.id, keyId, await api.proof());
+      onChanged();
+    } catch (e) {
+      setError(errText(e, "Couldn't turn the key off."));
+    } finally {
+      setBusy("");
+    }
+  };
+  return (
+    <div className="panel stack">
+      <div>
+        <h2 className="h2">Limited keys</h2>
+        <p className="muted small">For a plugin, a worker or a tool that only needs some access. If one leaks, it can't do more than you allowed.</p>
+      </div>
+      {keys.length ? (
+        <table className="table">
+          <thead>
+            <tr>
+              <th scope="col">Name</th>
+              <th scope="col">Can</th>
+              <th scope="col">
+                <span className="sr-only">Action</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {keys.map((k) => (
+              <tr key={k.keyId}>
+                <td>
+                  {k.label}
+                  <p className="mono small muted">
+                    rcrk_{kind}_…_{k.keyId}
+                  </p>
+                </td>
+                <td className="small">{k.scopes.map(scopeWords).join(", ")}</td>
+                <td className="num">
+                  <Button kind="ghost" className="btn-sm" busy={busy === k.keyId} onClick={() => void revoke(k.keyId, k.label)}>
+                    Turn off
+                  </Button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : null}
+      <form
+        className="stack-sm"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void create();
+        }}
+      >
+        <Field label="Name">{(id) => <input id={id} className="input" required maxLength={60} value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Store plugin" />}</Field>
+        <fieldset className="stack-sm">
+          <legend className="muted small">What it can do</legend>
+          <div className="checks-inline">
+            {SCOPES.map((s) => (
+              <label key={s.id} className="check">
+                <input type="checkbox" checked={scopes.includes(s.id)} onChange={() => setScopes((x) => (x.includes(s.id) ? x.filter((y) => y !== s.id) : [...x, s.id]))} />
+                <span>{s.label}</span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        <Problem error={error} />
+        <div>
+          <Button kind="soft" className="btn-sm" type="submit" busy={busy === "new"} disabled={!scopes.length || !label.trim()}>
+            Make a limited key
+          </Button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+/** Every call this project's servers made to the API in the last 30 days, newest first. */
+function RequestLog({ org, project }: { org: string; project: Project }) {
+  const [list, setList] = useState<ApiRequest[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [failedOnly, setFailedOnly] = useState(false);
+  const load = useCallback(() => void api.requests(org, project.id).then((r) => setList(r.requests), (e) => setError(errText(e, "Couldn't load the request log."))), [org, project.id]);
+  useEffect(load, [load]);
+  const shown = (list ?? []).filter((r) => !failedOnly || r.status >= 400);
+  return (
+    <div className="panel stack">
+      <div className="panel-head">
+        <div>
+          <h2 className="h2">API requests</h2>
+          <p className="muted small">Calls from your servers in the last 30 days. Bodies and keys are never stored.</p>
+        </div>
+        <div className="row">
+          <label className="check small">
+            <input type="checkbox" checked={failedOnly} onChange={(e) => setFailedOnly(e.target.checked)} />
+            <span>Failed only</span>
+          </label>
+          <Button kind="ghost" className="btn-sm" onClick={load}>
+            Refresh
+          </Button>
+        </div>
+      </div>
+      <Problem error={error} />
+      {!list ? null : !shown.length ? (
+        <p className="muted">{failedOnly ? "No failed calls." : "No calls yet. They show up here as soon as your server uses its key."}</p>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr>
+              <th scope="col">Call</th>
+              <th scope="col">Result</th>
+              <th scope="col">Key</th>
+              <th scope="col">When</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((r) => (
+              <tr key={r.id}>
+                <td>
+                  <span className="mono">
+                    {r.method} {r.path}
+                  </span>
+                  <p className="mono small muted">{r.requestId}</p>
+                </td>
+                <td>
+                  <span className={`badge tone-${r.status < 400 ? "ok" : r.status < 500 ? "warn" : "bad"}`}>{r.status < 400 ? "OK" : r.status === 429 ? "Too many" : r.status < 500 ? "Refused" : "Failed"}</span>
+                  <span className="muted small"> {r.status} · {r.ms} ms</span>
+                </td>
+                <td className="small">{r.key.kind === "secret" ? "Secret key" : `Limited ${r.key.keyId.slice(0, 4)}`}</td>
+                <td className="muted">{when(r.at)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
 function WebhookLog({ org, project }: { org: string; project: Project }) {
   const [list, setList] = useState<Delivery[] | null>(null);
   const [busy, setBusy] = useState("");
