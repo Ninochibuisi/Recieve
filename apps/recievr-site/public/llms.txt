@@ -14,10 +14,20 @@
 ## Rules worth knowing
 
 - Amounts are whole US cents. Payments are final once confirmed on the blockchain.
-- New businesses start at $1,000 a payment and $5,000 over 30 days. Higher limits need identity and business documents.
+- New live businesses start at $500 a payment and $2,000 over 30 days. Once the business details are approved, that rises to $1,000 and $5,000; higher limits need identity and business documents.
 - Payments of $1,000 or more ask the customer for a name and country.
 - Not available in comprehensively sanctioned countries. See https://recievr.com/acceptable-use/ for what cannot be sold.
 - Never put a secret key in a browser or app. Keys belong on the server.
+
+## API keys
+
+- Secret key (rcsk_live_ or rcsk_test_): full access to one project. Shown once; Recievr keeps only a fingerprint.
+- Limited key (rcrk_live_ or rcrk_test_): only the permissions ticked (create checkouts, read checkouts, read payouts and balance, send payouts). Use one per plugin, worker or tool.
+- Send the key as "Authorization: Bearer <key>" over HTTPS, from the server only.
+- Test keys reach test servers only and can't move real money; live keys never see test data.
+- Replace the secret key or turn off a limited key from the project at any time; the old key stops at once. Each change needs a passkey, authenticator app or emailed code.
+- Every webhook carries a recievr-signature header made with the webhook signing secret. Check it and refuse events older than five minutes.
+- Each project lists its recent API requests. A password reset by email pauses keys, addresses and payouts for 24 hours.
 
 ## Pages
 
