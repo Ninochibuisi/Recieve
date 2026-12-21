@@ -23,10 +23,28 @@
       <p>Recievr takes a crypto payment for an order and sends it to your wallet, in the dollar coin you choose. You create a checkout from your server, send your customer to it, and get a signed webhook when it is paid.</p>
       <h2 id="start">Start</h2>
       <ol>
-        <li><a href="%VITE_SIGNUP_URL%">Create an account</a> and make a project. You get a secret key and a webhook signing secret.</li>
+        <li><a href="%VITE_SIGNUP_URL%">Create an account</a> and make a project. You get a secret key and a webhook signing secret. See <a href="#keys">API keys</a> for how to keep them safe.</li>
         <li>Switch to test mode in the dashboard to build with test keys. Nothing real moves there.</li>
         <li>Live keys work at once, up to $500 a payment and $2,000 over 30 days. Send your business details from the Business page to raise those limits.</li>
       </ol>
+      <h2 id="keys">API keys</h2>
+      <p>Your server talks to Recievr with an API key sent in the <code>Authorization</code> header over HTTPS. Every request without a valid key is refused before it reaches your records.</p>
+      <table>
+        <thead><tr><th scope="col">Key</th><th scope="col">Starts with</th><th scope="col">What it can do</th></tr></thead>
+        <tbody>
+          <tr><td>Secret key</td><td><code>rcsk_live_</code> or <code>rcsk_test_</code></td><td>Everything for its project. One per project.</td></tr>
+          <tr><td>Limited key</td><td><code>rcrk_live_</code> or <code>rcrk_test_</code></td><td>Only what you tick: create checkouts, read checkouts, read payouts and balance, send payouts. Make one for each plugin, worker or tool.</td></tr>
+          <tr><td>Webhook signing secret</td><td>Shown with the project</td><td>Proves an update came from us. Check the <code>recievr-signature</code> header on every webhook and refuse anything older than five minutes.</td></tr>
+        </tbody>
+      </table>
+      <ul>
+        <li><strong>Shown once.</strong> We keep only a scrambled fingerprint of each key, so nobody at Recievr can read it back. Copy it into your server's secret settings straight away.</li>
+        <li><strong>Server only.</strong> Never put a key in a web page, a phone app or your code repository. Anyone holding it can act for your project.</li>
+        <li><strong>Test and live never mix.</strong> Test keys reach the test servers and live keys reach the live servers. A test key can't move real money, and a live key never sees test data.</li>
+        <li><strong>Replace a key at any time.</strong> Make a new secret key from the project, or turn off a limited key. The old one stops working at once. Each change asks for your passkey, authenticator app or an emailed code.</li>
+        <li><strong>See every call.</strong> The API requests list on each project shows recent calls made with its keys, so you can spot one you don't recognise.</li>
+        <li><strong>Paused after a reset.</strong> If your password is reset by email, keys, addresses and payouts pause for 24 hours, so a stolen inbox can't be used to take over quietly.</li>
+      </ul>
       <h2 id="checkout">Create a checkout</h2>
       <pre><code>curl https://pay.recievr.com/v1/sessions \
   -H "Authorization: Bearer $RECIEVR_API_KEY" \

@@ -177,8 +177,11 @@ test("no dead links: every in-page link has its section, no paths to pages that 
   for (const [, href = ""] of html.matchAll(/<a[^>]+href="([^"]+)"/g)) {
     if (href.startsWith("#")) assert.ok(ids.has(href.slice(1)), `${href} has no target`);
     else if (href.startsWith("/")) {
-      const page = href === "/" ? "../index.html" : href.endsWith("/") ? `..${href}index.html` : `../public${href}`;
+      const [path = "", section] = href.split("#");
+      const page = path === "/" ? "../index.html" : path.endsWith("/") ? `..${path}index.html` : `../public${path}`;
       assert.ok(existsSync(new URL(page, import.meta.url)), `${href}: no such page`);
+      // A link to a section of another page needs that section to exist there.
+      if (section) assert.ok(readFileSync(new URL(page, import.meta.url), "utf8").includes(` id="${section}"`), `${href}: no such section`);
     }
     else assert.match(href, /^%VITE_SIGN(IN|UP)_URL%$/, `${href}: unexpected destination`);
   }
@@ -215,7 +218,8 @@ test("text pages: each one exists, links only to pages that exist, and names no 
   for (const slug of ["terms", "payer-terms", "privacy", "acceptable-use", "docs"]) {
     const page = readFileSync(new URL(`../${slug}/index.html`, import.meta.url), "utf8");
     for (const [, href = ""] of page.matchAll(/<a[^>]+href="([^"]+)"/g)) {
-      if (href.startsWith("/")) assert.ok(existsSync(new URL(href.endsWith("/") ? (href === "/" ? "../index.html" : `..${href}index.html`) : `../public${href}`, import.meta.url)), `${slug}: ${href}`);
+      if (href.startsWith("#")) assert.ok(page.includes(` id="${href.slice(1)}"`), `${slug}: ${href} has no target`);
+      else if (href.startsWith("/")) assert.ok(existsSync(new URL(href.endsWith("/") ? (href === "/" ? "../index.html" : `..${href}index.html`) : `../public${href}`, import.meta.url)), `${slug}: ${href}`);
       else assert.match(href, /^(%VITE_SIGN(IN|UP)_URL%|mailto:(support|legal)@recievr\.com)$/, `${slug}: ${href}`);
     }
     assert.doesNotMatch(page, /\u2014/, `${slug} has an em dash`);
