@@ -260,7 +260,7 @@ Set `RECIEVR_SITE_URL` (https only, production `https://recievr.com`) and every 
 
 1. **Done:** receiving on EVM chains (send to address) with live on-chain prices; payouts; the API, persistence, checkout and embed; pen test.
 2. **Next, before real money:** running the signer (built, shared with Senfive) on its own machine with real keys and a test payout on each network; the router contract and its external audit, which turns on paying from a wallet; a commercial sanctions-screening provider; a shared rate limiter for several API instances; the merchant dashboard.
-3. **Then:** Tron, Bitcoin and native-coin watchers; treasury conversion and cross-chain rebalancing; refunds; store plugins and server SDKs. Deposit mode in production waits for the licensing decision below.
+3. **Then:** Tron, Bitcoin and native-coin watchers; treasury conversion and cross-chain rebalancing; refunds (done: recorded and checked on the network); a WooCommerce plugin is in plugins/woocommerce; more store plugins. Deposit mode in production waits for the licensing decision below.
 
 ## Open decisions
 

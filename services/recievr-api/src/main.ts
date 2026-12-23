@@ -7,7 +7,7 @@ import { mkdir } from "node:fs/promises";
 import { parseBackupKeys } from "./backup.js";
 import { newestBackup, runBackup } from "./backup-schedule.js";
 import { randomBytes } from "node:crypto";
-import { CHAINS, FailureGuard, FallbackFailureStore, NATIVE, SIGN_IN_RULES, VERIFIED_TOKENS, type ChainId, type Token } from "@recievr/core";
+import { CHAINS, FailureGuard, FallbackFailureStore, NATIVE, SIGN_IN_RULES, VERIFIED_TOKENS, type ChainId, type Token, type WebhookEventType } from "@recievr/core";
 import { CatalogScreening, JsonRpc, tokenHoldings, DEFAULT_ENDPOINTS, LivePrices, OnChainRoutes, ChainWatcher, RouterWatcher, XpubAddresses, buildFlushTx, buildSwap, buildWalletTx, defaultRpcs, forwarderAddress, quoteExactIn, transfersInTx, treasuryProblems, WitnessGate, witnessedTransfersInTx } from "@recievr/chain";
 import { Outflows, PayoutService, Reconciler, RecievrEngine, RevenueService, SqlRevenueStore, SandboxChain, SandboxSimulator, confirmOutgoing as confirmSession, sandboxScreening, sandboxTokens, guardSigner, type TransactionReader } from "@recievr/engine";
 import { BlocklistScreening, HttpSigner, RefusingSigner, dnsResolver, httpsWebhooks, signerFetch } from "./adapters.js";
@@ -19,6 +19,7 @@ import { buildAdminServer } from "./admin-server.js";
 import { buildAppServer } from "./app-server.js";
 import { Accounts, AccountStore } from "./accounts.js";
 import { NO_ALERTS, OwnerAuth } from "./owner.js";
+import { MerchantAlerts } from "./merchant-alerts.js";
 import { pushAlerts, smtpNotifier } from "./alerts.js";
 import { smtpReceipts } from "./receipt-mail.js";
 import { engineSettings, loadConfig, parseAnchor, witnessProblems } from "./config.js";
@@ -183,13 +184,20 @@ async function main() {
     if (cfg.livemode) throw new Error(`refusing to start: a payment must be confirmed by two node providers.\n  ${witnessIssues.join("\n  ")}`);
     console.warn(`[recievr] payments count on one node provider's word: ${witnessIssues.join("; ")}`);
   }
+  // Set once merchant accounts are up, below: emails to the people running each business.
+  let merchantAlerts: MerchantAlerts | null = null;
+  const tell = (m: string, type: WebhookEventType, data: Record<string, unknown>) => {
+    alarms.event(m, type, data);
+    void merchantAlerts?.event(m, type, data).catch((e) => console.error(`[recievr] couldn't send a business alert: ${(e as Error).message}`));
+  };
   const engine = new RecievrEngine(ports, {
     decoyKeyIds: cfg.decoyKeyIds,
+    onWebhookGaveUp: (m) => void merchantAlerts?.webhookGaveUp(m).catch((e) => console.error(`[recievr] couldn't send a business alert: ${(e as Error).message}`)),
     onDecoy: (keyId) => void outflows.pause(`a decoy API key (${keyId}) was used: a key has leaked from wherever it was planted`, "decoy key"),
-    onEvent: (m, type, data) => alarms.event(m, type, data),
+    onEvent: tell,
     ...engineSettings(cfg),
   }, store);
-  const payouts = new PayoutService(engine, ports, store, payoutStore, { pepper: cfg.pepper, hotWallets: cfg.hotWallets, onEvent: (m, type, data) => alarms.event(m, type, data), onUnusual: (u) => alarms.unusualPayout(u) });
+  const payouts = new PayoutService(engine, ports, store, payoutStore, { pepper: cfg.pepper, hotWallets: cfg.hotWallets, onEvent: tell, onUnusual: (u) => alarms.unusualPayout(u) });
 
   /* ---------- revenue: Recievr's fees, recorded per payment and moved to the treasury ---------- */
   // The payment contracts were deployed paying a treasury they can never change: check it is the one we expect, and a multisig.
@@ -369,7 +377,9 @@ async function main() {
     const accountStore = new AccountStore(db, sealer, cfg.pepper);
     if (migrating) await withMigrationLock(cfg.databaseUrl, () => accountStore.migrate());
     setInterval(() => void onLeader(() => accountStore.sweep(Date.now()))().catch(() => {}), 10 * 60_000).unref();
-    accounts = new Accounts(accountStore, { origin: cfg.app.origin, rpID: cfg.app.rpID, rpName: "Recievr" }, smtpNotifier(cfg.app.mailUrl, cfg.app.mailFrom), Date.now, signInGuard, cfg.sandbox ? "test" : "live");
+    const appMail = smtpNotifier(cfg.app.mailUrl, cfg.app.mailFrom);
+    accounts = new Accounts(accountStore, { origin: cfg.app.origin, rpID: cfg.app.rpID, rpName: "Recievr" }, appMail, Date.now, signInGuard, cfg.sandbox ? "test" : "live");
+    merchantAlerts = new MerchantAlerts(accountStore, appMail, { appOrigin: cfg.app.origin, live: cfg.livemode && !cfg.sandbox, projectName: async (id) => (await engine.merchant(id)).name });
   }
 
   let admin: Awaited<ReturnType<typeof buildAdminServer>> | null = null;

@@ -189,7 +189,7 @@ export const TIERS: Record<Exclude<Tier, "enhanced">, { perCheckoutCents: number
 };
 export type Level = { tier: Tier; perCheckoutCents: number; monthlyCents: number; setAt: string; setBy: string };
 export type RaiseRequest = { at: string; by: string; monthlyCents: number; note: string };
-export type Member = { orgId: string; accountId: string; role: Role; addedAt: string; addedBy: string | null; roleSince?: string };
+export type Member = { orgId: string; accountId: string; role: Role; addedAt: string; addedBy: string | null; roleSince?: string; /** Which emails this person gets about the business. Unset means the defaults for their role. */ alerts?: { paid?: boolean; attention?: boolean; webhooks?: boolean } };
 export type Invite = { id: string; orgId: string; email: string; role: Role; tokenHash: string; expiresAt: string; by: string };
 export type AccountAudit = { at: string; action: string; by?: string; org?: string; detail?: string; ip: string };
 

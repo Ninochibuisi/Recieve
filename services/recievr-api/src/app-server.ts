@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { API_SCOPES, BoundedMap, CHAINS, SETTLEMENT_ASSETS, TX_EXPLORERS, findVerified, isCheckoutChain, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
+import { alertsOf, type AlertPrefs } from "./merchant-alerts.js";
 import { EngineError, SUBSCRIBABLE_EVENTS, USE_CASES, refundedCents, type Refund, type Merchant, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { LIMITS, ROLES, VOLUMES, isNo, levelLimits, type Accounts, type Action, type No, type Review } from "./accounts.js";
@@ -686,6 +687,18 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
         webhooks: deliveries.map((o) => ({ id: o.id, type: o.event.type, createdAt: new Date(o.event.created * 1000).toISOString(), status: o.status, attempts: o.attempts })),
       },
     };
+  });
+
+  /* ----- email alerts: each member picks which they get ----- */
+  app.get("/app/api/orgs/:org/alerts", { schema: orgParams }, async (req) => {
+    const g = await allow(req, "view");
+    return { alerts: alertsOf(g.member) };
+  });
+  app.post("/app/api/orgs/:org/alerts", { schema: { ...orgParams, body: obj({ paid: { type: "boolean" }, attention: { type: "boolean" }, webhooks: { type: "boolean" } }, ["paid", "attention", "webhooks"]) } }, async (req) => {
+    const g = await allow(req, "view");
+    const b = req.body as AlertPrefs;
+    await A.store.putMember({ ...g.member, alerts: { paid: b.paid, attention: b.attention, webhooks: b.webhooks } });
+    return { alerts: b };
   });
 
   /* ----- refunds: the business sends from its own wallet; we record it and check it on the network ----- */

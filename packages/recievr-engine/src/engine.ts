@@ -181,6 +181,8 @@ export type EngineConfig = {
   onDecoy?: (keyId: string) => void;
   /** Told of every event sent to a merchant, so owners can be alerted to the ones that matter. */
   onEvent?: (merchantId: string, type: WebhookEventType, data: Record<string, unknown>) => void;
+  /** An update to a project's webhook was given up on after every retry. */
+  onWebhookGaveUp?: (merchantId: string, type: WebhookEventType) => void;
   /** Hosted checkout origin, e.g. https://pay.recievr.com */
   checkoutBase: string;
   /** Deployed router contract per chain (wallet mode). */
@@ -2339,7 +2341,10 @@ export class RecievrEngine {
       } else {
         const next = nextWebhookAttempt(o.attempts, now, this.ports.random.float());
         if (next) o.nextAt = next;
-        else o.status = "dead";
+        else {
+          o.status = "dead";
+          this.cfg.onWebhookGaveUp?.(o.merchantId, o.event.type);
+        }
       }
       await this.store.updateOutbox(o);
     }

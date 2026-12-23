@@ -240,6 +240,10 @@ try {
   await step("developers: a limited key, and the log of calls the server made", async () => {
     await page.locator(".list-row").first().click();
     await page.locator(".subtabs").getByRole("link", { name: "Developers" }).click();
+    await page.getByRole("heading", { name: "Code samples" }).waitFor();
+    await page.getByRole("tab", { name: "Python" }).click();
+    assert.match(await page.locator(".sample pre").filter({ hasText: "urllib" }).innerText(), /\/v1\/sessions[\s\S]*Idempotency-Key/, "the checkout call in Python");
+    assert.match(await page.locator(".sample pre").filter({ hasText: "hmac" }).innerText(), /compare_digest/, "and the signature check");
     await page.getByRole("heading", { name: "Limited keys" }).waitFor();
     await page.getByLabel("Name", { exact: true }).fill("Store plugin");
     await page.getByRole("checkbox", { name: "Read checkouts" }).uncheck();
@@ -330,6 +334,15 @@ try {
   await step("security: new recovery codes after a passkey touch", async () => {
     await side("Security");
     await page.getByRole("heading", { name: "Security" }).waitFor();
+    // email alerts: an owner starts with all three, and turns payments off
+    const paidBox = page.getByRole("checkbox", { name: /Each payment/ });
+    await paidBox.waitFor();
+    assert.equal(await paidBox.isChecked(), true);
+    await paidBox.uncheck();
+    await page.getByText("Saved", { exact: true }).waitFor();
+    const acct = (await store.byEmail(ME))!;
+    const member = (await store.membershipsOf(acct.id))[0]!;
+    assert.deepEqual(member.alerts, { paid: false, attention: true, webhooks: true });
     await page.getByRole("button", { name: "Make new codes" }).click();
     await page.locator(".codes li").first().waitFor();
     const fresh = await page.locator(".codes li").allTextContents();
