@@ -5,6 +5,7 @@ import { CASES, NewProjectFlow, SetupGuide } from "./setup";
 import { GoLive } from "./golive";
 import { PaymentPage, Payments, PaymentTable } from "./payments";
 import { CustomerPage, Customers } from "./customers";
+import { Payouts } from "./payouts";
 import { AuthenticatorCard, PasswordCard } from "./auth";
 import { live, site } from "./site";
 import { Logo } from "./logo";
@@ -51,6 +52,7 @@ const Icon = {
   projects: <svg {...sv}><rect x="2.5" y="3.5" width="6.5" height="6.5" rx="2" /><rect x="11" y="3.5" width="6.5" height="6.5" rx="2" /><rect x="2.5" y="12" width="6.5" height="5" rx="2" /><rect x="11" y="12" width="6.5" height="5" rx="2" /></svg>,
   business: <svg {...sv}><rect x="2.5" y="6" width="15" height="10.5" rx="2" /><path d="M7 6V4.5A1.5 1.5 0 0 1 8.5 3h3A1.5 1.5 0 0 1 13 4.5V6M2.5 10.5h15" /></svg>,
   customers: <svg {...sv}><circle cx="10" cy="7" r="3" /><path d="M4 17c.7-3 3-4.5 6-4.5s5.3 1.5 6 4.5" /></svg>,
+  payouts: <svg {...sv}><rect x="2.5" y="5" width="15" height="11" rx="2" /><path d="M2.5 9h15M6 13h3" /></svg>,
   team: <svg {...sv}><circle cx="7.5" cy="7" r="2.8" /><path d="M2.5 16.5c.6-2.6 2.6-4 5-4s4.4 1.4 5 4" /><circle cx="14" cy="7.5" r="2.2" /><path d="M14.5 12.2c1.6.3 2.7 1.5 3 3.3" /></svg>,
   shield: <svg {...sv}><path d="M10 2.5 16 5v4.5c0 4-2.6 6.8-6 8-3.4-1.2-6-4-6-8V5Z" /><path d="m7.5 10 1.8 1.8L13 8" /></svg>,
   out: <svg {...sv}><path d="M8 3.5H5A1.5 1.5 0 0 0 3.5 5v10A1.5 1.5 0 0 0 5 16.5h3M12.5 13.5 16 10l-3.5-3.5M16 10H8" /></svg>,
@@ -110,12 +112,13 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
 
   const parts = (route.split("?")[0] ?? "").split("/").filter(Boolean);
   let section = parts[0] ?? "home";
-  if (testing && section !== "projects" && section !== "payments" && section !== "customers") section = "home";
+  if (testing && section !== "projects" && section !== "payments" && section !== "customers" && section !== "payouts") section = "home";
   const current = testing ? testOrg : org;
   const nav = [
     { id: "home", label: "Home", icon: Icon.home },
     { id: "payments", label: "Payments", icon: Icon.payments },
     { id: "customers", label: "Customers", icon: Icon.customers },
+    { id: "payouts", label: "Payouts", icon: Icon.payouts },
     { id: "projects", label: "Projects", icon: Icon.projects },
     ...(testing
       ? []
@@ -133,6 +136,7 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
   else if (section === "payments") page = <Payments key={current.id} org={current} />;
   else if (section === "customers" && parts[1]) page = <CustomerPage key={parts[1]} org={current} id={decodeURIComponent(parts[1])} />;
   else if (section === "customers") page = <Customers key={current.id} org={current} />;
+  else if (section === "payouts") page = <Payouts key={current.id} org={current} />;
   else if (section === "projects") page = <Projects key={current.id} org={current} />;
   else if (section === "business" && org) page = <GoLive org={org} goProjects={() => (refresh(), go("/projects"))} />;
   else if (section === "team" && org) page = <Team org={org} me={me} />;
@@ -896,7 +900,7 @@ export const PAYMENT_STATE: Record<string, { label: string; tone: string }> = {
   refunded: { label: "Refunded", tone: "idle" },
   failed: { label: "Needs a person", tone: "bad" },
 };
-const PAYOUT_STATE: Record<string, { label: string; tone: string }> = {
+export const PAYOUT_STATE: Record<string, { label: string; tone: string }> = {
   pending_approval: { label: "Waiting for approval", tone: "wait" },
   queued: { label: "Queued", tone: "wait" },
   sent: { label: "Sent", tone: "wait" },

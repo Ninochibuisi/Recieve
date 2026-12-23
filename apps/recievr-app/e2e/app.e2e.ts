@@ -303,6 +303,15 @@ try {
     await page.locator(".refund .badge", { hasText: "Refunded" }).waitFor();
     await page.getByText("Refunded so far: $25.00.").waitFor();
     await shot(page, "8k-refund");
+    await side("Payouts");
+    await page.getByRole("heading", { name: "Statements" }).waitFor();
+    const month = page.locator("tbody tr").first();
+    assert.match(await month.innerText(), /\$80\.80/, "the paid checkout is on this month's statement");
+    const [file] = await Promise.all([page.waitForEvent("download"), month.getByRole("button", { name: /Download/ }).click()]);
+    const csv = await (await import("node:fs/promises")).readFile((await file.path()) as string, "utf8");
+    assert.match(csv, /order-3001[\s\S]*"80\.80"[\s\S]*"25\.00"/, "each payment with its refund");
+    assert.match(csv, /"Total"/);
+    await shot(page, "8l-payouts");
     await side("Projects");
     await page.getByRole("heading", { name: "Projects" }).waitFor();
   });

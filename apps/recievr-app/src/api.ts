@@ -59,7 +59,7 @@ export type ProjectDetail = {
 };
 export type Coin = { symbol: string; chain: string; chainName: string; decimals: number };
 export type Customer = { id?: string; email?: string; name?: string };
-export type PaymentRow = { id: string; reference: string; amountCents: number; priceCents: number; state: string; createdAt: string; coin: Coin | null; receivedCents: number | null; linkId: string | null; customer: Customer | null; refundedCents: number };
+export type PaymentRow = { id: string; reference: string; amountCents: number; priceCents: number; state: string; createdAt: string; coin: Coin | null; receivedCents: number | null; linkId: string | null; customer: Customer | null; refundedCents: number; feeCents: number; settledAt: string | null };
 export type RefundRow = { id: string; amountCents: number; to: string; chain: string; chainName: string; symbol: string; amount: string; decimals: number | null; status: "waiting" | "confirmed" | "cancelled"; tx: Tx | null; createdAt: string; confirmedAt: string | null };
 export type Tx = { hash: string; url: string | null };
 export type PaymentRecord = {

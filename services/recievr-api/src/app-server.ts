@@ -642,6 +642,8 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
         linkId: s.linkId ?? null,
         customer: s.customer ?? null,
         refundedCents: refundedCents(s, false),
+        feeCents: s.state === "settled" ? deps.engine.feeOf(s) : 0,
+        settledAt: s.state === "settled" ? ([...s.history].reverse().find((h) => h.state === "settled")?.at ?? null) : null,
       })),
     };
   });
