@@ -106,7 +106,7 @@ test("paid in another token: the relayer converts it on the way, for at least th
 });
 
 test("a checkout paid in the network's own coin never gets a forwarder, which could only pass tokens on", async () => {
-  const w = await world({ tunnel: true });
+  const w = await world({ tunnel: true, nativeDeposits: true });
   w.advance(25 * 3600_000);
   const c = await checkout(w, NATIVE);
   const s = (await w.engine.session(c.id))!;
@@ -115,7 +115,7 @@ test("a checkout paid in the network's own coin never gets a forwarder, which co
 });
 
 test("switching from a token to the network's own coin never reuses the forwarder, and switching back does", async () => {
-  const w = await world({ tunnel: true, allocate: () => "0x1111111111111111111111111111111111111111" });
+  const w = await world({ tunnel: true, nativeDeposits: true, allocate: () => "0x1111111111111111111111111111111111111111" });
   w.advance(25 * 3600_000);
   const c = await checkout(w);
   const s0 = (await w.engine.session(c.id))!;

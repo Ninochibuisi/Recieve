@@ -259,6 +259,14 @@ export type EngineConfig = {
   dailyCheckoutCents?: number;
   /** How long after a referred project joins its payments still earn the referrer a share. */
   referralMonths: number;
+  /**
+   * Networks whose token deposits this server watches end to end. A deposit address is only ever given out on
+   * one of these: money sent where nothing watches would arrive and never be credited. Empty (the default): none,
+   * so a server that forgets to say gives out no addresses rather than ones it can't see.
+   */
+  depositChains: readonly ChainId[];
+  /** Networks whose native-coin deposits are watched too. Empty (the default): a native coin is never quoted to an address. */
+  nativeDepositChains: readonly ChainId[];
 };
 
 /** Whole dollars for messages: 500000 cents reads "$5,000". */
@@ -269,6 +277,8 @@ export const DEFAULT_CONFIG: Omit<EngineConfig, "pepper" | "checkoutBase" | "rou
   feeMinCents: FEE_MIN_CENTS,
   referralShareBps: 2_000,
   referralMonths: 12,
+  depositChains: [],
+  nativeDepositChains: [],
   slippageBps: 50,
   stableSwapToleranceBps: 30,
   privatePayoutsByDefault: true,
@@ -1313,6 +1323,9 @@ export class RecievrEngine {
     if (!c) throw new EngineError("INVALID_REQUEST", "unknown network");
     if (pick.mode === "wallet" && (!c.walletMode || !this.cfg.routers[pick.chain])) throw new EngineError("QUOTE_REFUSED", "Paying from a connected wallet isn't available on this network. Send to an address instead.");
     if (!isCheckoutChain(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This network isn't available for payments. Pick another one.");
+    // Never an address nothing watches: a payment there would arrive and never be credited.
+    if (pick.mode === "deposit" && !this.cfg.depositChains.includes(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This network isn't available right now. Try another one.");
+    if (pick.mode === "deposit" && pick.token === NATIVE && !this.cfg.nativeDepositChains.includes(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This coin can't be sent to an address on this network yet. Pick a dollar coin such as USDC or USDT instead.");
     const m = (await this.store.getMerchant(s.merchantId)) as Merchant;
     if (m.settings?.networks && !m.settings.networks.includes(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This shop doesn't take payments on this network. Pick another one.");
     // A wallet payment goes straight to the payout address in the customer's own transaction, so it waits out

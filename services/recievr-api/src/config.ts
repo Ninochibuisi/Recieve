@@ -6,7 +6,7 @@
 import { existsSync } from "node:fs";
 import { HDKey } from "@scure/bip32";
 import { mnemonicToSeedSync } from "@scure/bip39";
-import { CHAINS, isValidPayoutAddress, type ChainId } from "@recievr/core";
+import { CHAINS, RECEIVING_CHAINS, isValidPayoutAddress, type ChainId } from "@recievr/core";
 import type { EngineConfig } from "@recievr/engine";
 
 /** The shared wallet test mode uses on a network that has none set: a public test address that never holds real money. */
@@ -407,6 +407,9 @@ export function engineSettings(cfg: Config): Pick<EngineConfig, "pepper" | "chec
     hotWallets: cfg.hotWallets,
     livemode: cfg.livemode,
     sandbox: cfg.sandbox,
+    // The sandbox's simulated chain is the only thing it receives on: its company-wallet networks. A real
+    // server is given the networks it actually watches when it starts (main.ts); until then, none.
+    depositChains: cfg.sandbox ? (Object.keys(cfg.hotWallets) as ChainId[]).filter((c) => RECEIVING_CHAINS.includes(c)) : [],
     ...cfg.limits,
     payerDetailsCents: cfg.aml.payerDetailsCents,
     blockedCountries: cfg.aml.blockedCountries,

@@ -22,7 +22,7 @@ function bound(self: unknown): void {
   if (!self || typeof (self as { forward?: unknown }).forward !== "function") throw new Error("signer method called without its signer");
 }
 
-export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: number; flagged?: string[]; signerFails?: boolean | "pending"; store?: EngineStore; allocate?: () => string; vaults?: boolean; tunnel?: boolean; forwardFails?: boolean; delay?: [number, number]; float?: () => number; aged?: boolean; site?: string; txs?: Map<string, (DepositTransfer & { to: string })[]>; lookupFails?: boolean; parityBps?: Record<string, number>; limits?: { max?: number; daily?: number } } = {}) {
+export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: number; flagged?: string[]; signerFails?: boolean | "pending"; store?: EngineStore; allocate?: () => string; vaults?: boolean; tunnel?: boolean; forwardFails?: boolean; delay?: [number, number]; float?: () => number; aged?: boolean; site?: string; txs?: Map<string, (DepositTransfer & { to: string })[]>; lookupFails?: boolean; parityBps?: Record<string, number>; limits?: { max?: number; daily?: number }; nativeDeposits?: boolean } = {}) {
   let t = new Date("2026-12-02T12:00:00Z").getTime();
   let n = 0;
   const sent: { url: string; headers: Record<string, string>; body: string }[] = [];
@@ -109,6 +109,9 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
     checkoutBase: "https://checkout.recievr.test",
     routers: { arbitrum: ROUTER },
     hotWallets: { tron: HOT_TRON, arbitrum: HOT_ARB },
+    // The engine doesn't care which network it is; these stand for networks a watcher reads.
+    depositChains: ["tron", "arbitrum"],
+    ...(opts.nativeDeposits ? { nativeDepositChains: ["arbitrum"] } : {}),
     forwardDelayMinSeconds: opts.delay?.[0] ?? 0,
     forwardDelayMaxSeconds: opts.delay?.[1] ?? 0,
     ...(opts.site ? { siteUrl: opts.site } : {}),

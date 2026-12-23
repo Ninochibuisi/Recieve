@@ -149,6 +149,14 @@ export const TX_EXPLORERS: Readonly<Record<ChainId, string>> = Object.freeze({
  */
 export const CHECKOUT_CHAINS: readonly ChainId[] = Object.freeze(["ethereum", "arbitrum", "base", "optimism", "polygon", "bsc", "avalanche", "tron", "solana", "bitcoin", "litecoin"] as ChainId[]);
 
+/**
+ * The checkout networks this software can watch for deposits today: tokens on EVM networks, read from their
+ * Transfer logs. Tron, Solana, Bitcoin and Litecoin have no deposit watcher yet, and neither does any network's
+ * own coin (ETH, BNB and so on send no token log), so none of those is ever given an address. A server still
+ * only receives on the networks it has nodes and keys for; this is the most it may claim.
+ */
+export const RECEIVING_CHAINS: readonly ChainId[] = Object.freeze(CHECKOUT_CHAINS.filter((c) => CHAINS[c].family === "evm"));
+
 export function isCheckoutChain(id: string): id is ChainId {
   return (CHECKOUT_CHAINS as readonly string[]).includes(id);
 }

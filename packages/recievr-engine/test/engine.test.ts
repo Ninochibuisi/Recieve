@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CHAINS, NATIVE, verifyWebhook, type ChainId } from "@recievr/core";
-import { EngineError, SUBSCRIBABLE_EVENTS, toleranceFor, withFee } from "../src/index.js";
+import { EngineError, RecievrEngine, SUBSCRIBABLE_EVENTS, toleranceFor, withFee } from "../src/index.js";
 import { FEE_BPS, FEE_MIN_CENTS, feeCents } from "@recievr/core";
-import { DEPOSIT_TRON, HOT_ARB, MERCHANT_ADDR, deposit, ethArb, newCheckout, routerEvent, usdcArb, usdtTron, world } from "./helpers.js";
+import { DEPOSIT_TRON, HOT_ARB, HOT_TRON, MERCHANT_ADDR, deposit, ethArb, newCheckout, routerEvent, usdcArb, usdtTron, world } from "./helpers.js";
 
 /* ---------- merchant onboarding and API ---------- */
 
@@ -456,6 +456,26 @@ test("the address expires with its checkout, is watched 7 more days for late pay
   assert.deepEqual(await w.engine.watchedDepositKeys(), [key]);
   w.advance(2 * 86_400_000);
   assert.deepEqual(await w.engine.watchedDepositKeys(), [], "retired after the late-payment window");
+});
+
+test("an address is only given out where a watcher reads deposits, so no payment arrives unseen", async () => {
+  const w = await world();
+  const s = await newCheckout(w);
+  // Bitcoin, Solana and Litecoin are listed, but nothing here watches them: no address, whatever the client asks for.
+  for (const [chain, token] of [["bitcoin", NATIVE], ["solana", NATIVE], ["litecoin", NATIVE], ["base", "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"]] as [ChainId, string][]) {
+    await assert.rejects(w.engine.quote(s.client_token, { chain, token, mode: "deposit" }), (e: EngineError) => e.code === "QUOTE_REFUSED" && /isn't available right now/.test(e.message), chain);
+  }
+  // A watched network's own coin has no watcher yet (it sends no token log), so it is never quoted to an address.
+  await assert.rejects(w.engine.quote(s.client_token, { chain: "arbitrum", token: NATIVE, mode: "deposit" }), (e: EngineError) => e.code === "QUOTE_REFUSED" && /Pick a dollar coin/.test(e.message));
+  const view = await w.engine.quote(s.client_token, { chain: "tron", token: usdtTron.address, mode: "deposit" });
+  assert.ok(view.quote?.depositAddress, "a watched token still gets its address");
+});
+
+test("an engine told nothing about watchers gives out no addresses at all", async () => {
+  const w = await world();
+  const bare = new RecievrEngine((w.engine as unknown as { ports: never }).ports, { pepper: "p".repeat(40), checkoutBase: "https://checkout.recievr.test", routers: {}, hotWallets: { tron: HOT_TRON } }, (w.engine as unknown as { store: never }).store);
+  const s = await newCheckout({ ...w, engine: bare });
+  await assert.rejects(bare.quote(s.client_token, { chain: "tron", token: usdtTron.address, mode: "deposit" }), /isn't available right now/);
 });
 
 test("only the allowed networks can be paid on", async () => {

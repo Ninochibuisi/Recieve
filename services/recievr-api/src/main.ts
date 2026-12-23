@@ -7,7 +7,7 @@ import { mkdir } from "node:fs/promises";
 import { parseBackupKeys } from "./backup.js";
 import { newestBackup, runBackup } from "./backup-schedule.js";
 import { randomBytes } from "node:crypto";
-import { CHAINS, FailureGuard, FallbackFailureStore, NATIVE, SIGN_IN_RULES, VERIFIED_TOKENS, type ChainId, type Token, type WebhookEventType } from "@recievr/core";
+import { CHAINS, FailureGuard, FallbackFailureStore, NATIVE, RECEIVING_CHAINS, SIGN_IN_RULES, VERIFIED_TOKENS, type ChainId, type Token, type WebhookEventType } from "@recievr/core";
 import { CatalogScreening, JsonRpc, tokenHoldings, DEFAULT_ENDPOINTS, LivePrices, OnChainRoutes, ChainWatcher, RouterWatcher, XpubAddresses, buildFlushTx, buildSwap, buildWalletTx, defaultRpcs, forwarderAddress, quoteExactIn, transfersInTx, treasuryProblems, WitnessGate, witnessedTransfersInTx } from "@recievr/chain";
 import { Outflows, PayoutService, Reconciler, RecievrEngine, RevenueService, SqlRevenueStore, SandboxChain, SandboxSimulator, confirmOutgoing as confirmSession, sandboxScreening, sandboxTokens, guardSigner, type TransactionReader } from "@recievr/engine";
 import { BlocklistScreening, HttpSigner, RefusingSigner, dnsResolver, httpsWebhooks, signerFetch } from "./adapters.js";
@@ -170,7 +170,7 @@ async function main() {
       return rpcs[chain] && CHAINS[chain].family === "evm" ? readOurTx(chain, hash) : null;
     },
   };
-  const evmReceiving = ([...new Set([...Object.keys(cfg.xpubs), ...Object.keys(cfg.tunnels)])] as ChainId[]).filter((c) => CHAINS[c].family === "evm" && rpcs[c] && (cfg.hotWallets[c] || cfg.tunnels[c]));
+  const evmReceiving = ([...new Set([...Object.keys(cfg.xpubs), ...Object.keys(cfg.tunnels)])] as ChainId[]).filter((c) => RECEIVING_CHAINS.includes(c) && rpcs[c] && (cfg.hotWallets[c] || cfg.tunnels[c]));
   // The sandbox receives only simulated payments, so it watches no real network for deposits.
   const evmWatched = sandboxChain ? [] : evmReceiving;
   /* A second provider per chain must agree before a payment counts. Required on a live server. */
@@ -196,6 +196,9 @@ async function main() {
     onDecoy: (keyId) => void outflows.pause(`a decoy API key (${keyId}) was used: a key has leaked from wherever it was planted`, "decoy key"),
     onEvent: tell,
     ...engineSettings(cfg),
+    // Addresses only where a watcher reads deposits: the same list the checkout offers. Native coins: none yet.
+    ...(sandboxChain ? {} : { depositChains: evmReceiving }),
+    nativeDepositChains: [],
   }, store);
   const payouts = new PayoutService(engine, ports, store, payoutStore, { pepper: cfg.pepper, hotWallets: cfg.hotWallets, onEvent: tell, onUnusual: (u) => alarms.unusualPayout(u) });
 

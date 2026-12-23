@@ -18,7 +18,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { API_SCOPES, BoundedMap, CHAINS, SETTLEMENT_ASSETS, TX_EXPLORERS, findVerified, isCheckoutChain, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
+import { API_SCOPES, BoundedMap, CHAINS, RECEIVING_CHAINS, SETTLEMENT_ASSETS, TX_EXPLORERS, findVerified, isCheckoutChain, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
 import { alertsOf, type AlertPrefs } from "./merchant-alerts.js";
 import { EngineError, SUBSCRIBABLE_EVENTS, USE_CASES, refundedCents, type Refund, type Merchant, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
@@ -462,7 +462,8 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     return { org: { id: r.org.id, name: r.org.name, mode: r.org.mode }, role: r.role };
   });
 
-  app.get("/app/api/options", async () => ({ mode: A.mode, otherDashboard: deps.otherDashboard ?? null, testMode: !!deps.testLink?.url, volumes: VOLUMES, publicUrl: deps.publicUrl ?? null, settlement: SETTLEMENT_ASSETS.map((a) => ({ chain: a.chain, chainName: CHAINS[a.chain].name, symbol: a.symbol })), networks: (Object.keys(CHAINS) as ChainId[]).filter((c) => isCheckoutChain(c)).map((c) => ({ id: c, name: CHAINS[c].name })) }));
+  app.get("/app/api/options", async () => ({ mode: A.mode, otherDashboard: deps.otherDashboard ?? null, testMode: !!deps.testLink?.url, volumes: VOLUMES, publicUrl: deps.publicUrl ?? null, settlement: SETTLEMENT_ASSETS.map((a) => ({ chain: a.chain, chainName: CHAINS[a.chain].name, symbol: a.symbol })), // Only networks payments can be received on: a merchant is never offered one no customer could pay on.
+    networks: RECEIVING_CHAINS.map((c) => ({ id: c, name: CHAINS[c].name })) }));
 
   /* ----- an organisation ----- */
 

@@ -35,7 +35,7 @@ export async function sandboxWorld(opts: { sandbox?: boolean; vaults?: boolean; 
     ...(opts.vaults ? { vaults: { address: (_c: string, i: number) => `0x${(0xc0ffee000 + i).toString(16).padStart(40, "0")}`, next: async () => ++vaultN } } : {}),
   };
   const store = new MemoryStore();
-  const engine = new RecievrEngine(ports, { pepper: "p".repeat(40), checkoutBase: "https://pay.sandbox.test", routers: {}, hotWallets: { arbitrum: HOT }, sandbox: opts.sandbox ?? true, forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0, ...(opts.siteUrl ? { siteUrl: opts.siteUrl } : {}) }, store);
+  const engine = new RecievrEngine(ports, { pepper: "p".repeat(40), checkoutBase: "https://pay.sandbox.test", routers: {}, hotWallets: { arbitrum: HOT }, depositChains: ["arbitrum"], sandbox: opts.sandbox ?? true, forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0, ...(opts.siteUrl ? { siteUrl: opts.siteUrl } : {}) }, store);
   const sim = new SandboxSimulator(engine, chain, () => new Date(t));
   const project = async (name = "Northwind Audio") =>
     engine.registerMerchant({ name, domain: "northwind.example", webhookUrl: "https://northwind.example/hooks", allowedOrigins: ["https://northwind.example"], settlement: { chain: "arbitrum", symbol: "USDC", address: MERCHANT } });
