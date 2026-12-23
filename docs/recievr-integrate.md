@@ -38,7 +38,7 @@ The easiest way is the owner dashboard (below). The command line does the same:
 pnpm recievr projects add --name "Senfive" --domain senfive.com \
   --webhook https://senfive.com/api/recievr --origin https://senfive.com \
   --settle arbitrum:USDC:0xYourWallet \
-  --settle-xpub xpub6...   # live: a fresh address of yours for every payment (or --single-address)
+  --single-address         # live: payouts go to this one address. Optional instead: --settle-xpub xpub...
 ```
 
 It prints the API key and webhook secret **once**. Put them in that site's server secrets.
