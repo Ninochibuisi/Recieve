@@ -396,3 +396,5 @@ a.link { color: inherit; text-decoration: underline; text-underline-offset: 3px;
 .event-groups .check { align-items: flex-start; }
 .event-label { display: flex; flex-direction: column; gap: 2px; }
 .input.fit { width: auto; max-width: 100%; }
+.refund { padding: 12px 0; border-top: 1px solid var(--line); }
+.refund:first-child { border-top: 0; padding-top: 0; }

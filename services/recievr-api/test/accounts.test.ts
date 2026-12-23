@@ -1131,3 +1131,33 @@ test("webhook samples are refused on the live server, so a made-up payment never
   assert.equal(r.statusCode, 403);
   assert.match(r.body, /test mode only/);
 });
+
+test("refunds and customers: a customer sent with the checkout, a refund started and checked with a passkey touch; another business can't", async () => {
+  const t = await setup();
+  const owner = await t.signup("ada@northwind.example");
+  const p = await t.newProject(owner);
+  const made = await t.h.app.inject({ method: "POST", url: "/v1/sessions", headers: { authorization: `Bearer ${p.apiKey}`, "idempotency-key": "refund-order-1" }, payload: { amount_cents: 4_900, reference: "order-1", customer: { id: "cus_1", email: "grace@example.com", name: "Grace" } } });
+  assert.equal(made.statusCode, 201, made.body);
+  const sid = (made.json() as { id: string }).id;
+  const sim = await t.h.app.inject({ method: "POST", url: `/v1/test/sessions/${sid}/simulate`, headers: { authorization: `Bearer ${p.apiKey}` }, payload: { outcome: "paid" } });
+  assert.equal(sim.json().state, "settled");
+  assert.deepEqual(sim.json().customer, { id: "cus_1", email: "grace@example.com", name: "Grace" });
+  const base = `/app/api/orgs/${owner.org}/projects/${p.project.id}`;
+  const list = (await t.get(`${base}/payments`, owner.cookie)).json().payments as { customer: { email: string } }[];
+  assert.equal(list[0]!.customer.email, "grace@example.com");
+  const to = "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC";
+  assert.equal((await t.post(`${base}/refunds`, { sessionId: sid, amountCents: 1_000, to }, owner.cookie)).statusCode, 400, "no proof, no refund");
+  const started = await t.post(`${base}/refunds`, { sessionId: sid, amountCents: 1_000, to, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
+  assert.equal(started.statusCode, 200, started.body);
+  const refund = started.json().refund as { id: string; amount: string; symbol: string; status: string };
+  assert.deepEqual([refund.amount, refund.symbol, refund.status], ["10000000", "USDC", "waiting"]);
+  const other = await t.signup("eve@other.example");
+  assert.equal((await t.post(`/app/api/orgs/${other.org}/projects/${p.project.id}/refunds`, { sessionId: sid, amountCents: 1_000, to, proof: await t.proof(other.cookie, other.pk) }, other.cookie)).statusCode, 404);
+  const ok = await t.post(`${base}/refunds/confirm`, { sessionId: sid, refundId: refund.id, txHash: "0x" + "cd".repeat(32), proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
+  assert.equal(ok.json().status, "confirmed", "the sandbox has no network, so a well-formed ID stands in");
+  const one = (await t.get(`${base}/payments/${sid}`, owner.cookie)).json().payment;
+  assert.equal(one.refundedCents, 1_000);
+  assert.equal(one.refundable, 3_900);
+  assert.equal(one.refunds[0].status, "confirmed");
+  assert.equal(one.customer.name, "Grace");
+});

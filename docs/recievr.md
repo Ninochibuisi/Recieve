@@ -235,7 +235,7 @@ Server to server, `Authorization: Bearer rcsk_...`. Writes take an `Idempotency-
 
 | Call | Purpose |
 | --- | --- |
-| `POST /v1/sessions` | `amount_cents`, `reference`. Returns `id`, `checkout_url`, `client_token`, `expires_at` |
+| `POST /v1/sessions` | `amount_cents`, `reference`, optional `customer` (`id`, `email`, `name`) for the Customers page. Returns `id`, `checkout_url`, `client_token`, `expires_at` |
 | `GET /v1/sessions/:id` | State, amount, what it was paid with, the payment transaction |
 | `POST /v1/payout-destinations` | Add a payout address (`chain`, `symbol`, `address`, `label`). Usable after 24 hours |
 | `GET /v1/payout-destinations` | List them, with when each becomes usable |
@@ -246,7 +246,7 @@ Server to server, `Authorization: Bearer rcsk_...`. Writes take an `Idempotency-
 | `GET /v1/payouts/:id` | Status: `pending_approval`, `queued`, `sent`, `confirmed`, `failed`, `cancelled` |
 | `POST /v1/payouts/:id/approve` | With header `x-approval-key` |
 | `POST /v1/payouts/:id/cancel` | Before it is sent; the amount returns to the balance |
-| Webhooks | `checkout.session.payment_detected`, `.completed`, `.expired`, `.underpaid` (with `shortfall_cents`), `.held`, `.refund_due`, `payout.settled`, `payout.sent`, `payout.failed`, `balance.credited`, and the `project.*` alerts above. Signed (`Recievr-Signature`); de-duplicate on `recievr-event-id` |
+| Webhooks | `checkout.session.payment_detected`, `.completed`, `.expired`, `.underpaid` (with `shortfall_cents`), `.held`, `.refund_due`, `.refunded` (a refund the business sent, checked on the network), `payout.settled`, `payout.sent`, `payout.failed`, `balance.credited`, and the `project.*` alerts above. Signed (`Recievr-Signature`); de-duplicate on `recievr-event-id` |
 
 The hosted checkout uses `GET /v1/checkout`, `POST /v1/checkout/quote` and `GET /v1/checkout/status` with its `x-checkout-token`, and the API serves the page itself at `/pay` with a strict CSP and `frame-ancestors` set to the merchant's registered sites.
 

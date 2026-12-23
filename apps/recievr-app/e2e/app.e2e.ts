@@ -276,6 +276,37 @@ try {
     await page.getByRole("heading", { name: "Projects" }).waitFor();
   });
 
+  await step("customers and refunds: a named customer, a refund sent from the business's wallet and checked", async () => {
+    const made = await h.app.inject({ method: "POST", url: "/v1/sessions", headers: { authorization: `Bearer ${firstKey}`, "idempotency-key": "e2e-customer-1" }, payload: { amount_cents: 8_000, reference: "order-3001", customer: { id: "cus_3001", email: "grace@example.com", name: "Grace Hopper" } } });
+    assert.equal(made.statusCode, 201, made.body);
+    const sid = (made.json() as { id: string }).id;
+    // This project settles on a network the test chain doesn't simulate, so the payment is marked paid directly.
+    const st = (await h.store.getSession(sid))!;
+    await h.store.saveSession({ ...st.value, state: "settled" }, st.version, []);
+    await side("Customers");
+    await page.getByRole("heading", { name: "Customers" }).waitFor();
+    const row = page.locator("tbody tr").filter({ hasText: "Grace Hopper" });
+    await row.waitFor();
+    assert.match(await row.innerText(), /\$80\.80/, "the price plus the fee the customer paid");
+    await shot(page, "8j-customers");
+    await row.click();
+    await page.getByRole("heading", { name: "Grace Hopper" }).waitFor();
+    await page.locator("tbody tr").filter({ hasText: "order-3001" }).click();
+    await page.getByRole("heading", { name: "Refunds" }).waitFor();
+    await page.getByLabel("Amount, dollars").fill("25");
+    await page.getByLabel(/Customer's USDC address/).fill("0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC");
+    await page.getByRole("button", { name: "Start a refund" }).click();
+    await page.getByText("Waiting for your transfer").waitFor();
+    assert.match(await page.locator(".refund").first().innerText(), /send exactly 25 USDC/);
+    await page.getByLabel("Transaction ID").fill("0x" + "ef".repeat(32));
+    await page.getByRole("button", { name: "Check transfer" }).click();
+    await page.locator(".refund .badge", { hasText: "Refunded" }).waitFor();
+    await page.getByText("Refunded so far: $25.00.").waitFor();
+    await shot(page, "8k-refund");
+    await side("Projects");
+    await page.getByRole("heading", { name: "Projects" }).waitFor();
+  });
+
   await step("team: invite someone as a viewer", async () => {
     await side("Team");
     await page.getByRole("heading", { name: "Team" }).waitFor();

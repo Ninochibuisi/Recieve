@@ -3,9 +3,9 @@
  * network and when, what was sent on to the business, and every update sent to its server.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, ApiError, cancelled, type OrgRef, type PaymentRecord, type PaymentRow, type Project, type Tx } from "./api";
+import { api, ApiError, cancelled, type OrgRef, type PaymentRecord, type PaymentRow, type Project, type RefundRow, type Tx } from "./api";
 import { PAYMENT_STATE, StateTag, tokens, usd } from "./dashboard";
-import { CopyButton, Problem, when } from "./ui";
+import { Button, CopyButton, Field, Problem, when } from "./ui";
 
 const errText = (e: unknown, fallback: string) => (cancelled(e) ? null : e instanceof ApiError ? e.message : fallback);
 const DAY = 86_400_000;
@@ -56,7 +56,7 @@ export function Payments({ org }: { org: OrgRef }) {
         (!states || states.includes(r.state)) &&
         (!only || r.project.id === only) &&
         Date.parse(r.createdAt) >= since &&
-        (!needle || r.reference.toLowerCase().includes(needle) || r.id.toLowerCase().includes(needle)),
+        (!needle || [r.reference, r.id, r.customer?.email, r.customer?.name, r.customer?.id].some((v) => v?.toLowerCase().includes(needle))),
     );
   }, [rows, q, filter, range, only]);
 
@@ -158,6 +158,7 @@ export function PaymentTable({ rows, showProject }: { rows: (PaymentRow & { proj
               <td className="num">{usd(r.amountCents)}</td>
               <td>
                 <StateTag map={PAYMENT_STATE} state={r.state} />
+                {r.refundedCents ? <span className="badge tone-wait">{r.refundedCents >= r.amountCents ? "Refunded" : "Part refunded"}</span> : null}
               </td>
               <td className="muted">{showProject ? r.project.name : r.coin ? `${r.coin.symbol} on ${r.coin.chainName}` : "Not chosen yet"}</td>
               <td className="muted">{when(r.createdAt)}</td>
@@ -316,6 +317,17 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
                   <dd className="mono">{p.linkId}</dd>
                 </div>
               ) : null}
+              {p.customer ? (
+                <div>
+                  <dt>Customer</dt>
+                  <dd>
+                    <a className="link" href={`#/customers/${encodeURIComponent(customerKey(p.customer))}`}>
+                      {p.customer.name ?? p.customer.email ?? p.customer.id}
+                    </a>
+                    {p.customer.name && p.customer.email ? <span className="muted"> {p.customer.email}</span> : null}
+                  </dd>
+                </div>
+              ) : null}
               {p.payer ? (
                 <div>
                   <dt>Payer</dt>
@@ -400,6 +412,8 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
             ) : null}
           </div>
 
+          {p.state === "settled" || p.refunds.length ? <Refunds org={org} project={project} p={p} onChange={load} /> : null}
+
           <div className="grid2">
             <div className="panel">
               <h2 className="h2">Timeline</h2>
@@ -437,5 +451,143 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
         </>
       ) : null}
     </section>
+  );
+}
+
+/** One customer across payments: the business's own id, else the email, else the name. */
+export const customerKey = (c: { id?: string; email?: string; name?: string }) => (c.id ? `id:${c.id}` : c.email ? `email:${c.email}` : `name:${c.name ?? ""}`);
+
+const REFUND_STATE: Record<RefundRow["status"], { label: string; tone: string }> = {
+  waiting: { label: "Waiting for your transfer", tone: "wait" },
+  confirmed: { label: "Refunded", tone: "ok" },
+  cancelled: { label: "Cancelled", tone: "idle" },
+};
+
+/**
+ * Refunds. Paid money is in the business's own wallet, so the business sends the refund itself;
+ * Recievr says exactly what to send and then checks the transaction on the network.
+ */
+function Refunds({ org, project, p, onChange }: { org: OrgRef; project: string; p: PaymentRecord; onChange: () => void }) {
+  const [amount, setAmount] = useState("");
+  const [to, setTo] = useState("");
+  const [hash, setHash] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const cents = Math.round(Number(amount.replace(/[$,\s]/g, "")) * 100);
+  const run = async (what: string, fn: () => Promise<void>, fallback: string) => {
+    setBusy(what);
+    setError(null);
+    setNote(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(errText(e, fallback));
+    } finally {
+      setBusy("");
+    }
+  };
+  const coin = p.settlesIn;
+  return (
+    <div className="panel stack">
+      <div>
+        <h2 className="h2">Refunds</h2>
+        <p className="muted small">
+          The money is in your wallet, so you send a refund from there. We tell you exactly what to send, then check the transfer on the network before it counts.
+          {p.refundedCents ? ` Refunded so far: ${usd(p.refundedCents)}.` : ""}
+        </p>
+      </div>
+      {p.refunds.length ? (
+        <ul className="rows">
+          {p.refunds.map((r) => (
+            <li key={r.id} className="stack-sm refund">
+              <div className="row between">
+                <strong>{usd(r.amountCents)}</strong>
+                <span className={`badge tone-${REFUND_STATE[r.status].tone}`}>{REFUND_STATE[r.status].label}</span>
+              </div>
+              {r.status === "waiting" ? (
+                <>
+                  <p className="small">
+                    From your wallet, send exactly <strong>{r.decimals !== null ? tokens(r.amount, r.decimals) : r.amount} {r.symbol}</strong> on {r.chainName} to:
+                  </p>
+                  <div className="row">
+                    <span className="mono small break">{r.to}</span>
+                    <CopyButton value={r.to} />
+                  </div>
+                  <div className="row">
+                    <input className="input grow mono" aria-label="Transaction ID" placeholder="Paste the transaction ID once it's sent" value={hash[r.id] ?? ""} onChange={(e) => setHash((h) => ({ ...h, [r.id]: e.target.value }))} />
+                    <Button
+                      kind="ink"
+                      className="btn-sm"
+                      busy={busy === `c:${r.id}`}
+                      disabled={!(hash[r.id] ?? "").trim()}
+                      onClick={() =>
+                        void run(`c:${r.id}`, async () => {
+                          const res = await api.confirmRefund(org.id, project, p.id, r.id, (hash[r.id] ?? "").trim(), await api.proof());
+                          if (res.status === "confirmed") onChange();
+                          else setNote(res.problem ?? "Not confirmed yet.");
+                        }, "Couldn't check the transfer.")
+                      }
+                    >
+                      Check transfer
+                    </Button>
+                    <Button
+                      kind="ghost"
+                      className="btn-sm"
+                      busy={busy === `x:${r.id}`}
+                      onClick={() =>
+                        confirm("Cancel this refund? Only do this if you haven't sent it.") &&
+                        void run(`x:${r.id}`, async () => {
+                          await api.cancelRefund(org.id, project, p.id, r.id, await api.proof());
+                          onChange();
+                        }, "Couldn't cancel it.")
+                      }
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                </>
+              ) : r.tx ? (
+                <p className="small muted">
+                  Sent to <span className="mono">{short(r.to)}</span> in <TxLink tx={r.tx} />
+                  {r.confirmedAt ? `, ${when(r.confirmedAt)}` : ""}
+                </p>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {p.refundable > 0 ? (
+        <form
+          className="stack-sm"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void run("new", async () => {
+              await api.startRefund(org.id, project, p.id, cents, to.trim(), await api.proof());
+              setAmount("");
+              setTo("");
+              onChange();
+            }, "Couldn't start the refund.");
+          }}
+        >
+          <div className="row">
+            <Field label="Amount, dollars">{(id) => <input id={id} className="input" inputMode="decimal" required value={amount} onChange={(e) => setAmount(e.target.value)} placeholder={(p.refundable / 100).toFixed(2)} />}</Field>
+            <Field label={`Customer's ${coin ? `${coin.symbol} address on ${coin.chainName}` : "address"}`}>{(id) => <input id={id} className="input mono" required value={to} onChange={(e) => setTo(e.target.value)} />}</Field>
+          </div>
+          <p className="muted small">Up to {usd(p.refundable)}. Ask the customer for an address on this network that can take {coin?.symbol ?? "this coin"}, or the money is lost.</p>
+          <div>
+            <Button kind="soft" className="btn-sm" type="submit" busy={busy === "new"} disabled={!(cents > 0) || cents > p.refundable || !to.trim()}>
+              Start a refund
+            </Button>
+          </div>
+        </form>
+      ) : null}
+      {note ? (
+        <p className="small" role="status">
+          {note}
+        </p>
+      ) : null}
+      <Problem error={error} />
+    </div>
   );
 }
