@@ -158,12 +158,12 @@ export class Recievr {
      * call are always safe; to also make your own retries safe (a crash
      * between calling and saving), pass a stable `idempotencyKey` you store.
      */
-    create: async (p: { amountCents: number; reference: string; idempotencyKey?: string }): Promise<CheckoutSession> => {
+    create: async (p: { amountCents: number; reference: string; idempotencyKey?: string; /** Your customer, so their payments and refunds show together in the dashboard. */ customer?: { id?: string; email?: string; name?: string } }): Promise<CheckoutSession> => {
       if (!Number.isSafeInteger(p.amountCents) || p.amountCents < 100) throw new TypeError("amountCents must be a whole number of cents, at least 100");
       const r = await this.req<{ id: string; checkout_url: string; client_token: string; expires_at: string }>(
         "POST",
         "/v1/sessions",
-        { amount_cents: p.amountCents, reference: p.reference },
+        { amount_cents: p.amountCents, reference: p.reference, ...(p.customer ? { customer: p.customer } : {}) },
         { "idempotency-key": p.idempotencyKey ?? `sdk-${crypto.randomUUID()}` },
       );
       return { id: r.id, checkoutUrl: r.checkout_url, clientToken: r.client_token, expiresAt: r.expires_at };

@@ -30,6 +30,7 @@ import {
   evaluateWalletPayment,
   DEFAULT_TOKEN_LIMITS,
   findVerified,
+  isValidAddress,
   hashClientToken,
   isDelivered,
   isSameToken,
@@ -444,6 +445,28 @@ export type Session = {
   receipt?: SessionReceipt;
   /** Who paid, for payments at or above `payerDetailsCents`. Kept with the payment record. */
   payer?: { name: string; country: string; at: string };
+  /** The business's own customer, as it sent it when making the checkout. */
+  customer?: SessionCustomer;
+  /** Refunds the business sends from its own wallet. Recievr records them and checks each on the network. */
+  refunds?: Refund[];
+};
+
+export type SessionCustomer = { id?: string; email?: string; name?: string };
+
+export type Refund = {
+  id: string;
+  amountCents: number;
+  /** The customer's address, on the network and in the coin the business was paid in. */
+  to: string;
+  chain: ChainId;
+  token: string;
+  symbol: string;
+  /** Exactly what to send, in the coin's smallest unit. */
+  units: bigint;
+  status: "waiting" | "confirmed" | "cancelled";
+  txHash?: string;
+  createdAt: Date;
+  confirmedAt?: Date;
 };
 
 /** A report a person still has to look at. */
@@ -835,6 +858,85 @@ export class RecievrEngine {
     return s && s.merchantId === merchantId ? s : null;
   }
 
+  /* ---------- refunds ---------- */
+
+  /**
+   * Starts a refund of a paid checkout. Paid money is in the business's own wallet, so the business
+   * sends it; this records how much, to whom and in which coin, so the network check can match it.
+   */
+  async startRefund(merchantId: string, sessionId: string, input: { amountCents: number; to: string }): Promise<Refund> {
+    const s0 = await this.sessionFor(merchantId, sessionId);
+    if (!s0) throw new EngineError("NOT_FOUND", "no such payment");
+    let made: Refund | null = null;
+    await this.mutate(s0.id, (s) => {
+      if (s.state !== "settled") throw new EngineError("INVALID_REQUEST", "only a paid payment can be refunded");
+      const left = s.amountCents - refundedCents(s, true);
+      if (!Number.isSafeInteger(input.amountCents) || input.amountCents < 1 || input.amountCents > left) throw new EngineError("INVALID_REQUEST", `refund from $0.01 up to the $${(left / 100).toFixed(2)} not yet refunded`);
+      const tok = s.settlementToken;
+      const to = input.to.trim();
+      if (!isValidAddress(tok.chain, to)) throw new EngineError("INVALID_REQUEST", `that isn't a ${CHAINS[tok.chain].name} address`);
+      if ((s.refunds ?? []).filter((r) => r.status === "waiting").length >= 5) throw new EngineError("INVALID_REQUEST", "finish or cancel the refunds already waiting first");
+      made = { id: this.ports.random.id("rfd"), amountCents: input.amountCents, to: normalizeKey(tok.chain, to), chain: tok.chain, token: tok.address, symbol: tok.symbol, units: centsToUnits(input.amountCents, tok.decimals), status: "waiting", createdAt: this.ports.clock.now() };
+      s.refunds = [...(s.refunds ?? []), made];
+    });
+    return made as unknown as Refund;
+  }
+
+  async cancelRefund(merchantId: string, sessionId: string, refundId: string): Promise<void> {
+    const s0 = await this.sessionFor(merchantId, sessionId);
+    if (!s0) throw new EngineError("NOT_FOUND", "no such payment");
+    await this.mutate(s0.id, (s) => {
+      const r = (s.refunds ?? []).find((x) => x.id === refundId);
+      if (!r) throw new EngineError("NOT_FOUND", "no such refund");
+      if (r.status !== "waiting") throw new EngineError("INVALID_REQUEST", "only a refund that hasn't been sent can be cancelled");
+      r.status = "cancelled";
+    });
+  }
+
+  /**
+   * Marks a refund done only after reading the transaction from the network: it succeeded, it is
+   * deep enough to be final, and it sent at least the asked amount of the right coin to the
+   * customer's address. A transaction counts for one refund only.
+   */
+  async confirmRefund(merchantId: string, sessionId: string, refundId: string, txHash: string): Promise<{ status: "confirmed" | "not_found" | "not_final" | "wrong" ; problem?: string }> {
+    const s0 = await this.sessionFor(merchantId, sessionId);
+    if (!s0) throw new EngineError("NOT_FOUND", "no such payment");
+    const r0 = (s0.refunds ?? []).find((x) => x.id === refundId);
+    if (!r0) throw new EngineError("NOT_FOUND", "no such refund");
+    if (r0.status !== "waiting") throw new EngineError("INVALID_REQUEST", "this refund is already closed");
+    const tx = normalizeTx(r0.chain, txHash.trim());
+    if (!isTxId(r0.chain, tx)) throw new EngineError("INVALID_REQUEST", `that isn't a ${CHAINS[r0.chain].name} transaction ID`);
+    const used = (await this.store.sessionsFor(merchantId, 5000)).some((x) => (x.refunds ?? []).some((r) => r.txHash?.toLowerCase() === tx.toLowerCase() && r.status === "confirmed"));
+    if (used) return { status: "wrong", problem: "That transaction is already counted for another refund." };
+    // The sandbox has no network: any well-formed ID stands in for a real transfer there, and only there.
+    if (!(this.cfg.sandbox && !this.cfg.livemode)) {
+      const lookup = this.ports.txLookup;
+      if (!lookup) return { status: "not_found", problem: "We can't read that network yet. Contact support to record this refund." };
+      let found: LookedUp[] | null;
+      try {
+        found = await lookup(r0.chain, tx);
+      } catch {
+        return { status: "not_found", problem: "We couldn't reach the network just now. Try again in a minute." };
+      }
+      if (found === null) return { status: "not_found", problem: "We can't read that network yet. Contact support to record this refund." };
+      const right = found.filter((t) => t.succeeded && normalizeKey(r0.chain, t.to) === r0.to && normalizeKey(r0.chain, t.token) === normalizeKey(r0.chain, r0.token));
+      if (!found.length) return { status: "not_found", problem: "We can't see that transaction yet. If you just sent it, try again in a minute." };
+      if (!right.length) return { status: "wrong", problem: `That transaction didn't send ${r0.symbol} to the customer's address.` };
+      const sent = right.reduce((a, t) => a + t.amount, 0n);
+      if (sent < r0.units) return { status: "wrong", problem: `That transaction sent less than the refund.` };
+      if (!right.every((t) => t.canonical !== false && t.depth >= CHAINS[r0.chain].confirmations)) return { status: "not_final", problem: "Seen, but not final yet. Try again in a few minutes." };
+    }
+    await this.mutate(s0.id, (s) => {
+      const r = (s.refunds ?? []).find((x) => x.id === refundId);
+      if (!r || r.status !== "waiting") return false;
+      r.status = "confirmed";
+      r.txHash = tx;
+      r.confirmedAt = this.ports.clock.now();
+      this.emit(s, "checkout.session.refunded", { refund_id: r.id, refund_cents: r.amountCents, refunded_cents: refundedCents(s, false), chain: r.chain, symbol: r.symbol, to: r.to, tx_hash: tx });
+    });
+    return { status: "confirmed" };
+  }
+
   async webhookDeliveries(merchantId: string): Promise<Outbox[]> {
     return (await this.store.outboxFor(merchantId)).filter((o) => !o.receipt).sort((a, b) => b.event.created - a.event.created).slice(0, 100);
   }
@@ -970,7 +1072,7 @@ export class RecievrEngine {
     }
   }
 
-  async createSession(apiKey: string, body: { amount_cents: number; reference: string }, idempotencyKey: string): Promise<{ id: string; checkout_url: string; client_token: string; expires_at: string; amount_cents: number; fee_cents?: number }> {
+  async createSession(apiKey: string, body: { amount_cents: number; reference: string; customer?: SessionCustomer }, idempotencyKey: string): Promise<{ id: string; checkout_url: string; client_token: string; expires_at: string; amount_cents: number; fee_cents?: number }> {
     let m = await this.authenticate(apiKey, "sessions:write");
     this.limit(`create:${m.id}`, LIMITS.createSession);
     if (!/^[A-Za-z0-9_.:-]{8,128}$/.test(idempotencyKey)) throw new EngineError("INVALID_REQUEST", "idempotency key must be 8 to 128 safe characters");
@@ -981,7 +1083,8 @@ export class RecievrEngine {
     if (prior.kind === "conflict") throw new EngineError("IDEMPOTENCY_CONFLICT", "this idempotency key was used for a different request");
     if (!Number.isSafeInteger(body.amount_cents) || body.amount_cents < 100 || body.amount_cents > 100_000_000) throw new EngineError("INVALID_REQUEST", "amount_cents must be a whole number from 100 to 100000000");
     checkReference(body.reference);
-    const { s, tok } = await this.startSession(m, body.amount_cents, body.reference);
+    const customer = body.customer === undefined ? undefined : cleanCustomer(body.customer);
+    const { s, tok } = await this.startSession(m, body.amount_cents, body.reference, customer ? { customer } : {});
     const response = this.sessionReply(s, tok.token);
     await this.store.putIdempotency(idemKey, { fingerprint: fp, response });
     return response;
@@ -2333,9 +2436,40 @@ function countedAmount(s: Session, q: SessionQuote, r: DepositEvaluation): bigin
   return sum;
 }
 
+/** Cents refunded so far; with `waiting`, refunds not yet sent count too. */
+export function refundedCents(s: Pick<Session, "refunds">, waiting: boolean): number {
+  return (s.refunds ?? []).filter((r) => r.status === "confirmed" || (waiting && r.status === "waiting")).reduce((a, r) => a + r.amountCents, 0);
+}
+
+/** Settlement coins are dollar stablecoins: one cent is 10^(decimals-2) units. */
+function centsToUnits(cents: number, decimals: number): bigint {
+  return decimals >= 2 ? BigInt(cents) * 10n ** BigInt(decimals - 2) : BigInt(Math.ceil(cents / 10 ** (2 - decimals)));
+}
+
+function cleanCustomer(c: unknown): SessionCustomer | undefined {
+  if (!c || typeof c !== "object" || Array.isArray(c)) throw new EngineError("INVALID_REQUEST", "customer must be an object with id, email or name");
+  const { id, email, name } = c as Record<string, unknown>;
+  const out: SessionCustomer = {};
+  if (id !== undefined) {
+    if (typeof id !== "string" || !/^[A-Za-z0-9_.:@-]{1,64}$/.test(id)) throw new EngineError("INVALID_REQUEST", "customer.id is 1 to 64 letters, digits or _ . : @ -");
+    out.id = id;
+  }
+  if (email !== undefined) {
+    if (typeof email !== "string" || !isEmail(email.trim())) throw new EngineError("INVALID_REQUEST", "customer.email doesn't look like an email address");
+    out.email = email.trim().toLowerCase();
+  }
+  if (name !== undefined) {
+    if (typeof name !== "string") throw new EngineError("INVALID_REQUEST", "customer.name is text");
+    const n = cleanText(name, 100);
+    if (n) out.name = n;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 /** Every event type a project can turn on or off. The dashboard's test ping is always sent. */
 export const SUBSCRIBABLE_EVENTS: readonly WebhookEventType[] = [
   "checkout.session.completed",
+  "checkout.session.refunded",
   "checkout.session.payment_detected",
   "checkout.session.underpaid",
   "checkout.session.expired",
@@ -2379,6 +2513,8 @@ function sampleData(type: WebhookEventType): Record<string, unknown> {
       return { ...session, reason: "screening" };
     case "checkout.session.refund_due":
       return { ...session, tx_hash: tx, reason: "duplicate_payment" };
+    case "checkout.session.refunded":
+      return { ...session, refund_id: "sample_rfd_0001", refund_cents: 4900, refunded_cents: 4900, chain: "base", symbol: "USDC", to: "0x" + "0".repeat(40), tx_hash: tx };
     case "checkout.session.issue_reported":
       return { ...session, report_id: "sample_rep_0001", category: "paid_not_confirmed", outcome: "escalated" };
     case "payout.settled":

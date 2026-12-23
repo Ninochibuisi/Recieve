@@ -58,7 +58,9 @@ export type ProjectDetail = {
   payouts: { id: string; status: string; chain: string; symbol: string; to: string; amountCents: number | null; reference: string; createdAt: string }[];
 };
 export type Coin = { symbol: string; chain: string; chainName: string; decimals: number };
-export type PaymentRow = { id: string; reference: string; amountCents: number; priceCents: number; state: string; createdAt: string; coin: Coin | null; receivedCents: number | null; linkId: string | null };
+export type Customer = { id?: string; email?: string; name?: string };
+export type PaymentRow = { id: string; reference: string; amountCents: number; priceCents: number; state: string; createdAt: string; coin: Coin | null; receivedCents: number | null; linkId: string | null; customer: Customer | null; refundedCents: number };
+export type RefundRow = { id: string; amountCents: number; to: string; chain: string; chainName: string; symbol: string; amount: string; decimals: number | null; status: "waiting" | "confirmed" | "cancelled"; tx: Tx | null; createdAt: string; confirmedAt: string | null };
 export type Tx = { hash: string; url: string | null };
 export type PaymentRecord = {
   id: string;
@@ -83,6 +85,10 @@ export type PaymentRecord = {
   sentPending: Tx[];
   duplicates: Tx[];
   payer: { name: string; country: string; at: string } | null;
+  customer: Customer | null;
+  refundedCents: number;
+  refundable: number;
+  refunds: RefundRow[];
   history: { at: string; event: string; state: string }[];
   webhooks: { id: string; type: string; createdAt: string; status: "pending" | "delivered" | "dead" | "skipped"; attempts: number }[];
 };
@@ -253,5 +259,8 @@ export const api = {
   setWebhookEvents: (org: string, id: string, events: string[], proof: string) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/webhook/events`, { events, proof }),
   sampleWebhook: (org: string, id: string, type: string) => call<{ delivered: boolean; status: number; problem: string | null; eventId: string; ms: number }>("POST", `/orgs/${org}/projects/${id}/webhook/sample`, { type }),
   newWebhookSecret: (org: string, id: string, proof: string) => call<{ webhookSecret: string; project: Project }>("POST", `/orgs/${org}/projects/${id}/webhook/secret`, { proof }),
+  startRefund: (org: string, id: string, sessionId: string, amountCents: number, to: string, proof: string) => call<{ refund: RefundRow }>("POST", `/orgs/${org}/projects/${id}/refunds`, { sessionId, amountCents, to, proof }),
+  confirmRefund: (org: string, id: string, sessionId: string, refundId: string, txHash: string, proof: string) => call<{ status: "confirmed" | "not_found" | "not_final" | "wrong"; problem: string | null }>("POST", `/orgs/${org}/projects/${id}/refunds/confirm`, { sessionId, refundId, txHash, proof }),
+  cancelRefund: (org: string, id: string, sessionId: string, refundId: string, proof: string) => call<{ ok: true }>("POST", `/orgs/${org}/projects/${id}/refunds/cancel`, { sessionId, refundId, proof }),
   requests: (org: string, id: string) => call<{ requests: ApiRequest[] }>("GET", `/orgs/${org}/projects/${id}/requests`),
 };

@@ -542,3 +542,49 @@ test("sample events: one of each type, marked as samples, refused on the live se
   assert.equal((await w.engine.webhookDeliveries(w.reg.merchant.id))[0]!.sample, true);
   await assert.rejects(w.engine.sendSampleWebhook(w.reg.merchant.id, "webhook.test"), /unknown/);
 });
+
+/* ---------- refunds and customers ---------- */
+
+test("refunds: the business sends from its wallet, and a refund counts only once the network shows it in full", async () => {
+  const txs = new Map<string, (import("@recievr/core").DepositTransfer & { to: string })[]>();
+  const w = await world({ aged: true, txs });
+  const s = await w.engine.createSession(w.reg.apiKey, { amount_cents: 12_900, reference: "Order 1042", customer: { id: "cus_42", email: "Ada@Example.com ", name: "Ada" } }, "idem-refund-1");
+  const id = w.reg.merchant.id;
+  await assert.rejects(w.engine.startRefund(id, s.id, { amountCents: 100, to: "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC" }), /only a paid payment/);
+  await w.engine.quote(s.client_token, { chain: "arbitrum", token: NATIVE, mode: "wallet" });
+  await w.engine.ingestRouterEvent(routerEvent(s.id, { depth: 300 }));
+  await w.engine.tick();
+  const paid = (await w.engine.sessionFor(id, s.id))!;
+  assert.equal(paid.state, "settled");
+  assert.deepEqual(paid.customer, { id: "cus_42", email: "ada@example.com", name: "Ada" });
+  const customer = "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC";
+  await assert.rejects(w.engine.startRefund(id, s.id, { amountCents: 12_901, to: customer }), /up to/);
+  await assert.rejects(w.engine.startRefund(id, s.id, { amountCents: 100, to: "TJCnKsPa7y5okkXvQAidZBzqx3QyQ6sxMW" }), /isn't a Arbitrum|isn't a/);
+  await assert.rejects(w.engine.startRefund("mer_other", s.id, { amountCents: 100, to: customer }), /no such payment/);
+  const r = await w.engine.startRefund(id, s.id, { amountCents: 2_000, to: customer });
+  assert.equal(r.units, 20_000_000n, "$20 of a 6-decimal dollar coin");
+  assert.equal(r.symbol, "USDC");
+  const hash = "0x" + "ab".repeat(32);
+  const send = (over: Partial<import("@recievr/core").DepositTransfer & { to: string }> = {}) => txs.set(`arbitrum:${hash}`, [{ txHash: hash, logIndex: 0, token: usdcArb.address, amount: 20_000_000n, senders: [MERCHANT_ADDR], depth: 300, canonical: true, succeeded: true, seenAt: w.now(), to: customer.toLowerCase(), ...over }]);
+  assert.equal((await w.engine.confirmRefund(id, s.id, r.id, hash)).status, "not_found");
+  send({ token: "0x" + "9".repeat(40) });
+  assert.equal((await w.engine.confirmRefund(id, s.id, r.id, hash)).status, "wrong", "wrong coin");
+  send({ amount: 19_999_999n });
+  assert.equal((await w.engine.confirmRefund(id, s.id, r.id, hash)).status, "wrong", "too little");
+  send({ succeeded: false });
+  assert.equal((await w.engine.confirmRefund(id, s.id, r.id, hash)).status, "wrong", "a failed transfer doesn't count");
+  send({ depth: 2 });
+  assert.equal((await w.engine.confirmRefund(id, s.id, r.id, hash)).status, "not_final");
+  send();
+  const before = w.sent.length;
+  assert.equal((await w.engine.confirmRefund(id, s.id, r.id, hash)).status, "confirmed");
+  await w.engine.tick();
+  const hook = JSON.parse(w.sent[before]!.body);
+  assert.equal(hook.type, "checkout.session.refunded");
+  assert.deepEqual([hook.data.refund_cents, hook.data.refunded_cents, hook.data.tx_hash], [2_000, 2_000, hash]);
+  const again = await w.engine.startRefund(id, s.id, { amountCents: 1_000, to: customer });
+  assert.equal((await w.engine.confirmRefund(id, s.id, again.id, hash)).status, "wrong", "one transaction counts for one refund");
+  await w.engine.cancelRefund(id, s.id, again.id);
+  await assert.rejects(w.engine.startRefund(id, s.id, { amountCents: 10_901, to: customer }), /up to/, "what's left is the price less refunds already sent");
+  await assert.rejects(w.engine.createSession(w.reg.apiKey, { amount_cents: 500, reference: "x-1", customer: { email: "nope" } }, "idem-refund-2"), /email/);
+});

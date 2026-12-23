@@ -129,6 +129,8 @@ export type WebhookEventType =
   | "checkout.session.held"
   | "checkout.session.refund_due"
   | "checkout.session.issue_reported"
+  /** A refund the business sent from its own wallet, checked on the network. */
+  | "checkout.session.refunded"
   | "payout.settled"
   | "payout.sent"
   | "payout.failed"

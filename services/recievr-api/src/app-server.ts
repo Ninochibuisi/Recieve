@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { API_SCOPES, BoundedMap, CHAINS, SETTLEMENT_ASSETS, TX_EXPLORERS, findVerified, isCheckoutChain, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
-import { EngineError, SUBSCRIBABLE_EVENTS, USE_CASES, type Merchant, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
+import { EngineError, SUBSCRIBABLE_EVENTS, USE_CASES, refundedCents, type Refund, type Merchant, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { LIMITS, ROLES, VOLUMES, isNo, levelLimits, type Accounts, type Action, type No, type Review } from "./accounts.js";
 import { SHIELD, type Shield, type ShieldVerdict } from "./shield.js";
@@ -640,6 +640,8 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
         coin: coinOf(s.quote?.token),
         receivedCents: s.receivedCents ?? null,
         linkId: s.linkId ?? null,
+        customer: s.customer ?? null,
+        refundedCents: refundedCents(s, false),
       })),
     };
   });
@@ -674,10 +676,52 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
         sentPending: (s.forward?.hashes ?? []).filter((h) => !(s.forward?.transfers ?? []).some((t) => t.txHash === h)).map((h) => tx(h)),
         duplicates: s.duplicates.map((h) => tx(h)),
         payer: s.payer ?? null,
+        customer: s.customer ?? null,
+        refundedCents: refundedCents(s, false),
+        refundable: s.state === "settled" ? s.amountCents - refundedCents(s, true) : 0,
+        refunds: (s.refunds ?? []).map(refundView),
         history: s.history.map((h) => ({ at: h.at, event: h.event, state: h.state })),
         webhooks: deliveries.map((o) => ({ id: o.id, type: o.event.type, createdAt: new Date(o.event.created * 1000).toISOString(), status: o.status, attempts: o.attempts })),
       },
     };
+  });
+
+  /* ----- refunds: the business sends from its own wallet; we record it and check it on the network ----- */
+  const refundView = (r: Refund) => ({
+    id: r.id,
+    amountCents: r.amountCents,
+    to: r.to,
+    chain: r.chain,
+    chainName: CHAINS[r.chain]?.name ?? r.chain,
+    symbol: r.symbol,
+    amount: r.units.toString(),
+    decimals: findVerified(r.chain, r.token)?.decimals ?? null,
+    status: r.status,
+    tx: r.txHash ? { hash: r.txHash, url: `${TX_EXPLORERS[r.chain as keyof typeof TX_EXPLORERS] ?? ""}${r.txHash}` } : null,
+    createdAt: r.createdAt,
+    confirmedAt: r.confirmedAt ?? null,
+  });
+  const SID = { type: "string", pattern: "^[A-Za-z0-9_-]{8,64}$" };
+  app.post("/app/api/orgs/:org/projects/:id/refunds", { schema: { ...projParams, body: obj({ sessionId: SID, amountCents: { type: "integer", minimum: 1, maximum: 100_000_000 }, to: { type: "string", minLength: 20, maxLength: 100 }, proof: PROOF }, ["sessionId", "amountCents", "to", "proof"]) } }, async (req) => {
+    const g = await project(req, "payouts.create");
+    const b = req.body as { sessionId: string; amountCents: number; to: string };
+    const r = await deps.engine.startRefund(g.merchant.id, b.sessionId, { amountCents: b.amountCents, to: b.to });
+    await audit(req, g.account.id, g.org.id, "refund started", `${g.merchant.id}: ${b.sessionId} ${r.amountCents}c to ${r.to}`);
+    return { refund: refundView(r) };
+  });
+  app.post("/app/api/orgs/:org/projects/:id/refunds/confirm", { schema: { ...projParams, body: obj({ sessionId: SID, refundId: SID, txHash: { type: "string", minLength: 10, maxLength: 120 }, proof: PROOF }, ["sessionId", "refundId", "txHash", "proof"]) } }, async (req) => {
+    const g = await project(req, "payouts.create");
+    const b = req.body as { sessionId: string; refundId: string; txHash: string };
+    const r = await deps.engine.confirmRefund(g.merchant.id, b.sessionId, b.refundId, b.txHash);
+    if (r.status === "confirmed") await audit(req, g.account.id, g.org.id, "refund confirmed", `${g.merchant.id}: ${b.sessionId} ${b.refundId}`);
+    return { status: r.status, problem: r.problem ?? null };
+  });
+  app.post("/app/api/orgs/:org/projects/:id/refunds/cancel", { schema: { ...projParams, body: obj({ sessionId: SID, refundId: SID, proof: PROOF }, ["sessionId", "refundId", "proof"]) } }, async (req) => {
+    const g = await project(req, "payouts.create");
+    const b = req.body as { sessionId: string; refundId: string };
+    await deps.engine.cancelRefund(g.merchant.id, b.sessionId, b.refundId);
+    await audit(req, g.account.id, g.org.id, "refund cancelled", `${g.merchant.id}: ${b.sessionId} ${b.refundId}`);
+    return { ok: true };
   });
 
   app.post("/app/api/orgs/:org/projects/:id/use-case", { schema: { ...projParams, body: obj({ useCase: { type: "string", enum: [...USE_CASES] } }, ["useCase"]) } }, async (req) => {

@@ -15,7 +15,7 @@ import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { CHAINS, FEE_LEVEL, NATIVE, VERIFIED_TOKENS, confirmationsFor, etaSeconds, isCheckoutChain, isSameToken, settlementAsset, take, BoundedMap, clientKeys, type Bucket, type ChainId, type Token } from "@recievr/core";
 import type { LivePrices } from "@recievr/chain";
-import { EngineError, RECEIPT_CONSENT, REPORT_CATEGORIES, SIMULATED_OUTCOMES, type CheckoutView, type RecievrEngine, type PayoutService, type ReportCategory, type SandboxSimulator, type Session, type SimulatedOutcome } from "@recievr/engine";
+import { EngineError, RECEIPT_CONSENT, REPORT_CATEGORIES, SIMULATED_OUTCOMES, refundedCents, type CheckoutView, type RecievrEngine, type PayoutService, type ReportCategory, type SandboxSimulator, type Session, type SimulatedOutcome } from "@recievr/engine";
 
 export type ServerDeps = {
   /** What stops this process taking traffic right now; empty when ready. */
@@ -298,13 +298,14 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   );
 
   /* ----- receiving: sessions ----- */
-  app.post("/v1/sessions", { schema: { body: S.obj({ amount_cents: { type: "integer", minimum: 100, maximum: 100_000_000 }, reference: { type: "string", minLength: 1, maxLength: 100 } }, ["amount_cents", "reference"]) } }, async (req, reply) => {
-    const r = await deps.engine.createSession(bearer(req), req.body as { amount_cents: number; reference: string }, idemKey(req));
+  const CUSTOMER = S.obj({ id: { type: "string", minLength: 1, maxLength: 64 }, email: { type: "string", minLength: 3, maxLength: 120 }, name: { type: "string", maxLength: 100 } }, []);
+  app.post("/v1/sessions", { schema: { body: S.obj({ amount_cents: { type: "integer", minimum: 100, maximum: 100_000_000 }, reference: { type: "string", minLength: 1, maxLength: 100 }, customer: CUSTOMER }, ["amount_cents", "reference"]) } }, async (req, reply) => {
+    const r = await deps.engine.createSession(bearer(req), req.body as { amount_cents: number; reference: string; customer?: { id?: string; email?: string; name?: string } }, idemKey(req));
     return reply.code(201).send(r);
   });
 
   const sessionOut = (s: Session) =>
-    out({ id: s.id, state: s.state, amount_cents: s.amountCents, reference: s.reference, created_at: s.createdAt, expires_at: s.expiresAt, payment: s.payment ?? null, paid_with: s.quote ? { chain: s.quote.token.chain, symbol: s.quote.token.symbol, amount: s.quote.payAmount } : null, forwarder: deps.engine.forwarderOf(s) });
+    out({ id: s.id, state: s.state, amount_cents: s.amountCents, reference: s.reference, created_at: s.createdAt, expires_at: s.expiresAt, payment: s.payment ?? null, customer: s.customer ?? null, refunded_cents: refundedCents(s, false), paid_with: s.quote ? { chain: s.quote.token.chain, symbol: s.quote.token.symbol, amount: s.quote.payAmount } : null, forwarder: deps.engine.forwarderOf(s) });
   app.get("/v1/sessions/:id", { schema: { params: S.obj({ id: S.id }, ["id"]) } }, async (req) => sessionOut(await deps.engine.getSession(bearer(req), (req.params as { id: string }).id)));
 
   /* ----- sandbox only: simulated payments. Not registered anywhere else, so live answers 404. ----- */
