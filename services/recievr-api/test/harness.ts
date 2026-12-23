@@ -2,7 +2,7 @@
 import { PGlite } from "@electric-sql/pglite";
 import { findVerified, type Route, type Token, type TokenFacts } from "@recievr/core";
 import { RecievrEngine, PayoutService, SandboxChain, SandboxSimulator, SqlPayoutStore, SqlStore, sandboxScreening, type EnginePorts, type SqlClient } from "@recievr/engine";
-import { buildWalletTx, XpubAddresses } from "@recievr/chain";
+import { buildWalletTx, settlementXpubFor, XpubAddresses } from "@recievr/chain";
 import { buildServer } from "../src/server.js";
 
 export const ORIGIN = "https://checkout.recievr.test";
@@ -53,7 +53,7 @@ export async function harness(opts: { wallet?: boolean; siteUrl?: string; sandbo
     // A fresh payout address per payment from the project's own xpub, as runtime.ts gives a real server.
     ...(opts.freshPayouts
       ? {
-          checkXpub: (chain, xpub) => void new XpubAddresses({ [chain]: xpub }, async () => 0).derive(chain, 0),
+          checkXpub: (chain, xpub, address) => settlementXpubFor(chain, xpub, address),
           payTo: async (m) => new XpubAddresses({ [m.settlement.chain]: m.settlementXpub as string }, async () => 0).derive(m.settlement.chain, ++idx),
         }
       : {}),

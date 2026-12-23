@@ -36,7 +36,10 @@ await app.listen({ port: PORT, host: "127.0.0.1" });
 // The live dashboard: its own server, engine, database and accounts. Nothing is shared with test.
 const lh = await harness({ livemode: true, freshPayouts: true });
 // A real extended public key (BIP32 test vector 1), for the Advanced payout option.
+// It is the account key, as most wallets export it; payouts use its receiving branch, whose first address is XPUB_ADDR.
 const XPUB = "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8";
+const XPUB_RECEIVING = "xpub68Gmy5EVb2BdFbj2LpWrk1M7obNuaPTpT5oh9QCCo5sRfqSHVYWex97WpDZzszdzHzxXDAzPLVSwybe4uPYkSk4G3gnrPqqkV9RyNzAcNJ1";
+const XPUB_ADDR = "0x4B7115aD9623A528f1845eaf85D166dE1E869BFB";
 const liveStore = new AccountStore(pgliteClient(new PGlite()), new AesGcmSealer([["k1", Buffer.alloc(32, 9)]]), "e2e-live-pepper-".repeat(3));
 await liveStore.migrate();
 const liveAccounts = new Accounts(liveStore, { origin: LIVE, rpID: "localhost", rpName: "Recievr" }, { send: async (to, subject, text) => void inbox.push({ to, subject, text }) }, Date.now, undefined, "live");
@@ -90,14 +93,20 @@ const noSideScroll = async (page: Page, where: string) => {
 };
 
 let recoveryCodes: string[] = [];
+let expected400 = 0;
 let firstKey = "";
 try {
   const ctx = await browser.newContext({ viewport: { width: 1360, height: 900 }, deviceScaleFactor: SHOTS ? 2 : 1 });
   const page = await ctx.newPage();
   const side = (name: string) => page.locator(".side").getByRole("link", { name, exact: true }).click();
   current = page;
-  // 401s and 403s from deliberately refused steps are expected; anything else is a problem
-  page.on("console", (m) => m.type() === "error" && !/status of (40[13]|428)/.test(m.text()) && problems.push(`console: ${m.text()}`));
+  // 401s and 403s from deliberately refused steps are expected, and each 400 a step announces in expected400;
+  // anything else is a problem
+  page.on("console", (m) => {
+    if (m.type() !== "error" || /status of (40[13]|428)/.test(m.text())) return;
+    if (/status of 400/.test(m.text()) && expected400 > 0) return void expected400--;
+    problems.push(`console: ${m.text()}`);
+  });
   page.on("pageerror", (e) => problems.push(`page: ${e.message}`));
   page.on("dialog", (d) => void d.accept());
   const device = await passkeyDevice(page);
@@ -483,11 +492,21 @@ try {
     if (desk) await page.setViewportSize(desk);
     await d2.getByRole("button", { name: "Continue" }).click();
     await d2.getByText("A new address from this wallet").waitFor();
+    // ADDR isn't from this key's wallet: refused in plain words, so no payment goes where the merchant can't see it.
+    expected400 = 1;
+    await d2.getByRole("button", { name: "Create project" }).click();
+    await confirmByEmail(page, ME);
+    await d2.getByRole("alert").getByText(/doesn't belong to the wallet address you gave/).waitFor();
+    assert.equal((await lh.engine.merchants()).some((m) => m.name === "Northwind Studio"), false, "nothing is created");
+    assert.equal(expected400, 0, "the refusal was the one 400");
+    await d2.getByRole("button", { name: "Back" }).click();
+    await d2.getByLabel("Your wallet address").fill(XPUB_ADDR);
+    await d2.getByRole("button", { name: "Continue" }).click();
     await d2.getByRole("button", { name: "Create project" }).click();
     await confirmByEmail(page, ME);
     await page.getByRole("heading", { name: "Northwind Studio is ready" }).waitFor();
     const fresh = (await lh.engine.merchants()).find((m) => m.name === "Northwind Studio");
-    assert.equal(fresh?.settlementXpub, XPUB, "the project keeps the xpub, so each payment goes to a new address of theirs");
+    assert.equal(fresh?.settlementXpub, XPUB_RECEIVING, "the wallet's receiving branch is kept, so each payout lands at an address the wallet shows");
     await page.getByRole("button", { name: "I've saved them" }).click();
     // starter limits apply until the business sends its details
     await side("Business");

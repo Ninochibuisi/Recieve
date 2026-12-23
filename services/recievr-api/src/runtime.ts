@@ -5,7 +5,7 @@
 import { PGlite } from "@electric-sql/pglite";
 import pg from "pg";
 import type { ChainId, VaultPort } from "@recievr/core";
-import { XpubAddresses } from "@recievr/chain";
+import { settlementXpubFor, XpubAddresses } from "@recievr/chain";
 import { AesGcmSealer, PLAIN, SqlFailureStore, SqlControlStore, SqlPayoutStore, SqlStore, type Merchant, type Sealer, type SqlClient } from "@recievr/engine";
 import { sqlCounter } from "./adapters.js";
 import { OwnerStore } from "./owner.js";
@@ -135,10 +135,8 @@ export async function openRuntime(cfg: Config) {
     if (!d) derivers.set(`${chain}:${xpub}`, (d = new XpubAddresses({ [chain]: xpub }, (c) => counter.next(`settle:${c}`))));
     return (await d.allocate(chain)).address;
   };
-  const checkXpub = (chain: ChainId, xpub: string): void => {
-    const d = new XpubAddresses({ [chain]: xpub }, async () => 0); // throws on private or malformed keys
-    d.derive(chain, 0);
-  };
+  // Throws on private or malformed keys; null when the key isn't the payout address's wallet.
+  const checkXpub = (chain: ChainId, xpub: string, address: string): string | null => settlementXpubFor(chain, xpub, address);
 
   // Each company's own wallet: child n of the signer's company-wallet branch, from public keys only.
   const vaultKeys = new XpubAddresses(cfg.vaultXpubs, async () => 0);

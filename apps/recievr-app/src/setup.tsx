@@ -189,7 +189,7 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
                 </select>
               )}
             </Field>
-            <Field label="Your wallet address" hint={`${shape.hint} Payouts go here, straight to you.${isLive ? " Check it twice: money sent to a wrong address can't be brought back." : " In test mode nothing real is sent."}`}>
+            <Field label="Your wallet address" hint={`${shape.hint} Payouts go here, straight to you.${isLive ? ` Check it twice: money sent to a wrong address can't be brought back.${asset ? ` If it's an exchange address, make sure the exchange takes ${asset.symbol} on ${asset.chainName}.` : ""}` : " In test mode nothing real is sent."}`}>
               {(id, d) => <input id={id} aria-describedby={d} className="input mono" required maxLength={100} spellCheck={false} autoComplete="off" value={f.address} onChange={set("address")} placeholder={shape.holder} autoFocus />}
             </Field>
             {isLive ? (
