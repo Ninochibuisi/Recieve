@@ -1,6 +1,6 @@
 /**
- * Going live: the business details Recievr checks before real payments, where
- * that check stands, and once approved the business's limits.
+ * The business: optional details Recievr may ask for, where that check stands,
+ * and limits, only if an owner of Recievr has set some.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, ApiError, cancelled, type Business, type Limits, type OrgRef, type Review } from "./api";
@@ -96,7 +96,7 @@ function LimitsPanel({ org, canAsk }: { org: OrgRef; canAsk: boolean }) {
         <p className="notice tone-wait" role="status">
           You asked for {usd(l.raise.monthlyCents)} a month on {when(l.raise.at)}. We'll reply by email.
         </p>
-      ) : canAsk && level.tier !== "enhanced" && level.tier !== "starter" ? (
+      ) : canAsk && level.tier !== "enhanced" ? (
         asking ? (
           <form
             className="stack"
@@ -170,11 +170,11 @@ function LiveReview({ org, goProjects }: { org: OrgRef; goProjects: () => void }
     <section className="stack">
       <div>
         <h1 className="h1">Business</h1>
-        <p className="muted">{status === "approved" ? "Verified." : "You can take live payments now. Send your business details to raise your limits."}</p>
+        <p className="muted">{status === "approved" ? "Verified." : "You can take live payments now, with no account limits. We may ask for your business details if we need to check a payment."}</p>
       </div>
       {status === "submitted" ? (
         <div className="notice tone-wait" role="status">
-          We have your details, sent {when(review?.submittedAt ?? null)}. We usually reply within two working days, by email. You keep taking payments meanwhile.
+          We have your details, sent {when(review?.submittedAt ?? null)}. You keep taking payments while we look. We'll write if we need anything.
         </div>
       ) : status === "approved" ? (
         <div className="banner tone-ok">
@@ -211,8 +211,8 @@ function LiveReview({ org, goProjects }: { org: OrgRef; goProjects: () => void }
           }}
         >
           <div>
-            <h2 className="h2">Raise your limits</h2>
-            <p className="muted small">Tell us about your business. We usually reply within two working days.</p>
+            <h2 className="h2">Your business details</h2>
+            <p className="muted small">Optional. Sending them now means fewer questions if we ever need to check a payment.</p>
           </div>
           <Field label="Legal business name" hint="As registered. If you trade as yourself, your full name.">
             {(id, d) => <input id={id} aria-describedby={d} className="input" required maxLength={120} value={f.legalName} onChange={set("legalName")} autoComplete="organization" />}

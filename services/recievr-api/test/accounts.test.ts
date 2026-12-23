@@ -589,19 +589,19 @@ test("project setup: a viewer can't send tests or change the webhook, and other 
 
 const BUSINESS = { legalName: "Northwind Audio Ltd", country: "gb", website: "northwind.example", sells: "Headphones and speakers, shipped in the UK", monthlyVolume: "10k-100k", applicantRole: "Founder" };
 
-test("live dashboard: live payments at once within starter limits; approval raises them; a decline stops them and says why", async () => {
+test("live dashboard: live payments at once with no account limits; approval adds none; a decline stops them and says why", async () => {
   const t = await setup("live");
   const owner = await t.signup("ada@northwind.example");
   assert.equal(owner.body.org.mode, "live");
   const url = `/app/api/orgs/${owner.org}`;
   assert.equal((await t.get(`${url}/review`, owner.cookie)).json().review.status, "draft");
 
-  // a live project at once, with no review, inside the starter limits
+  // a live project at once, with no review and no limits of its own
   const early = await t.post(`${url}/projects`, { name: "Northwind", domain: "northwind.example", webhookUrl: "https://northwind.example/hooks", allowedOrigins: ["https://northwind.example"], chain: "arbitrum", symbol: "USDC", address: ADDR, singleAddress: true, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
   assert.equal(early.statusCode, 201, early.body);
   assert.match(early.json().apiKey, /^rcsk_live_/);
-  const starter = (await t.get(`${url}/limits`, owner.cookie)).json().level;
-  assert.deepEqual([starter.tier, starter.perCheckoutCents, starter.monthlyCents], ["starter", 50_000, 200_000]);
+  assert.equal((await t.get(`${url}/limits`, owner.cookie)).json().level, null, "no account limits");
+  assert.equal((await t.h.engine.merchant(early.json().project.id)).limits, undefined, "nor on the project");
 
   // details are checked, and need a passkey touch
   assert.equal((await t.post(`${url}/review`, { business: BUSINESS, submit: true }, owner.cookie)).statusCode, 400);
@@ -642,15 +642,37 @@ test("live dashboard: live payments at once within starter limits; approval rais
   // send again, approve, and live projects open with live keys
   await t.post(`${url}/review`, { business: BUSINESS, submit: true, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
   assert.ok(!("refused" in (await t.accounts.decide(owner.org, true, null, "boss@recievr.example", "10.9.9.9"))));
-  assert.ok(t.mail.some((m) => m.to.includes("ada@northwind.example") && m.subject === "You can take live payments"));
+  assert.ok(t.mail.some((m) => m.to.includes("ada@northwind.example") && m.subject === "Your business is verified"));
   assert.equal((await t.get("/app/api/me", owner.cookie)).json().orgs[0].review, "approved");
-  assert.equal((await t.get(`${url}/limits`, owner.cookie)).json().level.tier, "basic", "approval raises starter to basic");
+  assert.equal((await t.get(`${url}/limits`, owner.cookie)).json().level, null, "approving adds no limits");
   // a live project must choose fresh addresses or one address knowingly
   const noChoice = await t.post(`${url}/projects`, { name: "Northwind", domain: "northwind.example", webhookUrl: "https://northwind.example/hooks", allowedOrigins: ["https://northwind.example"], chain: "arbitrum", symbol: "USDC", address: ADDR, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
   assert.equal(noChoice.statusCode, 400, noChoice.body);
   const live = await t.post(`${url}/projects`, { name: "Northwind", domain: "northwind.example", webhookUrl: "https://northwind.example/hooks", allowedOrigins: ["https://northwind.example"], chain: "arbitrum", symbol: "USDC", address: ADDR, singleAddress: true, useCase: "store", proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
   assert.equal(live.statusCode, 201, live.body);
   assert.match(live.json().apiKey, /^rcsk_live_/);
+});
+
+test("live: an owner of Recievr can cap any live business that isn't declined; old automatic starter limits come off only on --apply", async () => {
+  const t = await setup("live");
+  const a = await t.signup("ada@northwind.example");
+  // no details sent, and still an owner can put limits on it
+  const set = await t.accounts.setLevel(a.org, "starter", {}, "boss@recievr.example", "10.9.9.9");
+  assert.ok(!("refused" in set), JSON.stringify(set));
+  assert.equal((await t.get(`/app/api/orgs/${a.org}/limits`, a.cookie)).json().level.tier, "starter");
+
+  // a business from before: starter limits set by sign-up itself
+  const b = await t.signup("bo@southwind.example");
+  const old = (await t.store.org(b.org))!;
+  await t.store.putOrg({ ...old, level: { tier: "starter", perCheckoutCents: 50_000, monthlyCents: 200_000, setAt: new Date().toISOString(), setBy: "automatic" } });
+  const dry = await t.store.automaticStarters(false);
+  assert.deepEqual(dry.map((o) => o.id), [b.org], "only the automatic one, not the one an owner set");
+  assert.equal((await t.store.org(b.org))!.level?.tier, "starter", "a dry run writes nothing");
+  const done = await t.store.automaticStarters(true);
+  assert.deepEqual(done.map((o) => o.id), [b.org]);
+  assert.equal((await t.store.org(b.org))!.level, undefined);
+  assert.equal((await t.store.org(a.org))!.level?.tier, "starter", "an owner's choice is kept");
+  assert.deepEqual(await t.store.automaticStarters(false), [], "nothing left");
 });
 
 test("test dashboard: business details are sent from the live dashboard, never here", async () => {
@@ -949,14 +971,17 @@ test("PEN: password guessing slows down per network and per address, and a reset
 
 /* ---------- verification levels and limits ---------- */
 
-test("levels: approval starts a business at basic, every live project shares its limits, and it can ask for more", async () => {
+test("levels: an owner caps a business, every live project shares its limits, and it can ask for more", async () => {
   const t = await setup("live");
   const owner = await t.signup("ada@northwind.example");
   const url = `/app/api/orgs/${owner.org}`;
-  // no raise before approval
+  // nothing to raise while it has no limits
   assert.equal((await t.post(`${url}/limits/raise`, { monthlyCents: 2_000_000, note: "We sell audio gear online.", proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie)).statusCode, 409);
   await t.post(`${url}/review`, { business: BUSINESS, submit: true, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
   await t.accounts.decide(owner.org, true, null, "boss@recievr.example", "10.9.9.9");
+  assert.equal((await t.get(`${url}/limits`, owner.cookie)).json().level, null, "approval alone adds none");
+  // an owner of Recievr wants a closer look, and caps it
+  assert.ok(!("refused" in (await t.accounts.setLevel(owner.org, "basic", {}, "boss@recievr.example", "10.9.9.9"))));
   const made = async (name: string) => {
     const r = await t.post(`${url}/projects`, { name, domain: "northwind.example", webhookUrl: "https://northwind.example/hooks", allowedOrigins: ["https://northwind.example"], chain: "arbitrum", symbol: "USDC", address: ADDR, singleAddress: true, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
     assert.equal(r.statusCode, 201, r.body);

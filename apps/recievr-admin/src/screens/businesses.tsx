@@ -16,7 +16,7 @@ const country = (code: string) => {
   }
 };
 
-/** Businesses that sent their details from the live dashboard. Nothing with real money opens until one is approved here. */
+/** Businesses that sent their details from the live dashboard. They take payments without this; approving marks them verified. */
 export function Businesses() {
   const { data, error, reload } = useLoad(() => api.reviews());
   if (error) return <div className="notice tone-bad">{error}</div>;
@@ -30,7 +30,7 @@ export function Businesses() {
         <div>
           <p className="eyebrow">Live payments</p>
           <h1 className="h1">Businesses</h1>
-          <p className="muted">Approve a business before it takes real payments.</p>
+          <p className="muted">Businesses take payments as soon as they sign up. Review the details they send, and set limits on one that needs a closer look.</p>
         </div>
       </header>
       {!data.on ? <div className="notice tone-idle">Business reviews run on the live server. This is the test server, where every account opens in test mode without one.</div> : null}
@@ -110,13 +110,13 @@ function LevelRow({ r, reload }: { r: BusinessReview; reload: () => Promise<void
       <div className="row between">
         <div>
           <p className="strong">{name}</p>
-          <p className="muted small">{r.level ? `${usd(r.level.perCheckoutCents)} a payment, ${usd(r.level.monthlyCents)} over 30 days` : "Launch limits"}</p>
+          <p className="muted small">{r.level ? `${usd(r.level.perCheckoutCents)} a payment, ${usd(r.level.monthlyCents)} over 30 days` : "No limits of its own (server launch limits only)"}</p>
         </div>
         <div className="row">
           {r.level ? <span className="badge">{TIER_WORDS[r.level.tier]}</span> : null}
           {!editing ? (
             <Button kind="ghost" onClick={() => setEditing(true)}>
-              Change
+              {r.level ? "Change" : "Set limits"}
             </Button>
           ) : null}
         </div>
@@ -218,7 +218,7 @@ function Review({ r, reload }: { r: BusinessReview; reload: () => Promise<void> 
           ) : null}
         </dl>
       ) : null}
-      <p className="field-hint gap-top">Open the website and check it matches what they sell. Approving lets them make live projects and take real payments.</p>
+      <p className="field-hint gap-top">Open the website and check it matches what they sell. Approving marks them verified and adds no limits. Declining stops their live payments until they send again.</p>
       {declining ? (
         <div className="field gap-top">
           <label htmlFor={`note-${r.id}`}>What should they change?</label>
@@ -261,8 +261,8 @@ function Review({ r, reload }: { r: BusinessReview; reload: () => Promise<void> 
               kind="black"
               onClick={() =>
                 stepUp({
-                  title: `Approve ${b?.legalName ?? r.name} for live payments?`,
-                  detail: "They can make live projects and keys right away, and we email them now.",
+                  title: `Approve ${b?.legalName ?? r.name}'s details?`,
+                  detail: "They're marked verified and we email them now. Their limits don't change.",
                   confirm: "Approve",
                   run: async (proof) => {
                     await api.decideReview(r.id, true, null, proof);

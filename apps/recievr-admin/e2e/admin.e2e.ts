@@ -241,7 +241,7 @@ try {
     assert.deepEqual(signerState.decided, [`approve:${held.id}`]);
   });
 
-  await step("businesses: a business's details, approved with a passkey touch", async () => {
+  await step("businesses: a business's details, approved with a passkey touch; limits only when an owner sets them", async () => {
     await page.getByRole("link", { name: "Businesses" }).first().click();
     await page.getByRole("heading", { name: "Northwind Audio Ltd" }).waitFor();
     await page.getByText("United Kingdom").waitFor();
@@ -251,9 +251,10 @@ try {
     await page.getByText("Nobody waiting").waitFor();
     await page.getByRole("cell", { name: /Northwind Audio Ltd/ }).waitFor();
     assert.equal((await accountStore.org("org_northwind01"))?.review?.status, "approved");
-    // approval starts it at basic; an owner raises the level with a passkey touch
-    await page.getByText("$1,000 a payment, $5,000 over 30 days").waitFor();
-    await page.getByRole("button", { name: "Change" }).click();
+    // approval adds no limits; an owner who wants a closer look sets a level with a passkey touch
+    await page.getByText("No limits of its own (server launch limits only)").waitFor();
+    assert.equal((await accountStore.org("org_northwind01"))?.level, undefined, "approving adds no limits");
+    await page.getByRole("button", { name: "Set limits" }).click();
     await page.getByLabel("Level").selectOption("enhanced");
     await page.getByLabel("One payment, dollars").fill("20,000");
     await page.getByLabel("30 days, dollars").fill("200,000");

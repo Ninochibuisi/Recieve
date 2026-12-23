@@ -387,7 +387,7 @@ function Home({ org, testing }: { org: OrgRef; testing: boolean }) {
           </a>
         </div>
       ) : all ? (
-        <GetStarted org={org} all={all} paid={paid.length > 0} testing={testing} />
+        <GetStarted org={org} all={all} paid={paid.length > 0} />
       ) : null}
 
       <Problem error={error} />
@@ -490,14 +490,13 @@ function Home({ org, testing }: { org: OrgRef; testing: boolean }) {
 
 /* ---------- projects ---------- */
 
-/** The first steps, until they're all done: a project, a server that hears from us, a first payment, higher limits. */
-function GetStarted({ org, all, paid, testing }: { org: OrgRef; all: Loaded[]; paid: boolean; testing: boolean }) {
+/** The first steps, until they're all done: a project, a server that hears from us, a first payment. */
+function GetStarted({ org, all, paid }: { org: OrgRef; all: Loaded[]; paid: boolean }) {
   const first = all[0]?.project;
   const steps = [
     { done: all.length > 0, title: "Create a project", text: "Name it, choose the wallet and coin you're paid in, and get your keys.", href: "#/projects?new", action: "Create project", needs: "projects" as const },
     { done: all.some((r) => !!r.project.webhookCheckedAt), title: "Connect your server", text: "Add your secret key to your server, then send a test update to your webhook.", href: first ? `#/projects/${first.id}/developers` : "#/projects", action: "Open Developers", needs: "projects" as const },
     { done: paid, title: "Take a first payment", text: "Open a checkout from your server, or share a payment link.", href: first ? `#/projects/${first.id}/links` : "#/projects", action: "Make a payment link", needs: "projects" as const },
-    ...(live() && !testing ? [{ done: org.review === "submitted" || org.review === "approved", title: "Raise your limits", text: "New businesses start at $500 a payment and $2,000 over 30 days. Send your business details for more.", href: "#/business", action: "Send details", needs: "members" as const }] : []),
   ];
   const left = steps.filter((x) => !x.done).length;
   if (left === 0) return null;
@@ -520,7 +519,7 @@ function GetStarted({ org, all, paid, testing }: { org: OrgRef; all: Loaded[]; p
               <p className="strong">{x.title}</p>
               <p className="muted small">{x.text}</p>
             </div>
-            {!x.done && may(org.role, x.needs) && (i === 0 || all.length > 0 || x.needs === "members") ? (
+            {!x.done && may(org.role, x.needs) && (i === 0 || all.length > 0) ? (
               <a className={`btn btn-sm ${i === next ? "btn-ink" : "btn-soft"}`} href={x.href}>
                 {x.action}
               </a>

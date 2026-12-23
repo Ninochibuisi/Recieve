@@ -51,6 +51,7 @@ const USAGE = `usage:
   recievr ledger open [--apply]                opening entries for balances older than the ledger (dry run unless --apply)
   recievr revenue report [--days 30]           Recievr's fees: in the treasury, waiting in its wallets, on the way
   recievr revenue plan                         dry run: what the next run would move to the treasury
+  recievr limits drop-starter [--apply]        live businesses on the starter limits sign-up used to set: takes them off (dry run unless --apply)
   recievr backup-key new [--id b2]             a key for encrypting backups (RECIEVR_BACKUP_KEY); keep a copy off the server
   recievr backup --out <file>                  an encrypted backup of the database, with its ledger head and row counts
   recievr restore <file> --into <empty database url>
@@ -272,7 +273,7 @@ async function main(argv: string[]): Promise<number> {
     if (!p.moves.length && !p.waiting.length && !p.noTreasury.length) console.log("  nothing waiting");
     return 0;
   }
-  if (group !== "projects" || !cmd) {
+  if ((group !== "projects" && !(group === "limits" && cmd === "drop-starter")) || !cmd) {
     console.error(USAGE);
     return 2;
   }
@@ -296,6 +297,31 @@ async function main(argv: string[]): Promise<number> {
   ) as EnginePorts;
   const engine = new RecievrEngine(ports, engineSettings(cfg), rt.store);
   if (!rt.encrypted) console.error("note: records are not encrypted at rest (set RECIEVR_DATA_KEY)");
+
+  if (group === "limits") {
+    // New live businesses have no limits of their own. This takes off the starter limits sign-up used to set,
+    // from the business and from each of its projects, so only the server-wide launch limits apply.
+    const { values } = parseArgs({ args: rest, options: { apply: { type: "boolean", default: false } } });
+    const accounts = new AccountStore(rt.db, rt.sealer, cfg.pepper);
+    await withMigrationLock(cfg.databaseUrl, () => accounts.migrate());
+    const found = await accounts.automaticStarters(false);
+    console.log(`${values.apply ? "Taking off" : "Dry run, nothing written. Would take off"} the starter limits of ${found.length} live business${found.length === 1 ? "" : "es"}.`);
+    for (const o of found.slice(0, 20)) console.log(`  ${o.id}  ${o.name}  ${o.projects.length} project${o.projects.length === 1 ? "" : "s"}  review ${o.review?.status ?? "none"}`);
+    if (found.length > 20) console.log(`  … and ${found.length - 20} more`);
+    if (!values.apply) {
+      if (found.length) console.log("\nRun again with --apply to take them off.");
+      return 0;
+    }
+    const done = await accounts.automaticStarters(true);
+    let projects = 0;
+    for (const o of done) {
+      if (!o.projects.length) continue;
+      await engine.setBusinessLimits(o.projects, null);
+      projects += o.projects.length;
+    }
+    console.log(`Done: ${done.length} business${done.length === 1 ? "" : "es"} and ${projects} project${projects === 1 ? "" : "s"} have no starter limits now.`);
+    return 0;
+  }
 
   if (cmd === "add") {
     const { values } = parseArgs({
