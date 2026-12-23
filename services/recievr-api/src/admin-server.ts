@@ -50,7 +50,7 @@ export type AdminDeps = {
   reconciler?: Reconciler;
   /** Recievr's own fees. */
   revenue?: RevenueService;
-  /** Live merchant accounts, for approving businesses before live payments (live server only). */
+  /** Live merchant accounts, for reviewing business details and setting limits on one business (live server only). */
   accounts?: Accounts;
 };
 

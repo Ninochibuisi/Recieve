@@ -6,15 +6,15 @@
 
 1. Sign up at https://app.recievr.com/signup with a work email and a password, then the emailed code.
 2. Add a passkey or authenticator app when asked (recommended, can be skipped).
-3. Projects: make a live project: name, website, payout coin and network, and the wallet address payouts go to. Copy the secret key and webhook signing secret; they are shown once. Live payments work at once, up to $500 a payment and $2,000 over 30 days.
+3. Projects: make a live project: name, website, payout coin and network, and the wallet address payouts go to. Copy the secret key and webhook signing secret; they are shown once. Live payments work at once, with no account limits.
 4. To build without real money, turn on Test mode at the bottom of the sidebar, make a test project, and use its test key. Test coins have no value.
-5. For higher limits, send the business details from the Business page: legal name, country, website, what they sell and expected monthly volume. Recievr replies within two working days.
+5. Business details (legal name, country, website, what they sell, expected monthly volume) are optional on the Business page. Recievr asks for them only if it needs to check a payment.
 6. From the server: POST https://pay.recievr.com/v1/sessions with amount_cents and reference, send the customer to checkout_url, and fulfil the order on the signed checkout.session.completed webhook.
 
 ## Rules worth knowing
 
 - Amounts are whole US cents. Payments are final once confirmed on the blockchain.
-- New live businesses start at $500 a payment and $2,000 over 30 days. Once the business details are approved, that rises to $1,000 and $5,000; higher limits need identity and business documents.
+- No account limits and no business check up front for crypto payments. Every payment is screened; a flagged one is held until Recievr has looked, and Recievr may then ask for business details or documents.
 - Payments of $1,000 or more ask the customer for a name and country.
 - Not available in comprehensively sanctioned countries. See https://recievr.com/acceptable-use/ for what cannot be sold.
 - Never put a secret key in a browser or app. Keys belong on the server.

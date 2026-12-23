@@ -24,9 +24,12 @@
  *    cancel. After the wait the person may add a passkey and nothing else.
  *  - Five roles. A large payout needs a second person to approve it.
  *  - On the sandbox server new accounts open in test mode. On the live server a
- *    new organisation takes live payments at once, within small starter limits.
- *    Sending business details, approved by an owner of Recievr, raises them.
- *    A declined business can do nothing with money.
+ *    new organisation takes crypto payments at once, with no limits of its own
+ *    and no review: every payment is screened, and a flagged one is held, not
+ *    paid out. Business details are optional unless we ask for them. An owner
+ *    of Recievr can still put limits on one business, and a declined business
+ *    can do nothing with money. The server-wide launch limits
+ *    (RECIEVR_LIMIT_CHECKOUT_CENTS, RECIEVR_LIMIT_DAILY_CENTS) still apply.
  */
 import { createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import {
@@ -83,7 +86,7 @@ export type Action = "view" | "business.manage" | "projects.develop" | "projects
 
 const CAN: Record<Action, readonly Role[]> = {
   view: ROLES,
-  /** The business details Recievr reviews before live payments. */
+  /** Business details: optional, sent by the business or when Recievr asks, and reviewed by an owner of Recievr. */
   "business.manage": ["owner", "admin"],
   /** Setting up an integration: the project's use case and test sends to its own webhook. Moves nothing and reveals no secret. */
   "projects.develop": ["owner", "admin", "developer"],
@@ -167,7 +170,7 @@ export type Org = {
   projects: string[];
   /** The referral code the person arrived with, kept for when the business goes live (test projects earn nobody anything). */
   referral?: string;
-  /** Live organisations: the verification level that sets the business's limits. Starts at basic on approval. */
+  /** Live organisations: limits an owner of Recievr has put on this business. Unset: no limits of its own. */
   level?: Level;
   /** A request from the business for higher limits, waiting for Recievr's owners. */
   raise?: RaiseRequest;
@@ -181,8 +184,7 @@ export type Org = {
  */
 export type Tier = "starter" | "basic" | "verified" | "enhanced";
 export const TIERS: Record<Exclude<Tier, "enhanced">, { perCheckoutCents: number; monthlyCents: number }> = {
-  // Every new live business starts here, with no review: small enough for the checks that run on every payment
-  // (sanctions and address screening) to be the right control. Sending business details moves it up.
+  // Set only by an owner of Recievr, on a business that needs a closer look. New businesses have no level.
   starter: { perCheckoutCents: 50_000, monthlyCents: 200_000 },
   basic: { perCheckoutCents: 100_000, monthlyCents: 500_000 },
   verified: { perCheckoutCents: 1_000_000, monthlyCents: 5_000_000 },
@@ -320,6 +322,25 @@ export class AccountStore {
       await tx.query(`update recievr_orgs set sealed = $2 where id = $1`, [id, this.seal(org, `org:${id}`)]);
       return result;
     });
+  }
+  /**
+   * Live businesses still on the starter limits that sign-up used to set by itself. With apply, each loses that
+   * level (re-checked under the row lock, so a level an owner set since is kept). Dry run without it.
+   */
+  async automaticStarters(apply: boolean): Promise<Org[]> {
+    const auto = (o: Org) => o.mode === "live" && o.level?.tier === "starter" && o.level.setBy === "automatic";
+    const found = (await this.orgs()).filter(auto);
+    if (!apply) return found;
+    const done: Org[] = [];
+    for (const o of found) {
+      const changed = await this.updateOrg(o.id, async (cur) => {
+        if (!auto(cur)) return { org: cur, result: null };
+        const { level: _starter, ...rest } = cur;
+        return { org: rest, result: rest };
+      });
+      if (changed) done.push(changed);
+    }
+    return done;
   }
   /** Every organisation, for the owners' review list. Small by nature: one row per business. */
   async orgs(limit = 5000): Promise<Org[]> {
@@ -695,14 +716,15 @@ export class Accounts {
       id: `org_${randomBytes(9).toString("hex")}`,
       name: orgName || "My business",
       mode: this.mode,
-      ...(live ? { review: { status: "draft" as const, business: null, submittedAt: null, submittedBy: null, decidedAt: null, decidedBy: null, note: null }, level: { tier: "starter" as const, ...TIERS.starter, setAt: this.iso(), setBy: "automatic" } } : {}),
+      // No limits of its own: like any crypto-only gateway, a live business is checked when a payment is flagged.
+      ...(live ? { review: { status: "draft" as const, business: null, submittedAt: null, submittedBy: null, decidedAt: null, decidedBy: null, note: null } } : {}),
       projects: [],
       createdAt: this.iso(),
     };
     await this.store.putOrg(org);
     await this.store.putMember({ orgId: org.id, accountId: account.id, role: "owner", addedAt: this.iso(), addedBy: null });
     await this.store.audit({ at: this.iso(), action: "account opened", by: account.id, org: org.id, ip });
-    const opened = live ? "Your live account is open. Send your business details from the dashboard; once we've checked them you can take real payments." : "Your account is open in test mode.";
+    const opened = live ? "Your live account is open. You can take real payments now." : "Your account is open in test mode.";
     this.send([account.email], "Welcome to Recievr", `${opened} For extra protection, add a passkey or an authenticator app from Security, and keep your recovery codes somewhere safe and offline.`, {
       heading: "Welcome to Recievr",
       body: [live ? "Your **live** account is open. Send your business details from the dashboard; once we've checked them you can take real payments." : "Your account is open in **test mode**.", "For extra protection, add a passkey or an authenticator app from Security, and keep your recovery codes somewhere safe and offline."],
@@ -1580,9 +1602,9 @@ export class Accounts {
     }).catch((e: unknown) => (e instanceof ReviewLocked ? null : Promise.reject(e)));
     if (!review) return no("These details are already with us. Ask us if something needs to change.", 409, "CONFLICT");
     await this.store.audit({ at: this.iso(), action: submit ? "business details sent for review" : "business details saved", by: ok.account.id, org: orgId, ip });
-    if (submit) this.send([ok.account.email], "We have your business details", "Thanks. We check every business before live payments. You'll hear from us by email, usually within two working days.", {
+    if (submit) this.send([ok.account.email], "We have your business details", "Thanks. You keep taking payments while we look. We'll write if we need anything, usually within two working days.", {
       heading: "We have your business details",
-      body: ["Thanks. We check every business before live payments.", "You'll hear from us by email, usually within two working days."],
+      body: ["Thanks. You keep taking payments while we look.", "We'll write if we need anything, usually within two working days."],
     });
     return { review };
   }
@@ -1607,11 +1629,12 @@ export class Accounts {
     if (!Number.isSafeInteger(input.monthlyCents) || input.monthlyCents < 100 || input.monthlyCents > 100_000_000_000) return no("Say how much you expect to take in a month.", 400);
     if (note.length < 10) return no("Tell us a little about what you sell and why you need more.", 400);
     const raise = await this.store.updateOrg(orgId, async (o) => {
-      if (o.review?.status !== "approved") throw new ReviewLocked();
+      // Only a business an owner of Recievr has put limits on has anything to raise.
+      if (!o.level || o.review?.status === "declined") throw new ReviewLocked();
       const next: RaiseRequest = { at: this.iso(), by: ok.account.email, monthlyCents: input.monthlyCents, note };
       return { org: { ...o, raise: next }, result: next };
     }).catch((e: unknown) => (e instanceof ReviewLocked ? null : Promise.reject(e)));
-    if (!raise) return no("Your business needs to be approved first.", 409, "CONFLICT");
+    if (!raise) return no("Your account has no limits to raise.", 409, "CONFLICT");
     await this.store.audit({ at: this.iso(), action: "higher limits requested", by: ok.account.id, org: orgId, ip });
     this.send([ok.account.email], "We have your request for higher limits", "We'll reply by email, usually within two working days, with anything we need from you.", {
       heading: "We have your request for higher limits",
@@ -1629,12 +1652,13 @@ export class Accounts {
       limits = { perCheckoutCents: per, monthlyCents: month };
     } else limits = TIERS[tier];
     const org = await this.store.updateOrg(orgId, async (o) => {
-      if (o.mode !== "live" || o.review?.status !== "approved") throw new ReviewLocked();
+      // Any live business an owner wants a closer look at, whether or not it has sent its details.
+      if (o.mode !== "live" || o.review?.status === "declined") throw new ReviewLocked();
       const { raise: _done, ...rest } = o;
       const next: Org = { ...rest, level: { tier, ...limits, setAt: this.iso(), setBy: by } };
       return { org: next, result: next };
     }).catch((e: unknown) => (e instanceof ReviewLocked || (e instanceof Error && e.message === "no such organisation") ? null : Promise.reject(e)));
-    if (!org) return no("Only an approved live business has a level.", 409, "CONFLICT");
+    if (!org) return no("Only a live business that isn't declined can have limits.", 409, "CONFLICT");
     await this.store.audit({ at: this.iso(), action: `verification level set to ${tier}`, org: orgId, detail: `${by}: $${limits.perCheckoutCents / 100} a checkout, $${limits.monthlyCents / 100} over 30 days`, ip });
     const owners = (await this.reviews()).find((x) => x.org.id === orgId)?.owners ?? [];
     const money = (c: number) => `$${(c / 100).toLocaleString("en-US")}`;
@@ -1682,16 +1706,16 @@ export class Accounts {
     const review = await this.store.updateOrg(orgId, async (o) => {
       if (o.mode !== "live" || o.review?.status !== "submitted") throw new ReviewLocked();
       const next: Review = { ...o.review, status: approve ? "approved" : "declined", decidedAt: this.iso(), decidedBy: by, note: clean };
-      const level: Partial<Org> = approve && (!o.level || o.level.tier === "starter") ? { level: { tier: "basic", ...TIERS.basic, setAt: this.iso(), setBy: by } } : {};
-      return { org: { ...o, review: next, ...level }, result: next };
+      // Approving adds no limits: a business has none unless an owner sets them.
+      return { org: { ...o, review: next }, result: next };
     }).catch((e: unknown) => (e instanceof ReviewLocked || (e instanceof Error && e.message === "no such organisation") ? null : Promise.reject(e)));
     if (!review) return no("That business isn't waiting for a decision.", 409, "CONFLICT");
     await this.store.audit({ at: this.iso(), action: approve ? "business approved for live payments" : "business declined", org: orgId, detail: by, ip });
     const owners = (await this.reviews()).find((r) => r.org.id === orgId)?.owners ?? [];
     if (approve)
-      this.send(owners, "You can take live payments", "We've checked your business details. Open your live dashboard to make a live project and its keys.", {
-        heading: "You can take live payments",
-        body: ["We've checked your business details.", "Open your live dashboard to make a live project and its keys."],
+      this.send(owners, "Your business is verified", "We've checked your business details. Thanks, there's nothing more you need to do.", {
+        heading: "Your business is verified",
+        body: ["We've checked your business details.", "Thanks, there's nothing more you need to do."],
         action: { label: "Open your live dashboard", url: `${this.rp.origin}/` },
       });
     else

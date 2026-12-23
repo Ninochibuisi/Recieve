@@ -415,7 +415,7 @@ try {
     await phone.close();
   });
 
-  await step("live dashboard: sign-up, a live project at once within starter limits, then business details and approval raise them", async () => {
+  await step("live dashboard: sign-up and a live project at once with no account limits; details optional; limits only if an owner sets them", async () => {
     await page.goto(`${LIVE}/signup?email=${encodeURIComponent(ME)}`);
     await page.getByRole("heading", { name: "Create your Recievr account" }).waitFor();
     await page.getByLabel("Password", { exact: true }).fill(PASS);
@@ -508,10 +508,13 @@ try {
     const fresh = (await lh.engine.merchants()).find((m) => m.name === "Northwind Studio");
     assert.equal(fresh?.settlementXpub, XPUB_RECEIVING, "the wallet's receiving branch is kept, so each payout lands at an address the wallet shows");
     await page.getByRole("button", { name: "I've saved them" }).click();
-    // starter limits apply until the business sends its details
+    // no account limits: nothing to count down, nothing to ask for, and the details are optional
+    assert.equal(await page.getByText("Raise your limits").count(), 0);
     await side("Business");
-    await page.getByText("$0 of $2,000, $2,000 left").waitFor();
-    assert.equal(await page.getByRole("button", { name: "Ask for higher limits" }).count(), 0, "starter raises by sending details");
+    await page.getByText(/with no account limits/).waitFor();
+    await page.getByRole("heading", { name: "Your business details" }).waitFor();
+    assert.equal(await page.getByRole("heading", { name: "Limits" }).count(), 0, "no limits panel");
+    assert.equal(await page.getByRole("button", { name: "Ask for higher limits" }).count(), 0);
     await page.getByLabel("Legal business name").fill("Northwind Audio Ltd");
     await page.getByLabel("Country").selectOption("GB");
     await page.getByLabel("Website").fill("northwind.example");
@@ -522,14 +525,22 @@ try {
     await page.getByRole("button", { name: "Send", exact: true }).click();
     await confirmByEmail(page, ME);
     await page.getByText(/We have your details/).waitFor();
+    await page.getByText(/You keep taking payments while we look/).waitFor();
     await shot(page, "9c-live-waiting");
-    // a Recievr owner approves (the owner dashboard's button calls this): limits go up to basic
+    // a Recievr owner approves (the owner dashboard's button calls this): verified, and still no limits
     const org = (await liveAccounts.reviews())[0]?.org.id as string;
     const decided = await liveAccounts.decide(org, true, null, "owner@recievr.example", "127.0.0.1");
     assert.ok(!("refused" in decided));
     await page.reload();
     await side("Business");
     await page.getByText("Your business is verified").waitFor();
+    assert.equal(await page.getByRole("heading", { name: "Limits" }).count(), 0, "approving adds no limits");
+    // an owner of Recievr wants a closer look and caps the business (the owner dashboard's level, then its sync)
+    const capped = await liveAccounts.setLevel(org, "basic", {}, "owner@recievr.example", "127.0.0.1");
+    assert.ok("org" in capped);
+    await lh.engine.setBusinessLimits(capped.org.projects, { perCheckoutCents: capped.org.level!.perCheckoutCents, monthlyCents: capped.org.level!.monthlyCents });
+    await page.reload();
+    await side("Business");
     await page.getByText("$0 of $5,000, $5,000 left").waitFor();
     await page.getByRole("button", { name: "Ask for higher limits" }).click();
     await page.getByLabel("Expected a month, in dollars").fill("20,000");
