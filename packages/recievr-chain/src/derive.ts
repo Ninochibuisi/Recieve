@@ -94,3 +94,35 @@ export function isVaultAddress(chain: ChainId, branchXpub: string, index: number
   const own = d.derive(chain, index);
   return CHAINS[chain].family === "evm" ? own.toLowerCase() === address.toLowerCase() : own === address;
 }
+
+/** How many addresses of a wallet are searched for the merchant's own. Wallets show their first ones. */
+export const SETTLEMENT_XPUB_SCAN = 20;
+
+/**
+ * Proves a merchant's extended public key is the wallet they gave as their
+ * payout address, before any payment is sent to addresses made from it.
+ * Payouts go to children 0, 1, 2… of the key that is stored, so that key must
+ * be the wallet's receiving branch: the address the merchant gave has to be
+ * one of its first children. Wallets often export the account key, one level
+ * up; then the receiving branch is its child 0, and that is what is returned
+ * to store. A key from another wallet, another coin or the wrong level
+ * returns null: paying out from it would send money to addresses the
+ * merchant's wallet never shows. A private key throws.
+ */
+export function settlementXpubFor(chain: ChainId, xpub: string, address: string, scan = SETTLEMENT_XPUB_SCAN): string | null {
+  const key = HDKey.fromExtendedKey(xpub);
+  if (key.privateKey) throw new Error("that is a private key: give the extended public key only");
+  const evm = CHAINS[chain].family === "evm";
+  const same = (a: string) => (evm ? a.toLowerCase() === address.toLowerCase() : a === address);
+  const holds = (branch: HDKey) => {
+    for (let i = 0; i < scan; i++) {
+      const child = branch.deriveChild(i);
+      if (child.publicKey && same(addressFor(chain, child.publicKey))) return true;
+    }
+    return false;
+  };
+  if (holds(key)) return key.publicExtendedKey;
+  const receiving = key.deriveChild(0);
+  if (holds(receiving)) return receiving.publicExtendedKey;
+  return null;
+}

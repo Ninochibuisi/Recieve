@@ -142,8 +142,13 @@ export type EnginePorts = {
    * address. Without it, payments settle to the merchant's fixed address.
    */
   payTo?: (merchant: Merchant) => Promise<string>;
-  /** Checks a merchant's settlement xpub (public only, derives valid addresses). Throws if not. */
-  checkXpub?: (chain: ChainId, xpub: string) => void;
+  /**
+   * Checks a merchant's settlement xpub against the payout address they gave:
+   * public only, and one of its first addresses must be that address. Returns
+   * the key to store (the wallet's receiving branch), or null when the key
+   * isn't that wallet's. Throws on a malformed or private key.
+   */
+  checkXpub?: (chain: ChainId, xpub: string, address: string) => string | null;
   /**
    * One wallet per company. Payments are converted into the company's own
    * wallet and paid out from it, so no two companies' money ever meets on
@@ -579,13 +584,19 @@ export class RecievrEngine {
     if (this.cfg.livemode && this.cfg.privatePayoutsByDefault && input.settlementXpub === undefined && input.singleAddress !== true) {
       throw new EngineError("INVALID_REQUEST", "give an extended public key (settlement xpub) so each payment goes to a fresh address of yours, or choose a single payout address knowing anyone who pays you can see your other payments");
     }
+    let settlementXpub: string | undefined;
     if (input.settlementXpub !== undefined) {
       if (!this.ports.payTo || !this.ports.checkXpub) throw new EngineError("INVALID_REQUEST", "fresh settlement addresses aren't available on this server");
+      let owned: string | null;
       try {
-        this.ports.checkXpub(asset.chain, input.settlementXpub);
+        owned = this.ports.checkXpub(asset.chain, input.settlementXpub, input.settlement.address);
       } catch (err) {
-        throw new EngineError("INVALID_REQUEST", `settlement xpub: ${(err as Error).message}`);
+        const msg = (err as Error).message;
+        throw new EngineError("INVALID_REQUEST", /private key/.test(msg) ? "That's a private key. Never share it: give the extended public key, which starts with xpub." : "That isn't a valid extended public key. It starts with xpub.");
       }
+      // Money only ever goes to addresses the merchant's wallet will show.
+      if (!owned) throw new EngineError("INVALID_REQUEST", "This extended public key doesn't belong to the wallet address you gave. Copy both from the same wallet and account.");
+      settlementXpub = owned;
     }
     const key = issueApiKey("secret", this.cfg.livemode ? "live" : "test", this.cfg.pepper);
     const secret = newWebhookSecret();
@@ -600,7 +611,7 @@ export class RecievrEngine {
       apiKey: { keyId: key.keyId, hash: key.hash, revokedAt: null },
       createdAt: now,
     };
-    if (input.settlementXpub) merchant.settlementXpub = input.settlementXpub;
+    if (settlementXpub) merchant.settlementXpub = settlementXpub;
     if (input.useCase !== undefined) {
       if (!USE_CASES.includes(input.useCase)) throw new EngineError("INVALID_REQUEST", "unknown use case");
       merchant.useCase = input.useCase;

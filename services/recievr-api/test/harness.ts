@@ -2,7 +2,7 @@
 import { PGlite } from "@electric-sql/pglite";
 import { findVerified, type Route, type Token, type TokenFacts } from "@recievr/core";
 import { RecievrEngine, PayoutService, SandboxChain, SandboxSimulator, SqlPayoutStore, SqlStore, sandboxScreening, type EnginePorts, type SqlClient } from "@recievr/engine";
-import { buildWalletTx } from "@recievr/chain";
+import { buildWalletTx, settlementXpubFor, XpubAddresses } from "@recievr/chain";
 import { buildServer } from "../src/server.js";
 
 export const ORIGIN = "https://checkout.recievr.test";
@@ -18,7 +18,7 @@ function pglite(db: PGlite): SqlClient {
 
 export const ROUTER = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
 
-export async function harness(opts: { wallet?: boolean; siteUrl?: string; sandbox?: boolean; livemode?: boolean } = {}) {
+export async function harness(opts: { wallet?: boolean; siteUrl?: string; sandbox?: boolean; livemode?: boolean; freshPayouts?: boolean } = {}) {
   const db = new PGlite();
   const store = new SqlStore(pglite(db));
   await store.migrate();
@@ -50,6 +50,13 @@ export async function harness(opts: { wallet?: boolean; siteUrl?: string; sandbo
     signer: sandboxChain ? sandboxChain.signer : { convert: async () => ({ txHash: "0x" + "c".repeat(64) }), forward: async () => ({ txHash: "0x" + "f".repeat(64) }) },
     resolver: { resolve: async () => ["93.184.215.14"] },
     webhooks: { post: async () => 200 },
+    // A fresh payout address per payment from the project's own xpub, as runtime.ts gives a real server.
+    ...(opts.freshPayouts
+      ? {
+          checkXpub: (chain, xpub, address) => settlementXpubFor(chain, xpub, address),
+          payTo: async (m) => new XpubAddresses({ [m.settlement.chain]: m.settlementXpub as string }, async () => 0).derive(m.settlement.chain, ++idx),
+        }
+      : {}),
   };
   const engine = new RecievrEngine(ports, { pepper: "p".repeat(40), checkoutBase: ORIGIN, routers: opts.wallet ? { arbitrum: ROUTER } : {}, hotWallets: { arbitrum: HOT }, ...(opts.siteUrl ? { siteUrl: opts.siteUrl } : {}), ...(opts.livemode ? { livemode: true } : {}), ...(opts.sandbox ? { sandbox: true, forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0 } : {}) }, store);
   const payouts = new PayoutService(engine, ports, store, payoutStore, { pepper: "p".repeat(40), hotWallets: { arbitrum: "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65" } });

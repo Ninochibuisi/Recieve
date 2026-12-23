@@ -79,3 +79,28 @@ test("the signer accepts a company wallet only at its own index on its own branc
   assert.equal(isVaultAddress("arbitrum", xpub("m/44'/60'/0'/0"), 1, one), false, "another branch");
   assert.equal(isVaultAddress("arbitrum", branch, -1, one), false);
 });
+
+/* ---------- a merchant's own xpub must be their payout wallet ---------- */
+
+test("a merchant's xpub is accepted only when it makes the payout address they gave", async () => {
+  const { settlementXpubFor, XpubAddresses: X } = await import("../src/index.js");
+  const { HDKey: K } = await import("@scure/bip32");
+  // BIP32 test vector 1: an account-level key (what most wallets export) and its receiving branch.
+  const account = "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8";
+  const receiving = K.fromExtendedKey(account).deriveChild(0).publicExtendedKey;
+  const walletAddress = (key: string, i: number) => new X({ base: key }, async () => 0).derive("base", i);
+
+  // The receiving branch, with its first address or its fifth: stored as given.
+  assert.equal(settlementXpubFor("base", receiving, walletAddress(receiving, 0)), receiving);
+  assert.equal(settlementXpubFor("base", receiving, walletAddress(receiving, 4).toLowerCase()), receiving, "case doesn't matter on EVM");
+  // The account key: the receiving branch is found and that is what gets stored, so payouts land where the wallet looks.
+  assert.equal(settlementXpubFor("base", account, walletAddress(receiving, 0)), receiving);
+  // A key that isn't this wallet's: refused, so no payment goes to addresses the merchant never sees.
+  assert.equal(settlementXpubFor("base", account, "0x90F79bf6EB2c4f870365E785982E1f101E93b906"), null);
+  // An address deeper than the wallet shows: refused too.
+  assert.equal(settlementXpubFor("base", receiving, walletAddress(receiving, 25)), null);
+  // A private key is never taken.
+  const priv = K.fromMasterSeed(new Uint8Array(32).fill(1)).privateExtendedKey;
+  assert.throws(() => settlementXpubFor("base", priv, walletAddress(receiving, 0)), /private key/);
+  assert.throws(() => settlementXpubFor("base", "xpub-not-a-key", walletAddress(receiving, 0)));
+});

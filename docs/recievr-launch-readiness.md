@@ -34,7 +34,7 @@ December 10, 2026. **Short answer: the software is ready for an invite-only beta
 A public chain shows every transfer. What Recievr controls is how much of a business's activity can be linked together.
 
 - **Today:** each checkout gets its own one-time address, and the server watches the chain without telling its node which addresses are ours. But if a merchant uses one payout address, anyone who pays them can follow the money to it and from there see all their income. The contracts' events also name the payout address.
-- **For public launch:** make a fresh payout address per payment the default (the merchant gives an extended public key; each payment goes to a new address of theirs). Then a customer sees only their own payment, and nobody can add up a business's sales from one address. Keep the single-address option for merchants who choose it, with a plain warning.
+- **Decided:** one payout address is the default. Sign-up asks only for the wallet address payouts go to, because most merchants don't know what an extended public key is and many wallets can't export one. A new address of theirs for every payment stays available as an optional Advanced setting (the merchant gives an extended public key), for merchants who want their sales kept private from the people who pay them.
 - The fee address shows Recievr's own total volume. That is acceptable.
 
 ## Fees and whether they keep Recievr profitable

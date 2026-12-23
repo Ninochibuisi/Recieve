@@ -4,7 +4,7 @@
  * test payment. The use case picks the words and the code sample; it changes
  * no rule about money.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { api, ApiError, cancelled, type NewProject, type Project, type UseCase } from "./api";
 import { referral, store } from "./local";
 import { live } from "./site";
@@ -87,7 +87,8 @@ const STEPS = ["What it's for", "About it", "Getting paid", "Your server"] as co
 export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose: () => void; onMade: (r: Awaited<ReturnType<typeof api.createProject>>) => void }) {
   const [step, setStep] = useState(0);
   const [opts, setOpts] = useState<Options | null>(null);
-  const [f, setF] = useState({ useCase: "" as UseCase | "", name: "", domain: "", webhookUrl: "", asset: "", address: "", payTo: "" as "" | "fresh" | "single", xpub: "" });
+  const [f, setF] = useState({ useCase: "" as UseCase | "", name: "", domain: "", webhookUrl: "", asset: "", address: "", payTo: "single" as "fresh" | "single", xpub: "" });
+  const advancedId = useId();
   const isLive = live();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -188,28 +189,34 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
                 </select>
               )}
             </Field>
-            <Field label="Your wallet address" hint={`${shape.hint} Payouts go here, straight to you.${isLive ? " Check it twice: money sent to a wrong address can't be brought back." : " In test mode nothing real is sent."}`}>
+            <Field label="Your wallet address" hint={`${shape.hint} Payouts go here, straight to you.${isLive ? ` Check it twice: money sent to a wrong address can't be brought back.${asset ? ` If it's an exchange address, make sure the exchange takes ${asset.symbol} on ${asset.chainName}.` : ""}` : " In test mode nothing real is sent."}`}>
               {(id, d) => <input id={id} aria-describedby={d} className="input mono" required maxLength={100} spellCheck={false} autoComplete="off" value={f.address} onChange={set("address")} placeholder={shape.holder} autoFocus />}
             </Field>
             {isLive ? (
-              <fieldset className="cases one">
-                <legend className="muted">How should payments reach you?</legend>
-                <label className={`case ${f.payTo === "fresh" ? "on" : ""}`}>
-                  <input type="radio" name="payTo" required checked={f.payTo === "fresh"} onChange={() => setF((x) => ({ ...x, payTo: "fresh" }))} />
-                  <span className="strong">A new address of yours for every payment (recommended)</span>
-                  <span className="muted small">Keeps your sales private. Needs your extended public key, which can't spend.</span>
+              <div className="opt-in">
+                <label className="opt-in-row">
+                  <input
+                    type="checkbox"
+                    checked={f.payTo === "fresh"}
+                    onChange={(e) => setF((x) => ({ ...x, payTo: e.target.checked ? "fresh" : "single" }))}
+                    aria-describedby={`${advancedId}-d`}
+                    aria-controls={`${advancedId}-p`}
+                  />
+                  <span className="opt-in-text">
+                    <span className="opt-in-title">Advanced: a new address of mine for every payment</span>
+                    <span id={`${advancedId}-d`} className="opt-in-hint">
+                      Optional. Keeps your sales private from the people who pay you.
+                    </span>
+                  </span>
                 </label>
-                <label className={`case ${f.payTo === "single" ? "on" : ""}`}>
-                  <input type="radio" name="payTo" required checked={f.payTo === "single"} onChange={() => setF((x) => ({ ...x, payTo: "single" }))} />
-                  <span className="strong">The one address above, every time</span>
-                  <span className="muted small">Simpler, but payers can see your other payments.</span>
-                </label>
-              </fieldset>
-            ) : null}
-            {isLive && f.payTo === "fresh" ? (
-              <Field label="Extended public key" hint="From your wallet's account details. It starts with xpub, and the address above must belong to the same wallet.">
-                {(id, d) => <input id={id} aria-describedby={d} className="input mono" required minLength={100} maxLength={120} spellCheck={false} autoComplete="off" value={f.xpub} onChange={set("xpub")} placeholder="xpub…" />}
-              </Field>
+                {f.payTo === "fresh" ? (
+                  <div id={`${advancedId}-p`} className="opt-in-panel">
+                    <Field label="Extended public key" hint="Starts with xpub, in your wallet's account details. It can make addresses but never spend. The address above must come from this same wallet.">
+                      {(id, d) => <input id={id} aria-describedby={d} className="input mono" required minLength={100} maxLength={120} spellCheck={false} autoComplete="off" autoCapitalize="off" value={f.xpub} onChange={set("xpub")} placeholder="xpub…" autoFocus />}
+                    </Field>
+                  </div>
+                ) : null}
+              </div>
             ) : null}
           </>
         ) : null}
@@ -233,6 +240,12 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
                 <dt>To</dt>
                 <dd className="mono break">{f.address.trim()}</dd>
               </div>
+              {isLive && f.payTo === "fresh" ? (
+                <div>
+                  <dt>Each payment</dt>
+                  <dd>A new address from this wallet</dd>
+                </div>
+              ) : null}
             </dl>
           </>
         ) : null}

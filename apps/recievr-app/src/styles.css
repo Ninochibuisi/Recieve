@@ -402,3 +402,23 @@ a.link { color: inherit; text-decoration: underline; text-underline-offset: 3px;
 .tabbar { overflow-x: auto; scrollbar-width: none; }
 .tabbar::-webkit-scrollbar { display: none; }
 .tabbar a { flex: 1 0 64px; }
+
+/* ---------- opt-in setting: a quiet checkbox that opens more fields ----------
+   Its own names, not .check (defined twice above, with rules that disagree).
+   Sits on the same left edge as the fields above; what it opens hangs off a
+   thin rule under the box, so it reads as part of the choice. */
+.opt-in { display: flex; flex-direction: column; gap: 14px; padding-top: 14px; border-top: 1px solid var(--line); min-width: 0; }
+.opt-in-row { display: flex; gap: 12px; align-items: flex-start; cursor: pointer; min-width: 0; }
+.opt-in-row input { flex: none; width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--text-1); cursor: pointer; }
+.opt-in-row input:focus-visible { outline: 2px solid var(--text-1); outline-offset: 3px; border-radius: 4px; }
+.opt-in-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.opt-in-title { font-size: 14px; font-weight: 500; color: var(--text-1); }
+.opt-in-hint { font-size: 13px; color: var(--text-3); }
+.opt-in-panel { margin-left: 8px; padding-left: 21px; border-left: 1px solid var(--line-strong); min-width: 0; animation: opt-in-open 220ms var(--ease) both; }
+@keyframes opt-in-open {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .opt-in-panel { animation: none; }
+}
