@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { api, ApiError, cancelled, setTesting, type Me, type Member, type Delivery, type ApiRequest, type Limits, type OrgRef, type PaymentRow, type PayLink, type Project, type ProjectDetail, type Role } from "./api";
+import { api, ApiError, cancelled, setTesting, type Me, type Member, type Delivery, type ApiRequest, type AlertPrefs, type Limits, type OrgRef, type PaymentRow, type PayLink, type Project, type ProjectDetail, type Role } from "./api";
 import { store } from "./local";
 import { CASES, NewProjectFlow, SetupGuide } from "./setup";
 import { GoLive } from "./golive";
 import { PaymentPage, Payments, PaymentTable } from "./payments";
 import { CustomerPage, Customers } from "./customers";
 import { Payouts } from "./payouts";
+import { checkoutSample, LANG_NAMES, LANGS, verifySample, type Lang } from "./samples";
 import { AuthenticatorCard, PasswordCard } from "./auth";
 import { live, site } from "./site";
 import { Logo } from "./logo";
-import { Button, CodeSheet, Dialog, Field, Problem, Secret, when } from "./ui";
+import { Button, CodeSheet, CopyButton, Dialog, Field, Problem, Secret, when } from "./ui";
 
 const errText = (e: unknown, fallback: string) => (cancelled(e) ? null : e instanceof ApiError ? e.message : fallback);
 
@@ -140,7 +141,7 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
   else if (section === "projects") page = <Projects key={current.id} org={current} />;
   else if (section === "business" && org) page = <GoLive org={org} goProjects={() => (refresh(), go("/projects"))} />;
   else if (section === "team" && org) page = <Team org={org} me={me} />;
-  else if (section === "security") page = <Security me={me} refresh={refresh} onOut={onOut} />;
+  else if (section === "security") page = <Security me={me} org={org ?? null} refresh={refresh} onOut={onOut} />;
   else page = <Home key={current.id} org={current} testing={testing} />;
 
   const testSwitch = site.testMode ? (
@@ -791,7 +792,62 @@ function Team({ org, me }: { org: OrgRef; me: Me }) {
 
 /* ---------- security ---------- */
 
-function Security({ me, refresh, onOut }: { me: Me; refresh: () => void; onOut: () => void }) {
+const ALERT_LINES: { id: keyof AlertPrefs; label: string; note: string }[] = [
+  { id: "paid", label: "Each payment", note: "An email when an order is paid in full." },
+  { id: "attention", label: "Payments that need a look", note: "Paid too little, on hold, paid twice, a customer reported a problem, or a payout failed." },
+  { id: "webhooks", label: "My server stopped taking updates", note: "At most one an hour for each project." },
+];
+
+/** Which emails this person gets about the business. Their own choice; nobody else's changes. */
+function AlertsCard({ org }: { org: OrgRef }) {
+  const [prefs, setPrefs] = useState<AlertPrefs | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  useEffect(() => void api.alerts(org.id).then((r) => setPrefs(r.alerts), (e) => setError(errText(e, "Couldn't load your email alerts."))), [org.id]);
+  const flip = async (id: keyof AlertPrefs) => {
+    if (!prefs) return;
+    const next = { ...prefs, [id]: !prefs[id] };
+    setPrefs(next);
+    setSaved(false);
+    setError(null);
+    try {
+      setPrefs((await api.setAlerts(org.id, next)).alerts);
+      setSaved(true);
+    } catch (e) {
+      setPrefs(prefs);
+      setError(errText(e, "Couldn't save."));
+    }
+  };
+  return (
+    <div className="panel stack">
+      <div>
+        <h2 className="h2">Email alerts</h2>
+        <p className="muted small">Sent to {org.name ? `you about ${org.name}` : "you"}. Live payments only.</p>
+      </div>
+      {prefs ? (
+        <div className="stack-sm">
+          {ALERT_LINES.map((l) => (
+            <label key={l.id} className="check">
+              <input type="checkbox" checked={prefs[l.id]} onChange={() => void flip(l.id)} />
+              <span className="event-label">
+                {l.label}
+                <span className="muted small">{l.note}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      ) : null}
+      {saved ? (
+        <p className="muted small" role="status">
+          Saved
+        </p>
+      ) : null}
+      <Problem error={error} />
+    </div>
+  );
+}
+
+function Security({ me, org, refresh, onOut }: { me: Me; org: OrgRef | null; refresh: () => void; onOut: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [codes, setCodes] = useState<string[] | null>(null);
   const [contact, setContact] = useState("");
@@ -814,6 +870,7 @@ function Security({ me, refresh, onOut }: { me: Me; refresh: () => void; onOut: 
         <p className="muted">Each change here asks you to confirm it's you first.</p>
       </div>
       <Problem error={error} />
+      {org ? <AlertsCard org={org} /> : null}
       <PasswordCard me={me} refresh={refresh} Card={Card} />
       <AuthenticatorCard me={me} refresh={refresh} Card={Card} />
       <Card title="Passkeys" note={me.passkeys.length ? "Sign in with any of these. Keep at least two, on different devices." : "Recommended. Sign in with your face, fingerprint or device PIN."}>
@@ -1090,6 +1147,7 @@ function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: string 
                 ) : null}
               </div>
             </div>
+            <CodeSamples project={project} kind={kind} apiBase={apiBase} />
             {may(org.role, "keys") ? (
               <RestrictedKeys
                 org={org.id}
@@ -1335,6 +1393,50 @@ const DELIVERY: Record<Delivery["status"], { label: string; tone: string }> = {
 };
 
 /** Every update sent to this project's webhook: how it went, and a way to send one again. */
+/** The same two jobs in each language: make a checkout, and check an update really came from us. */
+function CodeSamples({ project, kind, apiBase }: { project: Project; kind: string; apiBase: string }) {
+  const [lang, setLang] = useState<Lang>(() => (LANGS as readonly string[]).includes(store.get("recievr.lang") ?? "") ? (store.get("recievr.lang") as Lang) : "node");
+  const pick = (l: Lang) => (setLang(l), store.set("recievr.lang", l));
+  const make = checkoutSample(lang, { base: apiBase || "https://pay.recievr.com", keyHint: `rcsk_${kind}_${project.keyId}_…`, amount: 4900, reference: "order-1001" });
+  const check = verifySample(lang);
+  return (
+    <div className="panel stack">
+      <div>
+        <h2 className="h2">Code samples</h2>
+        <p className="muted small">No library needed. Each one runs as it is with your key and signing secret in the environment.</p>
+      </div>
+      <div className="chips" role="tablist" aria-label="Language">
+        {LANGS.map((l) => (
+          <button key={l} type="button" role="tab" aria-selected={lang === l} className={`chip${lang === l ? " on" : ""}`} onClick={() => pick(l)}>
+            {LANG_NAMES[l]}
+          </button>
+        ))}
+      </div>
+      <SampleBlock label="Make a checkout" code={make} />
+      <SampleBlock label="Check that an update came from us" code={check} />
+      <p className="muted small">
+        Selling through a ready-made store? Plugins and the full reference are in the{" "}
+        <a className="link" href="https://recievr.com/docs/" target="_blank" rel="noreferrer noopener">
+          developer docs
+        </a>
+        .
+      </p>
+    </div>
+  );
+}
+
+function SampleBlock({ label, code }: { label: string; code: string }) {
+  return (
+    <div className="sample">
+      <div className="row between">
+        <span className="label">{label}</span>
+        <CopyButton value={code} />
+      </div>
+      <pre className="code">{code}</pre>
+    </div>
+  );
+}
+
 const SCOPES: { id: string; label: string }[] = [
   { id: "sessions:write", label: "Create checkouts" },
   { id: "sessions:read", label: "Read checkouts" },

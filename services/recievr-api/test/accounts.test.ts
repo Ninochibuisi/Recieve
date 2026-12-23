@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { AesGcmSealer } from "@recievr/engine";
 import { Accounts, AccountStore, LIMITS, networkOf } from "../src/accounts.js";
+import { MerchantAlerts } from "../src/merchant-alerts.js";
 import { buildAppServer } from "../src/app-server.js";
 import { pgliteClient } from "../src/runtime.js";
 import { harness } from "./harness.js";
@@ -1162,4 +1163,43 @@ test("refunds and customers: a customer sent with the checkout, a refund started
   assert.equal(one.refundable, 3_900);
   assert.equal(one.refunds[0].status, "confirmed");
   assert.equal(one.customer.name, "Grace");
+});
+
+test("email alerts: payments and problems reach the people who chose them, each on their own, and a failing webhook mails once an hour", async () => {
+  const t = await setup("live");
+  const owner = await t.signup("ada@northwind.example");
+  const made = await t.post(`/app/api/orgs/${owner.org}/projects`, { name: "Northwind", domain: "northwind.example", webhookUrl: "https://northwind.example/hooks", allowedOrigins: ["https://northwind.example"], chain: "arbitrum", symbol: "USDC", address: ADDR, singleAddress: true, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
+  const pid = (made.json() as { project: { id: string } }).project.id;
+  const sent: { to: string[]; subject: string; text: string }[] = [];
+  let clock = Date.now();
+  const alerts = new MerchantAlerts(t.store, { send: async (to, subject, text) => void sent.push({ to, subject, text }) }, { appOrigin: "https://app.recievr.test", live: true, projectName: async () => "Northwind", now: () => clock });
+  assert.deepEqual((await t.get(`/app/api/orgs/${owner.org}/alerts`, owner.cookie)).json().alerts, { paid: true, attention: true, webhooks: true }, "an owner hears about everything until they choose");
+
+  await alerts.event(pid, "checkout.session.completed", { session_id: "sess_abcdefgh01", reference: "order-1", amount_cents: 4_900 });
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0]!.to, ["ada@northwind.example"]);
+  assert.equal(sent[0]!.subject, "Paid: $49.00");
+  assert.match(sent[0]!.text, /Northwind: Order order-1 is paid in full[\s\S]*https:\/\/app\.recievr\.test\/#\/payments\//);
+  assert.doesNotMatch(sent[0]!.text, /checkout\.session|—/, "plain words, no internal names or em dashes");
+  await alerts.event(pid, "checkout.session.completed", { session_id: "sample_sess_0001", reference: "sample-order-0001", amount_cents: 4_900, sample: true });
+  assert.equal(sent.length, 1, "samples never mail anyone");
+
+  assert.equal((await t.post(`/app/api/orgs/${owner.org}/alerts`, { paid: false, attention: true, webhooks: true }, owner.cookie)).statusCode, 200);
+  await alerts.event(pid, "checkout.session.completed", { session_id: "sess_abcdefgh02", reference: "order-2", amount_cents: 1_000 });
+  assert.equal(sent.length, 1, "turned off, so no email");
+  await alerts.event(pid, "checkout.session.underpaid", { session_id: "sess_abcdefgh03", reference: "order-3", shortfall_cents: 250 });
+  assert.equal(sent.at(-1)!.subject, "A customer paid too little");
+  assert.match(sent.at(-1)!.text, /short by \$2\.50/);
+
+  await alerts.webhookGaveUp(pid);
+  await alerts.webhookGaveUp(pid);
+  assert.equal(sent.filter((m) => m.subject === "Your server isn't taking updates").length, 1, "once an hour at most");
+  clock += 3_600_001;
+  await alerts.webhookGaveUp(pid);
+  assert.equal(sent.filter((m) => m.subject === "Your server isn't taking updates").length, 2);
+
+  const quiet = new MerchantAlerts(t.store, { send: async (to, subject, text) => void sent.push({ to, subject, text }) }, { appOrigin: "x", live: false, projectName: async () => "N" });
+  const before = sent.length;
+  await quiet.event(pid, "checkout.session.underpaid", { session_id: "s", reference: "r", shortfall_cents: 1 });
+  assert.equal(sent.length, before, "test mode sends nothing");
 });

@@ -47,6 +47,7 @@ export type Project = {
   createdAt: string | null;
   settings: { networks: string[] | null; checkoutMinutes: number | null; color: string | null; customerPaysFee: boolean };
 };
+export type AlertPrefs = { paid: boolean; attention: boolean; webhooks: boolean };
 export type ApiRequest = { id: string; at: string; method: string; path: string; status: number; ms: number; key: { kind: "secret" | "restricted"; keyId: string }; requestId: string };
 export type Delivery = { id: string; type: string; sessionId: string | null; createdAt: string; status: "pending" | "delivered" | "dead" | "skipped"; attempts: number; sample: boolean; nextAt: string | null; problem: string | null };
 export type PayLink = { id: string; url: string; amountCents: number; label: string; reference: string; once: boolean; active: boolean; createdAt: string; opened: number };
@@ -262,5 +263,7 @@ export const api = {
   startRefund: (org: string, id: string, sessionId: string, amountCents: number, to: string, proof: string) => call<{ refund: RefundRow }>("POST", `/orgs/${org}/projects/${id}/refunds`, { sessionId, amountCents, to, proof }),
   confirmRefund: (org: string, id: string, sessionId: string, refundId: string, txHash: string, proof: string) => call<{ status: "confirmed" | "not_found" | "not_final" | "wrong"; problem: string | null }>("POST", `/orgs/${org}/projects/${id}/refunds/confirm`, { sessionId, refundId, txHash, proof }),
   cancelRefund: (org: string, id: string, sessionId: string, refundId: string, proof: string) => call<{ ok: true }>("POST", `/orgs/${org}/projects/${id}/refunds/cancel`, { sessionId, refundId, proof }),
+  alerts: (org: string) => call<{ alerts: AlertPrefs }>("GET", `/orgs/${org}/alerts`),
+  setAlerts: (org: string, a: AlertPrefs) => call<{ alerts: AlertPrefs }>("POST", `/orgs/${org}/alerts`, a),
   requests: (org: string, id: string) => call<{ requests: ApiRequest[] }>("GET", `/orgs/${org}/projects/${id}/requests`),
 };
