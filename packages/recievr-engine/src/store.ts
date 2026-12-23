@@ -22,8 +22,13 @@ export type Outbox = {
   event: WebhookEvent;
   attempts: number;
   nextAt: Date;
-  status: "pending" | "delivered" | "dead";
+  /** skipped: the project turned this event type off, so it wasn't sent. "Send again" still sends it. */
+  status: "pending" | "delivered" | "dead" | "skipped";
   lastError?: string;
+  /** Sent again by hand, so it goes even if the project turned its type off. */
+  manual?: boolean;
+  /** A made-up event a developer asked for from the dashboard, in test mode only. */
+  sample?: boolean;
   /** A customer's emailed receipt, not a webhook: never shown to the merchant. The address is wiped once it's sent or given up. */
   receipt?: { to: string };
 };

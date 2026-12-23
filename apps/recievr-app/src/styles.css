@@ -392,3 +392,7 @@ a.link { color: inherit; text-decoration: underline; text-underline-offset: 3px;
 .start > li.done .check-mark { background: var(--ok-bg); border-color: transparent; color: var(--ok); }
 .start > li.now .check-mark { background: var(--ink-0); border-color: var(--ink-0); color: var(--ink-text); }
 .start > li.done .strong { color: var(--text-2); }
+.event-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px 24px; }
+.event-groups .check { align-items: flex-start; }
+.event-label { display: flex; flex-direction: column; gap: 2px; }
+.input.fit { width: auto; max-width: 100%; }
