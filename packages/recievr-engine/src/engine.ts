@@ -858,6 +858,11 @@ export class RecievrEngine {
     return s && s.merchantId === merchantId ? s : null;
   }
 
+  /** Recievr's fee on a checkout, the same rule the payout uses. */
+  feeOf(s: Pick<Session, "amountCents">): number {
+    return feeCents(s.amountCents, this.cfg.feeBps, this.cfg.feeMinCents);
+  }
+
   /* ---------- refunds ---------- */
 
   /**

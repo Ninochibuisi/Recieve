@@ -1143,8 +1143,10 @@ test("refunds and customers: a customer sent with the checkout, a refund started
   assert.equal(sim.json().state, "settled");
   assert.deepEqual(sim.json().customer, { id: "cus_1", email: "grace@example.com", name: "Grace" });
   const base = `/app/api/orgs/${owner.org}/projects/${p.project.id}`;
-  const list = (await t.get(`${base}/payments`, owner.cookie)).json().payments as { customer: { email: string } }[];
+  const list = (await t.get(`${base}/payments`, owner.cookie)).json().payments as { customer: { email: string }; feeCents: number; settledAt: string | null }[];
   assert.equal(list[0]!.customer.email, "grace@example.com");
+  assert.equal(list[0]!.feeCents, t.h.engine.feeOf({ amountCents: 4_900 }), "the statement's fee is the payout's own fee rule");
+  assert.ok(list[0]!.settledAt, "and the day it was paid");
   const to = "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC";
   assert.equal((await t.post(`${base}/refunds`, { sessionId: sid, amountCents: 1_000, to }, owner.cookie)).statusCode, 400, "no proof, no refund");
   const started = await t.post(`${base}/refunds`, { sessionId: sid, amountCents: 1_000, to, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);

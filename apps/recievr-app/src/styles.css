@@ -398,3 +398,7 @@ a.link { color: inherit; text-decoration: underline; text-underline-offset: 3px;
 .input.fit { width: auto; max-width: 100%; }
 .refund { padding: 12px 0; border-top: 1px solid var(--line); }
 .refund:first-child { border-top: 0; padding-top: 0; }
+/* More sections than fit a phone's width: the bar scrolls sideways on its own, the page doesn't. */
+.tabbar { overflow-x: auto; scrollbar-width: none; }
+.tabbar::-webkit-scrollbar { display: none; }
+.tabbar a { flex: 1 0 64px; }
