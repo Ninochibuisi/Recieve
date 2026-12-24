@@ -66,6 +66,20 @@ export type PayLink = {
   createdAt: string;
   opened: number;
 };
+export type Plan = {
+  id: string;
+  label: string;
+  amountCents: number;
+  every: "week" | "month";
+  customer: string;
+  dueDays: number;
+  nextAt: string;
+  active: boolean;
+  issued: number;
+  maxInvoices?: number;
+  invoices: { number: number; linkId: string; issuedAt: string; dueAt: string; state: "open" | "paid" | "overdue" }[];
+};
+export type NewPlan = { label: string; amountCents: number; every: "week" | "month"; customer: string; dueDays?: number; startAt?: string; maxInvoices?: number };
 export type TillSale = { id: string; checkout_url: string; amountCents: number; saleCents: number; expiresAt: string; merchantName: string };
 export type TillStatus = { state: "waiting" | "confirming" | "paid" | "short" | "expired" | "review"; amountCents: number; receivedCents?: number };
 export type NewLink = {
@@ -261,6 +275,9 @@ export const api = {
   resendWebhook: (org: string, id: string, event: string) => call<{ ok: true }>("POST", `/orgs/${org}/projects/${id}/webhooks/${event}/resend`),
   links: (org: string, id: string) => call<{ links: PayLink[] }>("GET", `/orgs/${org}/projects/${id}/links`),
   makeLink: (org: string, id: string, l: NewLink) => call<{ link: PayLink; emailed?: { sent: boolean; error?: string } }>("POST", `/orgs/${org}/projects/${id}/links`, l),
+  plans: (org: string, id: string) => call<{ plans: Plan[] }>("GET", `/orgs/${org}/projects/${id}/plans`),
+  makePlan: (org: string, id: string, b: NewPlan) => call<{ plan: Plan }>("POST", `/orgs/${org}/projects/${id}/plans`, b),
+  cancelPlan: (org: string, id: string, plan: string) => call<{ plan: Plan }>("POST", `/orgs/${org}/projects/${id}/plans/${plan}/cancel`, {}),
   tillStart: (org: string, id: string, b: { amountCents: number; note?: string }) => call<{ sale: TillSale }>("POST", `/orgs/${org}/projects/${id}/till`, b),
   tillStatus: (org: string, id: string, sale: string) => call<{ sale: TillStatus }>("GET", `/orgs/${org}/projects/${id}/till/${sale}`),
   setLinkActive: (org: string, id: string, link: string, active: boolean) => call<{ link: PayLink }>("POST", `/orgs/${org}/projects/${id}/links/${link}/active`, { active }),

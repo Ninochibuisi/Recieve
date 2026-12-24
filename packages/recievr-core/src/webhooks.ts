@@ -139,6 +139,11 @@ export type WebhookEventType =
   | "project.payout_destination_added"
   | "project.api_key_created"
   | "project.api_key_revoked"
+  /** A billing plan emailed its customer a new invoice. */
+  | "billing.invoice_sent"
+  | "billing.invoice_paid"
+  /** The invoice's due date passed unpaid. It can still be paid for 30 days after. */
+  | "billing.invoice_overdue"
   /** Sent only when someone presses Send test event in the dashboard. Carries no payment. */
   | "webhook.test";
 

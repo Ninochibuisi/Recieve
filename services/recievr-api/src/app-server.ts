@@ -825,6 +825,55 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
       return reply.code(201).send({ link: view, ...(emailed ? { emailed } : {}) });
     },
   );
+  /* ----- billing plans: an invoice emailed every week or month ----- */
+  app.get("/app/api/orgs/:org/projects/:id/plans", { schema: projParams }, async (req) => {
+    const g = await project(req, "view");
+    return { plans: await deps.engine.plans(g.merchant.id) };
+  });
+  app.post(
+    "/app/api/orgs/:org/projects/:id/plans",
+    {
+      schema: {
+        ...projParams,
+        body: obj(
+          {
+            label: { type: "string", minLength: 1, maxLength: 120 },
+            amountCents: { type: "integer", minimum: 100, maximum: 100_000_000 },
+            items: { type: "array", maxItems: 20, items: obj({ label: { type: "string", minLength: 1, maxLength: 120 }, quantity: { type: "integer", minimum: 1, maximum: 10_000 }, unitCents: { type: "integer", minimum: 1, maximum: 100_000_000 } }, ["label", "quantity", "unitCents"]) },
+            every: { type: "string", enum: ["week", "month"] },
+            customer: EMAIL,
+            dueDays: { type: "integer", minimum: 1, maximum: 60 },
+            startAt: { type: "string", format: "date-time" },
+            maxInvoices: { type: "integer", minimum: 1, maximum: 520 },
+          },
+          ["label", "every", "customer"],
+        ),
+      },
+    },
+    async (req, reply) => {
+      // Making a plan sets up invoices to an outside address on a schedule: the same people who make links.
+      const g = await project(req, "projects.develop");
+      const b = req.body as { label: string; amountCents?: number; items?: LinkItem[]; every: "week" | "month"; customer: string; dueDays?: number; startAt?: string; maxInvoices?: number };
+      const plan = await deps.engine.createPlan(g.merchant.id, {
+        label: b.label,
+        every: b.every,
+        customer: b.customer,
+        ...(b.items?.length ? { items: b.items } : { amountCents: b.amountCents as number }),
+        ...(b.dueDays ? { dueDays: b.dueDays } : {}),
+        ...(b.startAt ? { startAt: new Date(b.startAt) } : {}),
+        ...(b.maxInvoices ? { maxInvoices: b.maxInvoices } : {}),
+      });
+      await audit(req, g.account.id, g.org.id, "billing plan made", `${g.merchant.id} ${plan.id}`);
+      return reply.code(201).send({ plan });
+    },
+  );
+  app.post("/app/api/orgs/:org/projects/:id/plans/:plan/cancel", { schema: { params: obj({ org: ID, id: ID, plan: { type: "string", maxLength: 80 } }, ["org", "id", "plan"]) } }, async (req) => {
+    const g = await project(req, "projects.develop");
+    const plan = await deps.engine.cancelPlan(g.merchant.id, (req.params as { plan: string }).plan);
+    await audit(req, g.account.id, g.org.id, "billing plan stopped", `${g.merchant.id} ${plan.id}`);
+    return { plan };
+  });
+
   /* ----- the till: a sale shown as a code on the shop's screen ----- */
   app.post(
     "/app/api/orgs/:org/projects/:id/till",

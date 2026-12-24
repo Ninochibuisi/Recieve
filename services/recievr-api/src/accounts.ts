@@ -582,6 +582,27 @@ export class Accounts {
     return { sent: true };
   }
 
+  /**
+   * A billing plan's invoice. Sent by the timed job, so there's no person to tell when it can't go: the result
+   * says why, for the log. The same 3 a day to one address applies as for invoices sent by hand.
+   */
+  async mailPlanInvoice(input: { to: string; merchantName: string; domain: string; label: string; reference: string; totalCents: number; items?: { label: string; quantity: number; unitCents: number }[]; url: string; dueAt: Date; number: number; every: "week" | "month" }): Promise<{ sent: boolean; error?: string }> {
+    const to = normalizeEmail(input.to);
+    if (!validEmail(to)) return { sent: false, error: "not an email address" };
+    if ((await this.store.count(`n:invoice-to:${this.store.tag(to)}`, 24 * HOUR, this.now())) > 3) return { sent: false, error: "3 invoices today to this address" };
+    const money = (c: number) => `$${(c / 100).toFixed(2)}`;
+    const lines = input.items?.length ? input.items.map((it) => `  ${it.label}${it.quantity > 1 ? ` x ${it.quantity}` : ""}: ${money(it.quantity * it.unitCents)}`).join("\n") + "\n" : "";
+    const text =
+      `${input.merchantName} (${input.domain}) sent you invoice ${input.number} of your ${input.every === "week" ? "weekly" : "monthly"} plan.\n\n` +
+      `${input.label}\nInvoice: ${input.reference}\n${lines}Total: ${money(input.totalCents)}\n` +
+      `Due by: ${input.dueAt.toUTCString()}\n\n` +
+      `Pay it here: ${input.url}\n\n` +
+      `You pay in crypto, from any wallet or exchange. Recievr handles the payment for ${input.merchantName} and never asks for your password or recovery words.\n` +
+      `To change or stop this plan, contact ${input.merchantName}. If you weren't expecting this, you can ignore it.`;
+    this.send([to], `Invoice ${input.number} from ${input.merchantName}: ${money(input.totalCents)}`, text);
+    return { sent: true };
+  }
+
   private send(to: (string | null)[], subject: string, text: string, mail?: Mail) {
     const list = [...new Set(to.filter((x): x is string => !!x))];
     if (list.length) void this.mail.send(list, subject, text, mail).catch(() => {});

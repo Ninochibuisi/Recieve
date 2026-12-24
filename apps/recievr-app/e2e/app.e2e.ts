@@ -257,6 +257,18 @@ try {
     await shot(page, "8e3-link-qr");
     await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
     await shot(page, "8e-payment-links");
+    // a billing plan: a monthly invoice emailed to one customer
+    await page.getByRole("button", { name: "New plan" }).click();
+    await page.getByRole("button", { name: "Make plan" }).click();
+    await page.getByText("Give the plan a name your customer will recognise.").waitFor();
+    await page.getByLabel("Name", { exact: true }).last().fill("Monthly support");
+    await page.getByLabel("Amount", { exact: true }).last().fill("250");
+    await page.getByLabel("Customer's email").fill("billing@customer.example");
+    await page.getByLabel("Stop after").fill("12");
+    await page.getByRole("button", { name: "Make plan" }).click();
+    await page.getByText("Plan made. The first invoice goes to billing@customer.example in the next few minutes.").waitFor();
+    await page.locator(".plan-row").filter({ hasText: "Monthly support" }).getByText("$250.00 every month").waitFor();
+    await shot(page, "8e6-billing-plans");
     // the till: type an amount, show the code, and follow the sale
     await page.locator(".subtabs").getByRole("link", { name: "Point of sale" }).click();
     for (const k of ["2", "4", "5", "0"]) await page.locator(".till-keys").getByRole("button", { name: k, exact: true }).click();

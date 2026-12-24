@@ -10,6 +10,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { AesGcmSealer } from "@recievr/engine";
 import { Accounts, AccountStore, LIMITS, networkOf } from "../src/accounts.js";
 import { MerchantAlerts } from "../src/merchant-alerts.js";
+import { runBillingJob } from "../src/billing.js";
 import { buildAppServer } from "../src/app-server.js";
 import { pgliteClient } from "../src/runtime.js";
 import { harness } from "./harness.js";
@@ -1316,4 +1317,44 @@ test("the till: a cashier takes a sale and follows it, but can't change anything
   const otherSale = (await t.post(`/app/api/orgs/${other.org}/projects/${theirs.project.id}/till`, { amountCents: 700 }, other.cookie)).json().sale.id as string;
   assert.equal((await t.get(`${till}/${otherSale}`, cashier.cookie)).statusCode, 404);
   assert.equal((await t.get(`/app/api/orgs/${other.org}/projects/${p.project.id}/till`, other.cookie)).statusCode, 404);
+});
+
+/* ---------- billing plans ---------- */
+
+test("billing plans: made from the dashboard, the job emails each invoice once, and a stopped plan sends no more", async () => {
+  const t = await setup();
+  const owner = await t.signup("ada@northwind.example");
+  const p = await t.newProject(owner);
+  const url = `/app/api/orgs/${owner.org}/projects/${p.project.id}/plans`;
+  const bad = await t.post(url, { label: "Retainer", amountCents: 50_000, every: "fortnight", customer: "pat@client.example" }, owner.cookie);
+  assert.equal(bad.statusCode, 400);
+  const made = await t.post(url, { label: "Retainer", items: [{ label: "Support hours", quantity: 10, unitCents: 5_000 }], every: "month", customer: "pat@client.example", dueDays: 14 }, owner.cookie);
+  assert.equal(made.statusCode, 201, made.body);
+  const plan = made.json().plan as { id: string; amountCents: number };
+  assert.equal(plan.amountCents, 50_000);
+
+  const r = await runBillingJob(t.h.engine, t.accounts, "https://pay.recievr.example/");
+  assert.deepEqual(r, { issued: 1, emailed: 1, paid: 0, overdue: 0 });
+  const mail = t.mail.filter((m) => m.to.includes("pat@client.example"));
+  assert.equal(mail.length, 1);
+  assert.match(mail[0]!.subject, /^Invoice 1 from Northwind: \$500\.00$/);
+  assert.match(mail[0]!.text, /invoice 1 of your monthly plan/);
+  assert.match(mail[0]!.text, /Support hours x 10: \$500\.00/);
+  assert.match(mail[0]!.text, /Pay it here: https:\/\/pay\.recievr\.example\/l\/plinkt_/);
+  assert.doesNotMatch(mail[0]!.text, /\u2014/, "no em dashes");
+  assert.deepEqual(await runBillingJob(t.h.engine, t.accounts, "https://pay.recievr.example"), { issued: 0, emailed: 0, paid: 0, overdue: 0 });
+
+  const listed = (await t.get(url, owner.cookie)).json().plans as { invoices: { number: number; state: string }[] }[];
+  assert.deepEqual(listed[0]?.invoices.map((i) => [i.number, i.state]), [[1, "open"]]);
+
+  const stop = await t.post(`${url}/${plan.id}/cancel`, {}, owner.cookie);
+  assert.equal(stop.statusCode, 200, stop.body);
+  assert.equal(stop.json().plan.active, false);
+
+  // A viewer can see plans but not make or stop one; another business can't reach them.
+  const viewer = await t.join(owner, "vic@northwind.example", "viewer");
+  assert.equal((await t.get(url, viewer.cookie)).statusCode, 200);
+  assert.equal((await t.post(url, { label: "X", amountCents: 500, every: "week", customer: "pat@client.example" }, viewer.cookie)).statusCode, 403);
+  const other = await t.signup("eve@other.example");
+  assert.equal((await t.get(`/app/api/orgs/${other.org}/projects/${p.project.id}/plans`, other.cookie)).statusCode, 404);
 });

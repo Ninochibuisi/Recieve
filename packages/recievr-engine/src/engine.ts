@@ -352,6 +352,8 @@ export type Merchant = {
   settings?: CheckoutSettings;
   /** Payment links and invoices, newest first. */
   links?: PaymentLink[];
+  /** Billing plans: an invoice emailed to one customer every week or month. */
+  plans?: BillingPlan[];
 };
 
 export type PaymentLink = {
@@ -384,6 +386,48 @@ export type PaymentLink = {
   open?: { sessionId: string; token: string };
 };
 export type LinkItem = { label: string; quantity: number; unitCents: number };
+
+/** One invoice a plan sent. */
+export type PlanInvoice = { number: number; linkId: string; issuedAt: Date; dueAt: Date; state: "open" | "paid" | "overdue" };
+export type BillingPlan = {
+  id: string;
+  label: string;
+  items?: LinkItem[];
+  amountCents: number;
+  every: "week" | "month";
+  /** The customer's email address. The merchant record is sealed at rest, like every record. */
+  customer: string;
+  /** Days the customer has to pay each invoice before it's overdue. */
+  dueDays: number;
+  /** When the next invoice goes out. */
+  nextAt: Date;
+  /** The day of the month a monthly plan bills on: the day it started, or the month's last day if shorter. */
+  anchorDay: number;
+  active: boolean;
+  createdAt: Date;
+  /** How many invoices it has sent: the next one's number is this plus one. */
+  issued: number;
+  /** The most recent invoices, newest first. */
+  invoices: PlanInvoice[];
+  /** Stops after this many invoices, if set. */
+  maxInvoices?: number;
+};
+export type PlanInput = { label: string; amountCents?: number; items?: LinkItem[]; every: "week" | "month"; customer: string; dueDays?: number; startAt?: Date; maxInvoices?: number };
+export const PLAN_LIMITS = { perProject: 200, kept: 24, maxDueDays: 60 } as const;
+const EMAIL_RE = /^[^\s@<>()[\],;:"]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
+/** The same day of the month next time, or the month's last day when it has no such day (31 Jan, then 28 Feb). */
+export function nextPeriod(from: Date, every: "week" | "month", anchorDay: number): Date {
+  if (every === "week") return new Date(from.getTime() + 7 * 86_400_000);
+  const y = from.getUTCFullYear(), mo = from.getUTCMonth() + 1;
+  const last = new Date(Date.UTC(y, mo + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, mo, Math.min(anchorDay, last), from.getUTCHours(), from.getUTCMinutes()));
+}
+/** What a run of the billing job did, for the server to email and record. */
+export type BillingRun = {
+  issued: { merchant: Merchant; plan: BillingPlan; link: PaymentLink; invoice: PlanInvoice }[];
+  paid: number;
+  overdue: number;
+};
 
 export type LinkInput = {
   amountCents?: number;
@@ -1277,6 +1321,172 @@ export class RecievrEngine {
     await this.store.putMerchant({ ...m, links: [link, ...(m.links ?? [])].slice(0, LINK_LIMITS.kept) });
     await this.store.putIdempotency(`link:${link.id}`, { fingerprint: m.id, response: null });
     return link;
+  }
+
+  /* ---------- billing plans ---------- */
+
+  async createPlan(merchantId: string, input: PlanInput): Promise<BillingPlan> {
+    return this.oneAtATime(`billing:${merchantId}`, () => this.addPlan(merchantId, input));
+  }
+  private async addPlan(merchantId: string, input: PlanInput): Promise<BillingPlan> {
+    const m = await this.merchant(merchantId);
+    const label = cleanLabel(input.label);
+    if (!label) throw new EngineError("INVALID_REQUEST", "give the plan a name the customer will recognise");
+    if (input.every !== "week" && input.every !== "month") throw new EngineError("INVALID_REQUEST", "a plan bills every week or every month");
+    const customer = typeof input.customer === "string" ? input.customer.trim().toLowerCase() : "";
+    if (customer.length > 254 || !EMAIL_RE.test(customer)) throw new EngineError("INVALID_REQUEST", "the customer's email address doesn't look right");
+    const dueDays = input.dueDays ?? 7;
+    if (!Number.isSafeInteger(dueDays) || dueDays < 1 || dueDays > PLAN_LIMITS.maxDueDays) throw new EngineError("INVALID_REQUEST", `the customer has from 1 to ${PLAN_LIMITS.maxDueDays} days to pay`);
+    if (input.every === "week" && dueDays > 7) throw new EngineError("INVALID_REQUEST", "a weekly plan gives up to 7 days to pay");
+    if (input.maxInvoices !== undefined && (!Number.isSafeInteger(input.maxInvoices) || input.maxInvoices < 1 || input.maxInvoices > 520)) throw new EngineError("INVALID_REQUEST", "a plan can stop after 1 to 520 invoices");
+    const now = this.ports.clock.now();
+    const startAt = input.startAt ?? now;
+    if (!(startAt instanceof Date) || Number.isNaN(startAt.getTime()) || startAt.getTime() < now.getTime() - 60_000 || startAt.getTime() - now.getTime() > 366 * 86_400_000) throw new EngineError("INVALID_REQUEST", "the first invoice goes out within the next year");
+    // The amount and lines are checked exactly as an invoice's are, so a plan can never send one that would be refused.
+    const shape = this.checkInvoiceShape(input);
+    if ((m.plans ?? []).filter((x) => x.active).length >= PLAN_LIMITS.perProject) throw new EngineError("INVALID_REQUEST", `a project can have up to ${PLAN_LIMITS.perProject} active plans`);
+    const plan: BillingPlan = {
+      id: this.ports.random.id(this.cfg.livemode ? "plan" : "plant"),
+      label,
+      ...(shape.items ? { items: shape.items } : {}),
+      amountCents: shape.amountCents,
+      every: input.every,
+      customer,
+      dueDays,
+      nextAt: startAt,
+      anchorDay: startAt.getUTCDate(),
+      active: true,
+      createdAt: now,
+      issued: 0,
+      invoices: [],
+      ...(input.maxInvoices ? { maxInvoices: input.maxInvoices } : {}),
+    };
+    await this.store.putMerchant({ ...m, plans: [plan, ...(m.plans ?? [])].slice(0, PLAN_LIMITS.perProject * 2) });
+    return plan;
+  }
+
+  async plans(merchantId: string): Promise<BillingPlan[]> {
+    return (await this.merchant(merchantId)).plans ?? [];
+  }
+
+  /** Stops a plan: no more invoices. Ones already sent can still be paid. Stopping is final; make a new plan to start again. */
+  async cancelPlan(merchantId: string, planId: string): Promise<BillingPlan> {
+    return this.oneAtATime(`billing:${merchantId}`, () => this.stopPlan(merchantId, planId));
+  }
+  private async stopPlan(merchantId: string, planId: string): Promise<BillingPlan> {
+    const m = await this.merchant(merchantId);
+    const plan = (m.plans ?? []).find((x) => x.id === planId);
+    if (!plan) throw new EngineError("NOT_FOUND", "no such plan");
+    const next = { ...plan, active: false };
+    await this.store.putMerchant({ ...m, plans: (m.plans ?? []).map((x) => (x.id === planId ? next : x)) });
+    return next;
+  }
+
+  private checkInvoiceShape(input: { amountCents?: number; items?: LinkItem[] }): { amountCents: number; items?: LinkItem[] } {
+    const cents = (x: unknown, what: string) => {
+      if (!Number.isSafeInteger(x) || (x as number) < MIN_CENTS || (x as number) > MAX_CENTS) throw new EngineError("INVALID_REQUEST", `${what} is whole cents, from ${MIN_CENTS} to ${MAX_CENTS}`);
+      return x as number;
+    };
+    if (!input.items?.length) return { amountCents: cents(input.amountCents, "the amount") };
+    if (input.items.length > LINK_LIMITS.items) throw new EngineError("INVALID_REQUEST", `an invoice can have up to ${LINK_LIMITS.items} lines`);
+    const items = input.items.map((it) => {
+      const l = cleanLabel(it.label);
+      if (!l) throw new EngineError("INVALID_REQUEST", "every line needs a description");
+      if (!Number.isSafeInteger(it.quantity) || it.quantity < 1 || it.quantity > 10_000) throw new EngineError("INVALID_REQUEST", "a line's quantity is a whole number from 1 to 10000");
+      if (!Number.isSafeInteger(it.unitCents) || it.unitCents < 1 || it.unitCents > MAX_CENTS) throw new EngineError("INVALID_REQUEST", "a line's price is whole cents");
+      return { label: l, quantity: it.quantity, unitCents: it.unitCents };
+    });
+    return { items, amountCents: cents(items.reduce((t, it) => t + it.quantity * it.unitCents, 0), "the invoice total") };
+  }
+
+  /**
+   * The billing job: sends each plan's invoice when it's due, and marks sent invoices paid or overdue, with a
+   * webhook for each. Run by one server at a time. Each invoice is claimed under its own number before it's made,
+   * so a run that's repeated or overlaps another never sends the same invoice twice.
+   */
+  async runBilling(): Promise<BillingRun> {
+    const run: BillingRun = { issued: [], paid: 0, overdue: 0 };
+    for (const listed of await this.store.listMerchants()) {
+      if (!listed.plans?.length) continue;
+      await this.oneAtATime(`billing:${listed.id}`, async () => {
+        let m = await this.merchant(listed.id);
+        const now = this.ports.clock.now();
+        // Paid or overdue: read from the checkouts each invoice's link started, not from any flag.
+        const recent = await this.store.sessionsFor(m.id, 500);
+        const paidLinks = new Set(recent.filter((s) => s.linkId && PAID_STATES.has(s.state)).map((s) => s.linkId as string));
+        const events: { type: WebhookEventType; data: Record<string, unknown> }[] = [];
+        const plans: BillingPlan[] = [];
+        for (const plan of m.plans ?? []) {
+          const invoices = plan.invoices.map((inv) => {
+            if (inv.state !== "paid" && paidLinks.has(inv.linkId)) {
+              run.paid++;
+              events.push({ type: "billing.invoice_paid", data: planEvent(plan, inv) });
+              return { ...inv, state: "paid" as const };
+            }
+            if (inv.state === "open" && now >= inv.dueAt) {
+              run.overdue++;
+              events.push({ type: "billing.invoice_overdue", data: planEvent(plan, inv) });
+              return { ...inv, state: "overdue" as const };
+            }
+            return inv;
+          });
+          plans.push({ ...plan, invoices });
+        }
+        if (events.length) {
+          m = { ...m, plans };
+          await this.store.putMerchant(m);
+          for (const e of events) await this.notify(m, e.type, e.data);
+        }
+
+        if (m.pausedAt) return;
+        for (const plan of m.plans ?? []) {
+          if (!plan.active || now < plan.nextAt) continue;
+          const number = plan.issued + 1;
+          const claim = `plan-invoice:${plan.id}:${number}`;
+          // A claim names the invoice's link once it's made. Found with a link, an earlier run made it but stopped
+          // before recording it: that link is recorded, never a second one. Found without, the earlier try failed
+          // before making anything: after 10 minutes it is tried again.
+          const held = (await this.store.getIdempotency(claim))?.response as { linkId?: string; at?: number } | null | undefined;
+          let link: PaymentLink | undefined;
+          if (held?.linkId) link = (m.links ?? []).find((l) => l.id === held.linkId);
+          else if (held && now.getTime() - (held.at ?? 0) < 10 * 60_000) continue;
+          const dueAt = new Date(now.getTime() + plan.dueDays * 86_400_000);
+          if (!link) {
+            await this.store.putIdempotency(claim, { fingerprint: m.id, response: { at: now.getTime() } });
+            const ref = `${plan.label.normalize("NFKD").replace(/[^A-Za-z0-9 _.:#/@+=,()-]/g, "").replace(/\s+/g, " ").trim().slice(0, 80) || "Invoice"} #${number}`;
+            try {
+              link = await this.createLink(m.id, {
+                label: `${plan.label} (${number})`.slice(0, 120),
+                reference: ref,
+                once: true,
+                ...(plan.items ? { items: plan.items } : { amountCents: plan.amountCents }),
+                // Payable for a while after it's overdue, so a late customer can still pay the same invoice.
+                expiresAt: new Date(dueAt.getTime() + 30 * 86_400_000),
+              });
+            } catch (err) {
+              console.error(`[recievr] plan ${plan.id} couldn't make invoice ${number}: ${(err as Error).message}`);
+              continue;
+            }
+            await this.store.putIdempotency(claim, { fingerprint: m.id, response: { linkId: link.id, at: now.getTime() } });
+            m = await this.merchant(m.id);
+          }
+          const invoice: PlanInvoice = { number, linkId: link.id, issuedAt: link.createdAt, dueAt: held?.linkId && link.expiresAt ? new Date(link.expiresAt.getTime() - 30 * 86_400_000) : dueAt, state: "open" };
+          // The next date follows the plan's own schedule, not the run, so a late run doesn't drift it.
+          let nextAt = plan.nextAt;
+          while (nextAt <= now) nextAt = nextPeriod(nextAt, plan.every, plan.anchorDay);
+          const done = plan.maxInvoices !== undefined && number >= plan.maxInvoices;
+          const fresh = await this.merchant(m.id);
+          // Read again: the plan may have been stopped while its invoice was made, and that must stick.
+          const cur = (fresh.plans ?? []).find((x) => x.id === plan.id) ?? plan;
+          const updated: BillingPlan = { ...cur, issued: number, nextAt, invoices: [invoice, ...cur.invoices].slice(0, PLAN_LIMITS.kept), active: cur.active && !done };
+          m = { ...fresh, plans: (fresh.plans ?? []).map((x) => (x.id === plan.id ? updated : x)) };
+          await this.store.putMerchant(m);
+          await this.notify(m, "billing.invoice_sent", planEvent(updated, invoice));
+          run.issued.push({ merchant: m, plan: updated, link, invoice });
+        }
+      });
+    }
+    return run;
   }
 
   /** What a visitor sees before paying: enough to choose an amount, nothing about the business's other links. */
@@ -2678,6 +2888,9 @@ export const SUBSCRIBABLE_EVENTS: readonly WebhookEventType[] = [
   "project.payout_destination_added",
   "project.api_key_created",
   "project.api_key_revoked",
+  "billing.invoice_sent",
+  "billing.invoice_paid",
+  "billing.invoice_overdue",
 ];
 
 /** Signs with the newest secret, and with the one before it for a day after a change. */
@@ -2690,6 +2903,9 @@ function webhookSignature(m: Merchant, body: string, now: Date): string {
   return `${first},v1=${signWebhook(old, body, t).split(",v1=")[1]}`;
 }
 
+function planEvent(plan: BillingPlan, inv: PlanInvoice): Record<string, unknown> {
+  return { plan_id: plan.id, invoice_number: inv.number, payment_link_id: inv.linkId, amount_cents: plan.amountCents, issued_at: inv.issuedAt.toISOString(), due_at: inv.dueAt.toISOString() };
+}
 /** The shape of a real event of each type, with made-up values that can't match a real order. */
 function sampleData(type: WebhookEventType): Record<string, unknown> {
   const session = { session_id: "sample_sess_0001", reference: "sample-order-0001", amount_cents: 4900 };
@@ -2727,6 +2943,10 @@ function sampleData(type: WebhookEventType): Record<string, unknown> {
       return { key_id: "sample000001", label: "Sample key", scopes: ["sessions:read"] };
     case "project.api_key_revoked":
       return { key_id: "sample000001", label: "Sample key" };
+    case "billing.invoice_sent":
+    case "billing.invoice_paid":
+    case "billing.invoice_overdue":
+      return { plan_id: "sample_plan_0001", invoice_number: 3, payment_link_id: "sample_plink_0001", amount_cents: 4900, issued_at: new Date(0).toISOString(), due_at: new Date(7 * 86_400_000).toISOString() };
     default:
       return {};
   }

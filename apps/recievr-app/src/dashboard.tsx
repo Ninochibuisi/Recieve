@@ -8,6 +8,7 @@ import { CustomerPage, Customers } from "./customers";
 import { Payouts } from "./payouts";
 import { PaymentLinks } from "./links";
 import { Till } from "./till";
+import { BillingPlans } from "./plans";
 import { checkoutSample, LANG_NAMES, LANGS, verifySample, type Lang } from "./samples";
 import { AuthenticatorCard, PasswordCard } from "./auth";
 import { live, site } from "./site";
@@ -1077,7 +1078,10 @@ function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: string 
         ) : on === "till" ? (
           <Till org={org.id} project={project} />
         ) : on === "links" ? (
-          <PaymentLinks org={org.id} project={project} canMake={canDevelop} />
+          <>
+            <PaymentLinks org={org.id} project={project} canMake={canDevelop} />
+            <BillingPlans org={org.id} project={project} canMake={canDevelop} />
+          </>
         ) : on === "payouts" ? (
           <>
             <div className="panel">
@@ -1462,6 +1466,14 @@ const EVENT_GROUPS: { title: string; events: { id: string; label: string }[] }[]
       { id: "project.payout_destination_added", label: "Payout address added" },
       { id: "project.api_key_created", label: "Limited key made" },
       { id: "project.api_key_revoked", label: "Limited key turned off" },
+    ],
+  },
+  {
+    title: "Billing plans",
+    events: [
+      { id: "billing.invoice_sent", label: "Invoice sent" },
+      { id: "billing.invoice_paid", label: "Invoice paid" },
+      { id: "billing.invoice_overdue", label: "Invoice overdue" },
     ],
   },
 ];

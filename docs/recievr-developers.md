@@ -389,6 +389,7 @@ Every checkout event's `data` carries `session_id`, `reference` and `amount_cent
 | `payout.sent`, `payout.failed` | A payout you created was sent or failed | |
 | `balance.credited` | A top-up reached your balance | |
 | `project.payout_address_changed`, `project.payout_destination_added`, `project.api_key_created`, `project.api_key_revoked` | Security alerts about your project. Treat any you didn't expect as a takeover attempt | |
+| `billing.invoice_sent`, `billing.invoice_paid`, `billing.invoice_overdue` | A billing plan sent its customer an invoice, the invoice was paid, or its due date passed unpaid (it can still be paid for 30 days after). Carries `plan_id`, `invoice_number`, `payment_link_id`, `amount_cents`, `issued_at` and `due_at` | |
 | `webhook.test` | Someone pressed Send test event in the dashboard. Signed like any other event; never queued or retried, and carries no payment, so never fulfil anything from it | `message` |
 
 ### Verifying a webhook

@@ -15,6 +15,7 @@ import { openRuntime, withMigrationLock } from "./runtime.js";
 import { SHIELD, Shield } from "./shield.js";
 import { Alarms, observeSigner } from "./alarms.js";
 import { PgLeader, soleLeader } from "./leader.js";
+import { runBillingJob } from "./billing.js";
 import { buildAdminServer } from "./admin-server.js";
 import { buildAppServer } from "./app-server.js";
 import { Accounts, AccountStore } from "./accounts.js";
@@ -457,6 +458,13 @@ async function main() {
     await merchantApp.listen({ port: cfg.app.port, host: cfg.app.host });
     console.log(`[recievr] merchant dashboard listening on ${cfg.app.host}:${cfg.app.port}, opened at ${cfg.app.origin}`);
   }
+
+  // Billing plans: each due invoice made once and emailed, and sent ones marked paid or overdue.
+  const billing = async () => {
+    const r = await runBillingJob(engine, accounts, process.env.RECIEVR_PUBLIC_URL || cfg.checkoutOrigin);
+    if (r.issued || r.paid || r.overdue) console.log(`[recievr] billing: ${r.issued} invoices sent (${r.emailed} emailed), ${r.paid} paid, ${r.overdue} overdue`);
+  };
+  setInterval(() => void onLeader(billing)().catch((err) => console.error("[recievr] billing run failed", err)), 5 * 60_000).unref();
 
   /* ---------- background loop ---------- */
   let running = false;

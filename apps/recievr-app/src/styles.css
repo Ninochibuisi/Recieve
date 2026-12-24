@@ -446,3 +446,8 @@ a.link { color: inherit; text-decoration: underline; text-underline-offset: 3px;
 .till-mark.tone-warn { background: var(--warn-bg); color: var(--warn); }
 .row.center { justify-content: center; }
 @media (prefers-reduced-motion: reduce) { .till-key:active { transform: none; } }
+
+/* billing plans: each plan with its recent invoices */
+.plan-row { gap: 8px; }
+.plan-invoices { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.plan-invoices li { display: inline-flex; align-items: center; gap: 8px; }
