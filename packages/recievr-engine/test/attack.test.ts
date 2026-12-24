@@ -24,6 +24,34 @@ test("depeg: a stablecoin that lost its peg after the quote is never counted at 
   assert.ok(!["paid", "converting", "forwarding", "settled"].includes(v.state), `129 cheap USDT settled a $129 order at par (${v.state})`);
 });
 
+test("address poisoning: a transfer of nothing to a checkout's address is ignored and never locks the checkout", async () => {
+  const w = await world();
+  const s = await newCheckout(w);
+  await w.engine.quote(s.client_token, { chain: "tron", token: usdtTron.address, mode: "deposit" });
+  assert.equal(await w.engine.ingestDeposit("tron", DEPOSIT_TRON, deposit({ txHash: "zero1", amount: 0n, depth: 99 })), false);
+  await w.engine.tick();
+  const v = await w.engine.checkout(s.client_token);
+  assert.equal(v.state, "awaiting_payment");
+  // The customer can still change coin: no payment has been seen.
+  await w.engine.quote(s.client_token, { chain: "tron", token: usdtTron.address, mode: "deposit" });
+});
+
+test("flooding: a checkout records at most 50 transfers; more are left for a person, the real payment still counts", async () => {
+  const store = new MemoryStore();
+  const w = { ...(await world({ store })), store };
+  const s = await newCheckout(w);
+  await w.engine.quote(s.client_token, { chain: "tron", token: usdtTron.address, mode: "deposit" });
+  for (let i = 0; i < 49; i++) await w.engine.ingestDeposit("tron", DEPOSIT_TRON, deposit({ txHash: `dust${i}`, amount: 1n, depth: 99 }));
+  assert.equal(await w.engine.ingestDeposit("tron", DEPOSIT_TRON, deposit({ txHash: "real", depth: 99 })), true);
+  await w.engine.ingestDeposit("tron", DEPOSIT_TRON, deposit({ txHash: "dust-late", amount: 1n, depth: 99 }));
+  const st = await w.store.getSession(s.id);
+  assert.equal(st?.value.deposits.length, 50);
+  assert.ok(st?.value.notes.some((n) => n.includes("more than 50 transfers")));
+  // An update to a transfer already recorded (deeper, or taken back) is never dropped.
+  await w.engine.ingestDeposit("tron", DEPOSIT_TRON, deposit({ txHash: "real", depth: 100, canonical: false }));
+  assert.equal((await w.store.getSession(s.id))?.value.deposits.find((d) => d.txHash === "real")?.canonical, false);
+});
+
 /* ---------- payouts ---------- */
 
 const usdcArb = settlementAsset("arbitrum", "USDC");

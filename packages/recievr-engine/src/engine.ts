@@ -16,7 +16,7 @@ import {
   CHAINS,
   CHECKOUT_CHAINS,
   SAME_COIN_CHAINS,
-  SAME_COIN_MAX_NETWORK_FEE_BPS,
+  SAME_COIN_MAX_NETWORK_FEE_BPS, MIN_COUNTED_COIN, MAX_TRANSFERS_PER_CHECKOUT,
   SAME_COIN_MIN_CENTS,
   isCheckoutChain,
   NATIVE,
@@ -2261,9 +2261,20 @@ export class RecievrEngine {
 
   /** A watcher saw a transfer into a deposit address. Unknown addresses are ignored. */
   async ingestDeposit(chainId: ChainId, address: string, t: DepositTransfer): Promise<boolean> {
+    // A transfer of nothing is never a payment: it is how address poisoning fills a history, and counting it would
+    // let a stranger lock a checkout ("a payment has been seen"). Coin dust worth less than its own spending fee too.
+    if (t.amount <= 0n) return false;
+    const min = MIN_COUNTED_COIN[chainId];
+    if (min !== undefined && t.token === NATIVE && t.amount < min) return false;
     const id = await this.store.sessionIdBy("deposit", `${chainId}:${normalizeKey(chainId, address)}`);
     if (!id) return false;
-    return (await this.mutate(id, (s) => upsert(s.deposits, t))) !== null;
+    return (
+      (await this.mutate(id, (s) => {
+        const known = s.deposits.some((x) => x.txHash.toLowerCase() === t.txHash.toLowerCase() && x.logIndex === t.logIndex);
+        if (!known && s.deposits.length >= MAX_TRANSFERS_PER_CHECKOUT) return void noteOnce(s, `more than ${MAX_TRANSFERS_PER_CHECKOUT} transfers to this address: later ones need a person`);
+        upsert(s.deposits, t);
+      })) !== null
+    );
   }
 
   /** A watcher saw a `Paid` log. Matched to a session by its reference; checked in full at evaluation. */

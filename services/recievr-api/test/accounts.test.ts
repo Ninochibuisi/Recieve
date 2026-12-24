@@ -1276,6 +1276,15 @@ test("email alerts: payments and problems reach the people who chose them, each 
   await alerts.webhookGaveUp(pid);
   assert.equal(sent.filter((m) => m.subject === "Your server isn't taking updates").length, 2);
 
+  // A new payout address: always told, even with every email turned off, since it could redirect the money.
+  assert.equal((await t.post(`/app/api/orgs/${owner.org}/alerts`, { paid: false, attention: false, webhooks: false }, owner.cookie)).statusCode, 200);
+  await alerts.event(pid, "project.payout_address_changed", { chain: "bitcoin", new_address: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", usable_from: new Date(Date.now() + 86_400_000).toISOString() });
+  const notice = sent.at(-1)!;
+  assert.equal(notice.subject, "A new payout address was added");
+  assert.deepEqual(notice.to, ["ada@northwind.example"]);
+  assert.match(notice.text, /bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4[\s\S]*If you didn't expect this/);
+  assert.doesNotMatch(notice.text, /payout_address|—/, "plain words, no internal names or em dashes");
+
   const quiet = new MerchantAlerts(t.store, { send: async (to, subject, text) => void sent.push({ to, subject, text }) }, { appOrigin: "x", live: false, projectName: async () => "N" });
   const before = sent.length;
   await quiet.event(pid, "checkout.session.underpaid", { session_id: "s", reference: "r", shortfall_cents: 1 });

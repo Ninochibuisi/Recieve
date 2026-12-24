@@ -153,3 +153,13 @@ test("a payout waiting for fees to fall asks for exactly the same outputs every 
   assert.deepEqual(w.sweepCalls[0]!.inputs.map((i) => i.txid), [tx(6)]);
   assert.equal((await w.engine.checkout(s.client_token)).state, "converting", "sent on the third try, and not counted as a failure before");
 });
+
+test("Bitcoin dust: outputs worth less than their own spending fee never count and never join a payout", async () => {
+  const w = await ready();
+  const s = await newCheckout(w, 10_000);
+  await w.engine.quote(s.client_token, { chain: "bitcoin", token: NATIVE, mode: "deposit" });
+  for (let i = 0; i < 20; i++) assert.equal(await w.engine.ingestDeposit("bitcoin", BTC_DEPOSITS[0]!, deposit({ txHash: tx(100 + i), logIndex: 0, token: NATIVE, amount: 546n, senders: [PAYER], depth: 3, seenAt: w.now() })), false);
+  await w.engine.ingestDeposit("bitcoin", BTC_DEPOSITS[0]!, deposit({ txHash: tx(9), logIndex: 0, token: NATIVE, amount: 100_000n, senders: [PAYER], depth: 3, seenAt: w.now() }));
+  await w.engine.tick();
+  assert.deepEqual(w.sweepCalls[0]?.inputs.map((i) => i.txid), [tx(9)]);
+});

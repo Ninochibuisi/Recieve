@@ -156,6 +156,13 @@ export const SAME_COIN_CHAINS: readonly ChainId[] = Object.freeze(["bitcoin"] as
 export const SAME_COIN_MIN_CENTS = 2_000;
 /** The most of a payment the network fee for paying it out may take, in basis points. Above it, the payout waits. */
 export const SAME_COIN_MAX_NETWORK_FEE_BPS = 1_000;
+/**
+ * The smallest transfer of a network's own coin that counts as a payment, in its smallest unit. Anything less costs
+ * more in network fees to spend than it is worth, so counting it would only let a stranger slow a payout down.
+ */
+export const MIN_COUNTED_COIN: Readonly<Partial<Record<ChainId, bigint>>> = Object.freeze({ bitcoin: 1_000n });
+/** Transfers recorded per checkout. One checkout never legitimately gets more; beyond it a person looks. */
+export const MAX_TRANSFERS_PER_CHECKOUT = 50;
 
 export const CHECKOUT_CHAINS: readonly ChainId[] = Object.freeze(["ethereum", "arbitrum", "base", "optimism", "polygon", "bsc", "avalanche", "tron", "solana", "bitcoin", "litecoin"] as ChainId[]);
 
