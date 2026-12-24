@@ -458,6 +458,7 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
 export const customerKey = (c: { id?: string; email?: string; name?: string }) => (c.id ? `id:${c.id}` : c.email ? `email:${c.email}` : `name:${c.name ?? ""}`);
 
 const REFUND_STATE: Record<RefundRow["status"], { label: string; tone: string }> = {
+  asking: { label: "Waiting for the customer's address", tone: "wait" },
   waiting: { label: "Waiting for your transfer", tone: "wait" },
   confirmed: { label: "Refunded", tone: "ok" },
   cancelled: { label: "Cancelled", tone: "idle" },
@@ -470,6 +471,9 @@ const REFUND_STATE: Record<RefundRow["status"], { label: string; tone: string }>
 function Refunds({ org, project, p, onChange }: { org: OrgRef; project: string; p: PaymentRecord; onChange: () => void }) {
   const [amount, setAmount] = useState("");
   const [to, setTo] = useState("");
+  // The customer gives their own address through a link, so nobody types it for them.
+  const [ask, setAsk] = useState(true);
+  const [links, setLinks] = useState<Record<string, string>>({});
   const [hash, setHash] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -505,7 +509,47 @@ function Refunds({ org, project, p, onChange }: { org: OrgRef; project: string; 
                 <strong>{usd(r.amountCents)}</strong>
                 <span className={`badge tone-${REFUND_STATE[r.status].tone}`}>{REFUND_STATE[r.status].label}</span>
               </div>
-              {r.status === "waiting" ? (
+              {r.status === "asking" ? (
+                <>
+                  <p className="small">Send the customer this link. They paste their {r.symbol} address on {r.chainName}, then you send the refund from your wallet. Anyone with the link chooses where the refund goes, so send it only to the customer.</p>
+                  <div className="row">
+                    {links[r.id] ? (
+                      <>
+                        <span className="mono small break grow">{links[r.id]}</span>
+                        <CopyButton value={links[r.id] as string} />
+                      </>
+                    ) : (
+                      <Button
+                        kind="ink"
+                        className="btn-sm"
+                        busy={busy === `l:${r.id}`}
+                        onClick={() =>
+                          void run(`l:${r.id}`, async () => {
+                            const res = await api.refundLink(org.id, project, p.id, r.id, await api.proof());
+                            setLinks((l) => ({ ...l, [r.id]: res.askUrl }));
+                          }, "Couldn't get the link.")
+                        }
+                      >
+                        Show refund link
+                      </Button>
+                    )}
+                    <Button
+                      kind="ghost"
+                      className="btn-sm"
+                      busy={busy === `x:${r.id}`}
+                      onClick={() =>
+                        confirm("Cancel this refund? The link stops working.") &&
+                        void run(`x:${r.id}`, async () => {
+                          await api.cancelRefund(org.id, project, p.id, r.id, await api.proof());
+                          onChange();
+                        }, "Couldn't cancel it.")
+                      }
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                </>
+              ) : r.status === "waiting" ? (
                 <>
                   <p className="small">
                     From your wallet, send exactly <strong>{r.decimals !== null ? tokens(r.amount, r.decimals) : r.amount} {r.symbol}</strong> on {r.chainName} to:
@@ -563,7 +607,8 @@ function Refunds({ org, project, p, onChange }: { org: OrgRef; project: string; 
           onSubmit={(e) => {
             e.preventDefault();
             void run("new", async () => {
-              await api.startRefund(org.id, project, p.id, cents, to.trim(), await api.proof());
+              const res = await api.startRefund(org.id, project, p.id, cents, ask ? null : to.trim(), await api.proof());
+              if (res.askUrl) setLinks((l) => ({ ...l, [res.refund.id]: res.askUrl as string }));
               setAmount("");
               setTo("");
               onChange();
@@ -572,12 +617,19 @@ function Refunds({ org, project, p, onChange }: { org: OrgRef; project: string; 
         >
           <div className="row">
             <Field label="Amount, dollars">{(id) => <input id={id} className="input" inputMode="decimal" required value={amount} onChange={(e) => setAmount(e.target.value)} placeholder={(p.refundable / 100).toFixed(2)} />}</Field>
-            <Field label={`Customer's ${coin ? `${coin.symbol} address on ${coin.chainName}` : "address"}`}>{(id) => <input id={id} className="input mono" required value={to} onChange={(e) => setTo(e.target.value)} />}</Field>
+            {!ask ? <Field label={`Customer's ${coin ? `${coin.symbol} address on ${coin.chainName}` : "address"}`}>{(id) => <input id={id} className="input mono" required value={to} onChange={(e) => setTo(e.target.value)} />}</Field> : null}
           </div>
-          <p className="muted small">Up to {usd(p.refundable)}. Ask the customer for an address on this network that can take {coin?.symbol ?? "this coin"}, or the money is lost.</p>
+          <label className="row small">
+            <input type="checkbox" checked={ask} onChange={(e) => setAsk(e.target.checked)} />
+            Ask the customer for their address with a link
+          </label>
+          <p className="muted small">
+            Up to {usd(p.refundable)}.{" "}
+            {ask ? "The customer pastes their own address, so nothing is typed by hand." : `Ask the customer for an address on this network that can take ${coin?.symbol ?? "this coin"}, or the money is lost.`}
+          </p>
           <div>
-            <Button kind="soft" className="btn-sm" type="submit" busy={busy === "new"} disabled={!(cents > 0) || cents > p.refundable || !to.trim()}>
-              Start a refund
+            <Button kind="soft" className="btn-sm" type="submit" busy={busy === "new"} disabled={!(cents > 0) || cents > p.refundable || (!ask && !to.trim())}>
+              {ask ? "Make a refund link" : "Start a refund"}
             </Button>
           </div>
         </form>

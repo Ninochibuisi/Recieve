@@ -373,8 +373,17 @@ try {
     await page.locator("tbody tr").filter({ hasText: "order-3001" }).click();
     await page.getByRole("heading", { name: "Refunds" }).waitFor();
     await page.getByLabel("Amount, dollars").fill("25");
-    await page.getByLabel(/Customer's USDC address/).fill("0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC");
-    await page.getByRole("button", { name: "Start a refund" }).click();
+    // By default the customer gives their own address through a link: nothing is typed by hand.
+    assert.equal(await page.getByLabel(/Customer's USDC address/).count(), 0, "no address field while asking by link");
+    await page.getByRole("button", { name: "Make a refund link" }).click();
+    await page.getByText("Waiting for the customer's address").waitFor();
+    const linkText = await page.locator(".refund .mono", { hasText: "/r/" }).innerText();
+    await shot(page, "8k0-refund-link");
+    // The customer opens it and pastes their address twice.
+    const path = new URL(linkText, "https://pay.example").pathname;
+    const answered = await h.app.inject({ method: "POST", url: path, headers: { "content-type": "application/x-www-form-urlencoded" }, payload: new URLSearchParams({ address: "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC", again: "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC" }).toString() });
+    assert.equal(answered.statusCode, 200, answered.body);
+    await page.reload();
     await page.getByText("Waiting for your transfer").waitFor();
     assert.match(await page.locator(".refund").first().innerText(), /send exactly 25 USDC/);
     await page.getByLabel("Transaction ID").fill("0x" + "ef".repeat(32));

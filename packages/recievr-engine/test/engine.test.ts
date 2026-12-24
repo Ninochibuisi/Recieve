@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CHAINS, NATIVE, verifyWebhook, type ChainId } from "@recievr/core";
-import { EngineError, RecievrEngine, SUBSCRIBABLE_EVENTS, toleranceFor, withFee } from "../src/index.js";
+import { EngineError, RecievrEngine, SUBSCRIBABLE_EVENTS, refundToken, toleranceFor, withFee } from "../src/index.js";
 import { FEE_BPS, FEE_MIN_CENTS, feeCents } from "@recievr/core";
 import { DEPOSIT_TRON, HOT_ARB, HOT_TRON, MERCHANT_ADDR, deposit, ethArb, newCheckout, routerEvent, usdcArb, usdtTron, world } from "./helpers.js";
 
@@ -624,6 +624,48 @@ test("sample events: one of each type, marked as samples, refused on the live se
 });
 
 /* ---------- refunds and customers ---------- */
+
+test("refund links: the customer gives their own address once; a wrong, used, cancelled or old link gets nowhere", async () => {
+  const w = await world({ aged: true });
+  const s = await w.engine.createSession(w.reg.apiKey, { amount_cents: 12_900, reference: "Order 77" }, "idem-refund-ask");
+  const id = w.reg.merchant.id;
+  await w.engine.quote(s.client_token, { chain: "arbitrum", token: NATIVE, mode: "wallet" });
+  await w.engine.ingestRouterEvent(routerEvent(s.id, { depth: 300 }));
+  await w.engine.tick();
+  const r = await w.engine.startRefund(id, s.id, { amountCents: 2_000 });
+  assert.equal(r.status, "asking");
+  assert.equal(r.to, "");
+  const token = refundToken(s.id, r) as string;
+  assert.match(token, /^sess_.+\.rfd_.+\.[A-Za-z0-9_-]{32}$/);
+  // counted against what's left, so the same money can't be asked for twice
+  await assert.rejects(w.engine.startRefund(id, s.id, { amountCents: 11_000 }), /up to/);
+  const page = await w.engine.refundAsk(token, "1.2.3.4");
+  assert.deepEqual({ ...page, expiresAt: undefined }, { merchantName: w.reg.merchant.name, amountCents: 2_000, symbol: "USDC", chain: "arbitrum", chainName: "Arbitrum", expiresAt: undefined });
+  assert.doesNotMatch(JSON.stringify(page), /Order 77|sess_/, "nothing about the order beyond the refund");
+  // a guessed or altered secret is refused the same way as a missing refund
+  await assert.rejects(w.engine.refundAsk(token.slice(0, -1) + (token.endsWith("A") ? "B" : "A"), "1.2.3.4"), /no such refund/);
+  await assert.rejects(w.engine.refundAsk("sess_nothere000.rfd_nothere000." + "a".repeat(32), "1.2.3.4"), /no such refund/);
+  await assert.rejects(w.engine.refundAnswer(token, "1.2.3.4", "TJCnKsPa7y5okkXvQAidZBzqx3QyQ6sxMW"), /isn't a Arbitrum/);
+  const customer = "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC";
+  assert.equal((await w.engine.refundAnswer(token, "1.2.3.4", customer)).to, customer.toLowerCase());
+  const after = (await w.engine.sessionFor(id, s.id))!.refunds![0]!;
+  assert.equal(after.status, "waiting", "now the business sends it, as with a typed address");
+  assert.equal(after.to, customer.toLowerCase());
+  await assert.rejects(w.engine.refundAnswer(token, "1.2.3.4", "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"), /already been used/, "an answer can't be changed through the link");
+  // cancelled and expired links
+  const c = await w.engine.startRefund(id, s.id, { amountCents: 500 });
+  await w.engine.cancelRefund(id, s.id, c.id);
+  await assert.rejects(w.engine.refundAsk(refundToken(s.id, c) as string, "1.2.3.4"), /cancelled/);
+  const old = await w.engine.startRefund(id, s.id, { amountCents: 500 });
+  w.advance(31 * 86_400_000);
+  await assert.rejects(w.engine.refundAsk(refundToken(s.id, old) as string, "5.6.7.8"), /ended/);
+  // too many tries on one link are slowed down
+  const busy = await w.engine.startRefund(id, s.id, { amountCents: 100 });
+  const bt = refundToken(s.id, busy) as string;
+  let limited = false;
+  for (let i = 0; i < 15 && !limited; i++) await w.engine.refundAsk(bt, `9.9.9.${i}`).catch((e) => (limited = /too many/.test(String(e))));
+  assert.ok(limited, "rate limited per link");
+});
 
 test("refunds: the business sends from its wallet, and a refund counts only once the network shows it in full", async () => {
   const txs = new Map<string, (import("@recievr/core").DepositTransfer & { to: string })[]>();
