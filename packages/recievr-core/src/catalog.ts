@@ -147,6 +147,16 @@ export const TX_EXPLORERS: Readonly<Record<ChainId, string>> = Object.freeze({
  * confirmation times) stay in the catalog but are not offered.
  * Change the list here and nowhere else.
  */
+/**
+ * Networks paid out in their own coin, to an address the business gives for that network: no safe swap exists
+ * off them. A checkout offers one only where the server watches it and the business has an address there.
+ */
+export const SAME_COIN_CHAINS: readonly ChainId[] = Object.freeze(["bitcoin"] as ChainId[]);
+/** The smallest payment on a same-coin network, so the network fee can never eat it. */
+export const SAME_COIN_MIN_CENTS = 2_000;
+/** The most of a payment the network fee for paying it out may take, in basis points. Above it, the payout waits. */
+export const SAME_COIN_MAX_NETWORK_FEE_BPS = 1_000;
+
 export const CHECKOUT_CHAINS: readonly ChainId[] = Object.freeze(["ethereum", "arbitrum", "base", "optimism", "polygon", "bsc", "avalanche", "tron", "solana", "bitcoin", "litecoin"] as ChainId[]);
 
 /**

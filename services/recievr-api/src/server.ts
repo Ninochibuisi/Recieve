@@ -13,7 +13,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { CHAINS, FEE_LEVEL, NATIVE, VERIFIED_TOKENS, confirmationsFor, etaSeconds, isCheckoutChain, isSameToken, settlementAsset, take, BoundedMap, clientKeys, type Bucket, type ChainId, type Token } from "@recievr/core";
+import { CHAINS, FEE_LEVEL, NATIVE, SAME_COIN_CHAINS, VERIFIED_TOKENS, confirmationsFor, etaSeconds, isCheckoutChain, isSameToken, settlementAsset, take, BoundedMap, clientKeys, type Bucket, type ChainId, type Token } from "@recievr/core";
 import type { LivePrices } from "@recievr/chain";
 import { EngineError, RECEIPT_CONSENT, REPORT_CATEGORIES, SIMULATED_OUTCOMES, refundedCents, type CheckoutView, type RecievrEngine, type PayoutService, type ReportCategory, type SandboxSimulator, type Session, type SimulatedOutcome } from "@recievr/engine";
 
@@ -123,7 +123,9 @@ export function checkoutOptions(deps: Pick<ServerDeps, "depositChains" | "wallet
   return VERIFIED_TOKENS.filter((t) => {
     if (!isCheckoutChain(t.chain)) return false;
     if (priced && t.class !== "usd-stable" && !priced.has(t.symbol)) return false;
-    const deposit = deps.depositChains.includes(t.chain) && (t.address !== NATIVE || native(t.chain)) && CHAINS[t.chain].family === "evm";
+    // EVM networks take tokens, and their own coin where watched; same-coin networks (Bitcoin) take only their coin.
+    const sameCoin = SAME_COIN_CHAINS.includes(t.chain);
+    const deposit = deps.depositChains.includes(t.chain) && (sameCoin ? t.address === NATIVE && native(t.chain) : (t.address !== NATIVE || native(t.chain)) && CHAINS[t.chain].family === "evm");
     const wallet = deps.walletChains.includes(t.chain);
     return deposit || wallet;
   }).map((t) => ({
@@ -136,7 +138,7 @@ export function checkoutOptions(deps: Pick<ServerDeps, "depositChains" | "wallet
     decimals: t.decimals,
     stable: t.class === "usd-stable",
     popular: POPULAR.has(t.symbol),
-    modes: [...(deps.walletChains.includes(t.chain) ? ["wallet"] : []), ...(deps.depositChains.includes(t.chain) && (t.address !== NATIVE || native(t.chain)) ? ["deposit"] : [])],
+    modes: [...(deps.walletChains.includes(t.chain) ? ["wallet"] : []), ...(deps.depositChains.includes(t.chain) && (t.address !== NATIVE || native(t.chain)) && (!SAME_COIN_CHAINS.includes(t.chain) || t.address === NATIVE) ? ["deposit"] : [])],
   }));
 }
 

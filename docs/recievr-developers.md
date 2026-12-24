@@ -385,7 +385,7 @@ Every checkout event's `data` carries `session_id`, `reference` and `amount_cent
 | `checkout.session.held` | The payer was flagged; a person must look | |
 | `checkout.session.refund_due` | A second payment arrived for a completed checkout | |
 | `checkout.session.issue_reported` | The customer reported a problem on the checkout page | |
-| `payout.settled` | Your share of a payment reached your wallet | `amount`, `fee`, `tx_hash`, and `batch_id`, `batch_size`, `batch_amount` or `direct: true` |
+| `payout.settled` | Your share of a payment reached your wallet | `amount`, `fee`, `tx_hash`, and `batch_id`, `batch_size`, `batch_amount` or `direct: true`. A Bitcoin payment is paid out in Bitcoin, with `amount` in satoshis and `network_fee` |
 | `payout.sent`, `payout.failed` | A payout you created was sent or failed | |
 | `balance.credited` | A top-up reached your balance | |
 | `project.payout_address_changed`, `project.payout_destination_added`, `project.api_key_created`, `project.api_key_revoked` | Security alerts about your project. Treat any you didn't expect as a takeover attempt | |
@@ -550,6 +550,7 @@ All settings start with `RECIEVR_`. The full annotated list is `services/recievr
 | `RECIEVR_RECONCILE_RPC_<CHAIN>` | | Nodes you run, for checking what Recievr's own addresses hold |
 | `RECIEVR_PRIVATE_WATCH` | | `1` (default) keeps Recievr's addresses private from node providers |
 | `RECIEVR_NATIVE_COINS` | | `1` (default) receives each watched network's own coin (ETH, BNB, POL, AVAX) as well, on networks with an xpub and a company wallet whose nodes answer for recent blocks. Needs `RECIEVR_PRIVATE_WATCH=0`: a balance can't be read without naming the address, so run your own nodes for privacy |
+| `RECIEVR_BITCOIN_ESPLORA` | Live, to receive Bitcoin | Two Bitcoin data services in the Esplora format, on different hosts, comma separated. A payment counts only when both report it in the same block. Also needs `RECIEVR_XPUB_BITCOIN`, `RECIEVR_HOT_BITCOIN` (Recievr's Bitcoin fee address, the signer's `feeAddress`) and `RECIEVR_PRIVATE_WATCH=0` |
 | `RECIEVR_XPUB_<CHAIN>` | Per chain | Public key for deposit addresses. Printed by the signer; a private key is refused |
 | `RECIEVR_VAULT_XPUB_<CHAIN>` | Production, per chain with a hot wallet | Public key of the company-wallet branch. Printed by the signer |
 | `RECIEVR_HOT_<CHAIN>` | | The signer's sending address for balance payouts. Printed by the signer. In production it needs `RECIEVR_VAULT_XPUB_<CHAIN>` for the same chain, or the server refuses to start. A sandbox with neither set uses a made-up test address, since it sends nothing |
@@ -599,6 +600,7 @@ The signer (`services/signer` in the Senfive repo) is a Go service on its own ma
 | `POST /v1/collect` | `collect` | A deposit address's coin moving to the company wallet |
 | `POST /v1/convert` | `convert` | An exact approval and a swap from a deposit address |
 | `POST /v1/forward` | `forward` | A payout from a company wallet to a merchant, plus the fee |
+| `POST /v1/sweep` | `sweep` | A Bitcoin payout: every output one checkout's address received, to the business and Recievr's fee, in one transaction. Answers `merchantAmount` and `networkFee` too |
 | `GET /v1/approvals` | `approvals` | Nothing: lists payouts waiting for a passkey |
 | `POST /v1/approvals/{id}/approve` or `/reject` | `approvals` | Nothing: records a passkey decision |
 

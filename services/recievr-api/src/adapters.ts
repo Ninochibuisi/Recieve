@@ -123,6 +123,20 @@ export class HttpSigner implements SignerPort {
   forward(plan: ForwardPlan) {
     return this.post("/v1/forward", plan);
   }
+  /**
+   * A Bitcoin payout: the signer checks every output on its own two data services, derives the address from its
+   * index, and pays only the business's address and its own configured fee address.
+   */
+  async sweep(r: Parameters<NonNullable<SignerPort["sweep"]>>[0]) {
+    const body = { idempotencyKey: r.idempotencyKey, chain: r.chain, inputs: r.inputs, to: r.to, feeTo: r.feeTo, feeAmount: r.feeAmount, maxNetworkFee: r.maxNetworkFee };
+    const { status, json } = await this.request("POST", "/v1/sweep", body);
+    if (status === 202) throw new SignerPending(String(json?.reason ?? "waiting").slice(0, 200), String(json?.pending ?? "working"), typeof json?.approvalId === "string" ? json.approvalId : undefined);
+    if (status < 200 || status >= 300) throw new Error(`signer refused: ${String(json?.error ?? status).slice(0, 200)}`);
+    const hash = json?.txHash, merchant = json?.merchantAmount, fee = json?.networkFee;
+    if (typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash)) throw new Error("signer returned no valid transaction id");
+    if (typeof merchant !== "string" || typeof fee !== "string" || !/^\d{1,16}$/.test(merchant) || !/^\d{1,16}$/.test(fee)) throw new Error("signer returned malformed amounts");
+    return { txHash: hash, merchantAmount: BigInt(merchant), networkFee: BigInt(fee) };
+  }
   /** Payouts the signer is holding for a person's passkey approval. */
   async approvals(): Promise<SignerApprovals> {
     const { status, json } = await this.request("GET", "/v1/approvals");

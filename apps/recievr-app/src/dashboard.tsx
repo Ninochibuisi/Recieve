@@ -9,6 +9,7 @@ import { Payouts } from "./payouts";
 import { PaymentLinks } from "./links";
 import { Till } from "./till";
 import { BillingPlans } from "./plans";
+import { CoinPayout } from "./coin-payout";
 import { checkoutSample, LANG_NAMES, LANGS, verifySample, type Lang } from "./samples";
 import { AuthenticatorCard, PasswordCard } from "./auth";
 import { live, site } from "./site";
@@ -33,8 +34,8 @@ const ROLE_HELP: Record<Role, string> = {
   viewer: "Can look, can't change anything",
   cashier: "Takes payments at the till; can look, can't change anything",
 };
-const may = (role: Role, what: "projects" | "keys" | "members") =>
-  what === "members" ? role === "owner" || role === "admin" : role === "owner" || role === "admin" || role === "developer";
+const may = (role: Role, what: "projects" | "keys" | "members" | "addresses") =>
+  what === "members" || what === "addresses" ? role === "owner" || role === "admin" : role === "owner" || role === "admin" || role === "developer";
 
 /* ---------- navigation: a small hash router inside the dashboard ---------- */
 
@@ -1084,6 +1085,7 @@ function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: string 
           </>
         ) : on === "payouts" ? (
           <>
+            <CoinPayout org={org.id} project={project} canManage={may(org.role, "addresses")} onProject={setProject} />
             <div className="panel">
               <h2 className="h2">Held for payouts</h2>
               {d.balances.length === 0 ? (

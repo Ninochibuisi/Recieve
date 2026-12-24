@@ -14,6 +14,10 @@
 import { createHmac } from "node:crypto";
 import {
   CHAINS,
+  CHECKOUT_CHAINS,
+  SAME_COIN_CHAINS,
+  SAME_COIN_MAX_NETWORK_FEE_BPS,
+  SAME_COIN_MIN_CENTS,
   isCheckoutChain,
   NATIVE,
   SettlementError,
@@ -127,6 +131,13 @@ export interface WebhookTransport {
 }
 
 export type EnginePorts = {
+  /**
+   * Same-coin networks (Bitcoin): the coin's dollar price in millionths, from at least two live sources that
+   * agree, or null when they don't. A checkout on such a network is refused without it.
+   */
+  coinPrice?: (symbol: string) => Promise<bigint | null>;
+  /** Same-coin networks: how deep our own payout transaction is, as both data services agree. Null if unknown. */
+  txDepth?: (chain: ChainId, txid: string) => Promise<{ depth: number } | null>;
   clock: Clock;
   random: Random;
   tokens: TokenScreeningPort;
@@ -352,6 +363,11 @@ export type Merchant = {
   settings?: CheckoutSettings;
   /** Payment links and invoices, newest first. */
   links?: PaymentLink[];
+  /**
+   * Where payments on a same-coin network (Bitcoin) go, in that coin: one address per network. Held for 24 hours
+   * after it's set, like the main payout address, and refused if it looks like one the business already uses.
+   */
+  coinPayouts?: Partial<Record<ChainId, SettlementAddress>>;
   /** Billing plans: an invoice emailed to one customer every week or month. */
   plans?: BillingPlan[];
 };
@@ -496,6 +512,17 @@ export type Session = {
   linkId?: string;
   /** A sale taken at the till, by this team member's account id. */
   tillBy?: string;
+  /**
+   * Paid out in the coin itself (Bitcoin): the address fixed when the quote was given, and the payout
+   * transaction once the signer has sent it.
+   */
+  sameCoin?: {
+    chain: ChainId;
+    to: string;
+    /** The outputs and fee of the first payout request, fixed: a retry asks for exactly the same, so it can never become a second payout. */
+    plan?: { inputs: { txid: string; vout: number; amount: bigint }[]; feeAmount: bigint; maxNetworkFee: bigint };
+    sweep?: { txHash: string; merchantAmount: bigint; networkFee: bigint; feeAmount: bigint };
+  };
   settlementToken: Token;
   state: SessionState;
   createdAt: Date;
@@ -1634,9 +1661,17 @@ export class RecievrEngine {
 
   private async view(s: Session): Promise<CheckoutView> {
     const m = (await this.store.getMerchant(s.merchantId)) as Merchant;
+    // A same-coin network (Bitcoin) is listed only when this shop can take it for this amount.
+    const now = this.ports.clock.now();
+    const testMode = this.cfg.sandbox && !this.cfg.livemode;
+    const coinReady = (c: ChainId) => {
+      const p = m.coinPayouts?.[c];
+      return !!p && (testMode || canForwardTo(p, now)) && s.amountCents >= SAME_COIN_MIN_CENTS && this.cfg.depositChains.includes(c) && this.cfg.nativeDepositChains.includes(c);
+    };
+    const offered = SAME_COIN_CHAINS.some((c) => !coinReady(c)) ? (m.settings?.networks ?? CHECKOUT_CHAINS).filter((c) => !SAME_COIN_CHAINS.includes(c) || coinReady(c)) : m.settings?.networks;
     const view: CheckoutView = {
       id: s.id,
-      merchant: { name: m.name, domain: m.domain, ...(m.settings?.networks ? { networks: m.settings.networks } : {}), ...(m.settings?.color ? { color: m.settings.color } : {}) },
+      merchant: { name: m.name, domain: m.domain, ...(offered ? { networks: [...offered] } : {}), ...(m.settings?.color ? { color: m.settings.color } : {}) },
       ...(this.cfg.siteUrl ? { poweredBy: `${this.cfg.siteUrl.replace(/\/+$/, "")}/?ref=${this.referralCode(m)}`, ...(m.receiptInvite !== false ? { receiptInvite: true } : {}) } : {}),
       reference: s.reference,
       amountCents: s.amountCents,
@@ -1695,6 +1730,7 @@ export class RecievrEngine {
     if (pick.mode === "deposit" && pick.token === NATIVE && !this.cfg.nativeDepositChains.includes(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This coin can't be sent to an address on this network yet. Pick a dollar coin such as USDC or USDT instead.");
     const m = (await this.store.getMerchant(s.merchantId)) as Merchant;
     if (m.settings?.networks && !m.settings.networks.includes(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This shop doesn't take payments on this network. Pick another one.");
+    if (SAME_COIN_CHAINS.includes(pick.chain)) return this.quoteSameCoin(s, st.version, m, pick, now);
     // A wallet payment goes straight to the payout address in the customer's own transaction, so it waits out
     // a just-changed address exactly like a forwarder does. Paying to an address still works: that money is held.
     if (pick.mode === "wallet" && !canForwardTo(m.settlement, now)) throw new EngineError("QUOTE_REFUSED", "Paying from a connected wallet isn't available for this checkout right now. Send to an address instead.");
@@ -1772,6 +1808,126 @@ export class RecievrEngine {
       throw err;
     }
     return this.view(s);
+  }
+
+  /**
+   * Bitcoin and other same-coin networks: the customer sends the coin to a fresh address, and the business is
+   * paid in that coin at the address it gave for the network. Offered only when the server watches the network,
+   * the business's address is past its 24-hour hold, and two price sources agree.
+   */
+  private async quoteSameCoin(s: Session, version: number, m: Merchant, pick: { chain: ChainId; token: string; mode: PaymentMode }, now: Date): Promise<CheckoutView> {
+    const name = CHAINS[pick.chain].name;
+    if (pick.mode !== "deposit" || pick.token !== NATIVE) throw new EngineError("QUOTE_REFUSED", `On ${name}, send ${CHAINS[pick.chain].nativeSymbol} to the address shown.`);
+    if (!this.cfg.depositChains.includes(pick.chain) || !this.cfg.nativeDepositChains.includes(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This network isn't available right now. Try another one.");
+    const payout = m.coinPayouts?.[pick.chain];
+    const testMode = this.cfg.sandbox && !this.cfg.livemode;
+    if (!payout || (!testMode && !canForwardTo(payout, now))) throw new EngineError("QUOTE_REFUSED", `This shop can't take ${name} right now. Pick another network.`);
+    if (s.amountCents < SAME_COIN_MIN_CENTS) throw new EngineError("QUOTE_REFUSED", `${name} is for payments of $${SAME_COIN_MIN_CENTS / 100} or more. Pick another network for this one.`);
+    const token = findVerified(pick.chain, NATIVE);
+    const micro = this.ports.coinPrice ? await this.ports.coinPrice(CHAINS[pick.chain].nativeSymbol).catch(() => null) : null;
+    if (!token || !micro || micro <= 0n) throw new EngineError("QUOTE_REFUSED", "We couldn't get a price for that coin right now. Try another one.");
+    // Whole units of the coin's smallest part, rounded up so the business is never short.
+    const scale = 10n ** BigInt(token.decimals);
+    const num = BigInt(s.amountCents) * 10_000n * scale;
+    const payAmount = (num + micro - 1n) / micro;
+    const q: SessionQuote = { mode: "deposit", token, payAmount, minOut: payAmount, expiresAt: new Date(now.getTime() + this.cfg.depositQuoteSeconds * 1000) };
+    let address = s.quote?.mode === "deposit" && s.quote.token.chain === pick.chain ? s.quote.depositAddress : undefined;
+    if (!address) {
+      const fresh = await this.ports.deposits.allocate(pick.chain, s.id);
+      address = fresh.address;
+      s.depositIndex = fresh.derivationIndex;
+    }
+    delete s.tunnel;
+    const owner = await this.store.sessionIdBy("deposit", `${pick.chain}:${normalizeKey(pick.chain, address)}`);
+    if (owner && owner !== s.id) throw new EngineError("BUSY", "couldn't assign a fresh address; try again");
+    q.depositAddress = address;
+    q.uri = paymentUri({ token, to: address, amount: payAmount, label: m.name });
+    s.depositKey = `${pick.chain}:${normalizeKey(pick.chain, address)}`;
+    // The payout address is fixed now: a change made after this checkout started never redirects its money.
+    s.sameCoin = { chain: pick.chain, to: payout.address };
+    s.quote = q;
+    this.apply(s, "quote_issued");
+    try {
+      await this.store.saveSession(s, version, []);
+    } catch (err) {
+      if (err instanceof ConflictError) throw new EngineError("BUSY", "this checkout just changed; try again");
+      throw err;
+    }
+    return this.view(s);
+  }
+
+  /**
+   * Sets where a same-coin network's payments go. Checked like the main payout address: a valid address for the
+   * network, not a look-alike of one the business already uses, held for 24 hours, and announced by webhook.
+   */
+  async setCoinPayout(merchantId: string, chain: ChainId, address: string): Promise<SettlementAddress> {
+    if (!SAME_COIN_CHAINS.includes(chain)) throw new EngineError("INVALID_REQUEST", "this network is paid out in your main payout coin");
+    const m = await this.merchant(merchantId);
+    const current = m.coinPayouts?.[chain] ?? null;
+    const next = typeof address === "string" ? address.trim() : "";
+    const known = [m.settlement.address, ...Object.values(m.coinPayouts ?? {}).map((x) => (x as SettlementAddress).address)];
+    const issues = reviewSettlementChange(current, chain, next, known);
+    if (issues.includes("invalid")) throw new EngineError("INVALID_REQUEST", `that isn't a ${CHAINS[chain].name} address`);
+    if (issues.includes("same_as_current")) throw new EngineError("INVALID_REQUEST", "that's already your address");
+    if (issues.includes("lookalike_of_known")) throw new EngineError("INVALID_REQUEST", "that address looks like one you already use but isn't the same. Copy it again from your wallet");
+    const now = this.ports.clock.now();
+    const set: SettlementAddress = { chain, token: NATIVE, address: normalizeAddress(chain, next), confirmedAt: now };
+    await this.store.putMerchant({ ...m, coinPayouts: { ...(m.coinPayouts ?? {}), [chain]: set } });
+    await this.notify(m, "project.payout_address_changed", { chain, ...(current ? { previous_address: current.address } : {}), new_address: set.address, usable_from: settlementUnlocksAt(set).toISOString() });
+    return set;
+  }
+
+  /** Paid on a same-coin network: one transaction from the deposit address pays the business and Recievr's fee. */
+  private async startSweep(s: Session, q: SessionQuote): Promise<void> {
+    const conv = s.conversion as NonNullable<Session["conversion"]>;
+    const sc = s.sameCoin as NonNullable<Session["sameCoin"]>;
+    if (conv.hashes.length > 0) return;
+    if (!this.ports.signer.sweep) return void noteOnce(s, "payout waiting: this signer can't send on this network");
+    const feeTo = this.cfg.hotWallets[sc.chain];
+    if (!feeTo) return void noteOnce(s, `payout waiting: no company address on ${sc.chain}`);
+    if (!q.depositAddress || s.depositIndex === undefined) return void noteOnce(s, "payout waiting: no deposit address");
+    if (!sc.plan) {
+      // Every confirmed output on the address, as the watcher and the second data service report it, fixed now.
+      // Anything arriving later stays on the address for a person to look at; it is never added to a request the
+      // signer may already have signed.
+      const outs = s.deposits.filter((d) => d.canonical && d.succeeded && d.depth > 0 && d.token === NATIVE).map((d) => ({ txid: d.txHash, vout: d.logIndex, amount: d.amount }));
+      const sum = outs.reduce((t, i) => t + i.amount, 0n);
+      if (sum <= 0n) return;
+      const minFee = (BigInt(this.cfg.feeMinCents) * q.payAmount + BigInt(s.amountCents) - 1n) / BigInt(s.amountCents);
+      const pct = (sum * BigInt(this.cfg.feeBps)) / 10_000n;
+      const fee = pct > minFee ? pct : minFee;
+      const maxNet = (sum * BigInt(SAME_COIN_MAX_NETWORK_FEE_BPS)) / 10_000n;
+      if (fee + maxNet >= sum) return void noteOnce(s, "payout waiting: the payment is too small to pay out");
+      sc.plan = { inputs: outs, feeAmount: fee, maxNetworkFee: maxNet };
+    }
+    const { feeAmount, maxNetworkFee } = sc.plan;
+    const inputs = sc.plan.inputs.map((i) => ({ ...i, address: q.depositAddress as string, index: s.depositIndex as number }));
+    const total = inputs.reduce((t, i) => t + i.amount, 0n);
+    // An output in the plan that the network took back (a reorg) stops the payout for a person.
+    const live = new Set(s.deposits.filter((d) => d.canonical && d.succeeded && d.depth > 0).map((d) => `${d.txHash}:${d.logIndex}`));
+    if (inputs.some((i) => !live.has(`${i.txid}:${i.vout}`))) return void noteOnce(s, "payout waiting: a payment it would spend is no longer confirmed");
+    try {
+      const r = await this.ports.signer.sweep({ idempotencyKey: `sweep:${s.id}`, chain: sc.chain, inputs, to: sc.to, feeTo, feeAmount, maxNetworkFee });
+      if (r.networkFee > maxNetworkFee || r.merchantAmount + r.networkFee + feeAmount !== total) throw new Error("the signer's payout doesn't add up");
+      sc.sweep = { txHash: r.txHash, merchantAmount: r.merchantAmount, networkFee: r.networkFee, feeAmount };
+      conv.hashes.push(r.txHash);
+      this.apply(s, "conversion_started");
+    } catch (err) {
+      this.signerFailure(s, conv, err);
+    }
+  }
+
+  /** The payout counts once both data services show it at the network's confirmations. */
+  private async finishSweep(s: Session): Promise<void> {
+    const sc = s.sameCoin as NonNullable<Session["sameCoin"]>;
+    if (!sc.sweep || !this.ports.txDepth) return;
+    const d = await this.ports.txDepth(sc.chain, sc.sweep.txHash).catch(() => null);
+    if (!d || d.depth < confirmationsFor(sc.chain, s.amountCents)) return;
+    const conv = s.conversion as NonNullable<Session["conversion"]>;
+    conv.realizedOut = sc.sweep.merchantAmount;
+    if (this.apply(s, "conversion_done") && this.apply(s, "forward_confirmed")) {
+      this.emit(s, "payout.settled", { chain: sc.chain, to: sc.to, amount: sc.sweep.merchantAmount.toString(), fee: sc.sweep.feeAmount.toString(), network_fee: sc.sweep.networkFee.toString(), tx_hash: sc.sweep.txHash });
+    }
   }
 
   /**
@@ -2216,7 +2372,10 @@ export class RecievrEngine {
       if (q.mode === "wallet") this.evaluateWallet(s, q, now, (await this.store.getMerchant(s.merchantId)) as Merchant);
       else await this.evaluateDeposits(s, q, now);
     }
-    if (q.mode === "deposit" && s.tunnel) {
+    if (q.mode === "deposit" && s.sameCoin) {
+      if (s.state === "paid") await this.startSweep(s, q);
+      if (s.state === "converting") await this.finishSweep(s);
+    } else if (q.mode === "deposit" && s.tunnel) {
       if (s.state === "paid") await this.startTunnel(s, q);
       if (s.state === "converting") this.finishTunnel(s);
     } else if (q.mode === "deposit") {

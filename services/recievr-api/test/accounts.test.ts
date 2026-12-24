@@ -251,6 +251,7 @@ test("PEN: a viewer can't create keys, change addresses or move money", async ()
     [`/app/api/orgs/${owner.org}/projects/${id}/restricted-keys`, { label: "shop", scopes: ["sessions:write"] }],
     [`/app/api/orgs/${owner.org}/projects/${id}/rotate-key`, {}],
     [`/app/api/orgs/${owner.org}/projects/${id}/settlement`, { address: ADDR }],
+    [`/app/api/orgs/${owner.org}/projects/${id}/coin-payout`, { chain: "bitcoin", address: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4" }],
     [`/app/api/orgs/${owner.org}/projects`, { name: "Mine", domain: "x.example", webhookUrl: "https://x.example/h", allowedOrigins: ["https://x.example"], chain: "arbitrum", symbol: "USDC", address: ADDR }],
     [`/app/api/orgs/${owner.org}/invites`, { email: "friend@northwind.example", role: "owner" }],
   ];
@@ -1357,4 +1358,25 @@ test("billing plans: made from the dashboard, the job emails each invoice once, 
   assert.equal((await t.post(url, { label: "X", amountCents: 500, every: "week", customer: "pat@client.example" }, viewer.cookie)).statusCode, 403);
   const other = await t.signup("eve@other.example");
   assert.equal((await t.get(`/app/api/orgs/${other.org}/projects/${p.project.id}/plans`, other.cookie)).statusCode, 404);
+});
+
+test("a Bitcoin payout address: owners set it after confirming it's them, it's checked, and it waits 24 hours", async () => {
+  const t = await setup();
+  const owner = await t.signup("bo@northwind.example");
+  const p = await t.newProject(owner);
+  const url = `/app/api/orgs/${owner.org}/projects/${p.project.id}/coin-payout`;
+  const BTC = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+  // No proof: refused.
+  assert.equal((await t.post(url, { chain: "bitcoin", address: BTC, proof: "x".repeat(20) }, owner.cookie)).statusCode, 403);
+  // Not a Bitcoin address, or another network: refused.
+  assert.equal((await t.post(url, { chain: "bitcoin", address: ADDR, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie)).statusCode, 400);
+  assert.equal((await t.post(url, { chain: "ethereum", address: ADDR, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie)).statusCode, 400);
+  const ok = await t.post(url, { chain: "bitcoin", address: BTC, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
+  assert.equal(ok.statusCode, 200, ok.body);
+  const set = JSON.parse(ok.body).coinPayouts.bitcoin;
+  assert.equal(set.address, BTC);
+  assert.ok(new Date(set.usableFrom).getTime() - Date.now() > 23 * 3_600_000, "held for 24 hours");
+  // A look-alike of the one already set: refused.
+  const like = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t5";
+  assert.equal((await t.post(url, { chain: "bitcoin", address: like, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie)).statusCode, 400);
 });

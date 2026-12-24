@@ -285,6 +285,15 @@ try {
     await page.setViewportSize({ width: 1360, height: 900 });
     await page.getByRole("button", { name: "Cancel" }).click();
     await page.getByRole("button", { name: "Charge $0.00" }).waitFor();
+    // a Bitcoin payout address: confirmed with a passkey touch, then held for 24 hours before customers see Bitcoin
+    await page.locator(".subtabs").getByRole("link", { name: "Payouts" }).click();
+    await page.getByRole("heading", { name: "Bitcoin payouts" }).waitFor();
+    await page.getByRole("button", { name: "Add a Bitcoin address" }).click();
+    await page.getByLabel("Your Bitcoin address").fill("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");
+    await page.getByRole("button", { name: "Save address" }).click();
+    await page.getByText(/New addresses wait 24 hours before they're used/).waitFor();
+    await page.locator("[data-testid=coin-payout]").getByText("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4").waitFor();
+    await shot(page, "8e7-bitcoin-payout");
     await page.setViewportSize({ width: 320, height: 800 });
     await noSideScroll(page, "project page");
     await page.setViewportSize({ width: 1360, height: 900 });

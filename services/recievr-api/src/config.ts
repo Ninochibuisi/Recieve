@@ -6,7 +6,7 @@
 import { existsSync } from "node:fs";
 import { HDKey } from "@scure/bip32";
 import { mnemonicToSeedSync } from "@scure/bip39";
-import { CHAINS, RECEIVING_CHAINS, isValidPayoutAddress, type ChainId } from "@recievr/core";
+import { CHAINS, RECEIVING_CHAINS, SAME_COIN_CHAINS, isValidPayoutAddress, type ChainId } from "@recievr/core";
 import type { EngineConfig } from "@recievr/engine";
 
 /** The shared wallet test mode uses on a network that has none set: a public test address that never holds real money. */
@@ -119,6 +119,12 @@ export type Config = {
    */
   nativeCoins: boolean;
   /**
+   * Bitcoin: two independent data services in the Esplora format (RECIEVR_BITCOIN_ESPLORA, comma separated). Every
+   * payment must be seen on both. Bitcoin is received only with these, RECIEVR_XPUB_BITCOIN (the signer's Bitcoin
+   * branch) and RECIEVR_HOT_BITCOIN (Recievr's own Bitcoin fee address, the same one the signer is set to pay).
+   */
+  bitcoinEsplora: string[];
+  /**
    * Owner dashboard. `origin` is the exact address owners open (a hidden
    * subdomain in production, https only); passkeys are bound to its host name.
    * The listener stays on this machine; a reverse proxy serves the origin.
@@ -158,6 +164,11 @@ export function parseDataKeys(v: string | undefined): [string, Buffer][] {
 const CHAIN_ENV: ChainId[] = ["ethereum", "arbitrum", "base", "optimism", "polygon", "bsc", "avalanche", "tron", "bitcoin", "litecoin", "dogecoin"];
 const DEV_MNEMONIC = "test test test test test test test test test test test junk"; // public; never fund
 
+/** A comma separated list, trimmed, empty entries dropped. */
+function splitList(v: string | undefined): string[] {
+  return (v ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const production = env.NODE_ENV === "production";
   const sandbox = env.RECIEVR_SANDBOX === "1";
@@ -186,7 +197,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (!env.DATABASE_URL && !env.RECIEVR_DATA_DIR) problems.push("DATABASE_URL or RECIEVR_DATA_DIR is required");
     if (parseDataKeys(env.RECIEVR_DATA_KEY).length === 0) problems.push("RECIEVR_DATA_KEY is required so records are encrypted at rest");
     if (Object.keys(xpubs).length === 0) problems.push("at least one RECIEVR_XPUB_<CHAIN> is required");
-    for (const c of Object.keys(hotWallets)) if (!vaultXpubs[c as ChainId]) problems.push(`RECIEVR_VAULT_XPUB_${c.toUpperCase()} is required so each company has its own wallet on ${c}`);
+    for (const c of Object.keys(hotWallets)) if (!SAME_COIN_CHAINS.includes(c as ChainId) && !vaultXpubs[c as ChainId]) problems.push(`RECIEVR_VAULT_XPUB_${c.toUpperCase()} is required so each company has its own wallet on ${c}`);
     if (!sandbox && (!env.RECIEVR_SIGNER_URL || !env.RECIEVR_SIGNER_KEY)) problems.push("RECIEVR_SIGNER_URL and RECIEVR_SIGNER_KEY are required");
     if (!sandbox) {
       const files = ["RECIEVR_SIGNER_CLIENT_CERT", "RECIEVR_SIGNER_CLIENT_KEY", "RECIEVR_SIGNER_CA"] as const;
@@ -198,6 +209,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (!/^https:\/\//.test(env.RECIEVR_CHECKOUT_ORIGIN ?? "")) problems.push("RECIEVR_CHECKOUT_ORIGIN must be an https origin");
     if (!/^https:\/\/[a-z0-9.-]+$/.test(env.RECIEVR_DASHBOARD_ORIGIN ?? "")) problems.push("RECIEVR_DASHBOARD_ORIGIN must be the dashboard's https origin, e.g. https://desk-7k2.recievr.com");
     if (!sandbox) for (const c of new Set([...Object.keys(per("RECIEVR_ROUTER")), ...Object.keys(per("RECIEVR_TUNNEL_FACTORY"))])) if (!per("RECIEVR_TREASURY")[c as ChainId]) problems.push(`RECIEVR_TREASURY_${c.toUpperCase()} is required: the treasury the ${c} payment contracts were deployed to pay`);
+    if (!sandbox && xpubs.bitcoin) {
+      const urls = splitList(env.RECIEVR_BITCOIN_ESPLORA);
+      if (urls.length < 2 || new Set(urls.map((u) => (URL.canParse(u) ? new URL(u).host : u))).size < 2) problems.push("RECIEVR_BITCOIN_ESPLORA needs two Bitcoin data services on different hosts, so a payment is never counted on one service's word");
+      if (!hotWallets.bitcoin) problems.push("RECIEVR_HOT_BITCOIN is required: Recievr's own Bitcoin fee address, the one the signer is set to pay");
+    }
     if (env.RECIEVR_DEV_WEBHOOK_SINK || env.RECIEVR_DEV_CLOCK_OFFSET_MS) problems.push("RECIEVR_DEV_WEBHOOK_SINK and RECIEVR_DEV_CLOCK_OFFSET_MS are for rehearsals only; remove them");
   }
   if (problems.length) throw new Error(`refusing to start:\n - ${problems.join("\n - ")}`);
@@ -320,6 +336,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     allowOnboarding: env.RECIEVR_ALLOW_ONBOARDING === "1",
     privateWatch: env.RECIEVR_PRIVATE_WATCH !== "0",
     nativeCoins: env.RECIEVR_NATIVE_COINS !== "0",
+    bitcoinEsplora: splitList(env.RECIEVR_BITCOIN_ESPLORA),
     admin: (() => {
       const port = Number(env.RECIEVR_ADMIN_PORT ?? 8788);
       const origin = (env.RECIEVR_DASHBOARD_ORIGIN || `http://localhost:${port}`).replace(/\/+$/, "");

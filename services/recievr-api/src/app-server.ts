@@ -18,7 +18,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { API_SCOPES, BoundedMap, CHAINS, RECEIVING_CHAINS, SETTLEMENT_ASSETS, TX_EXPLORERS, findVerified, isCheckoutChain, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
+import { API_SCOPES, BoundedMap, CHAINS, RECEIVING_CHAINS, SAME_COIN_CHAINS, SETTLEMENT_ASSETS, settlementUnlocksAt, TX_EXPLORERS, findVerified, isCheckoutChain, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
 import { alertsOf, type AlertPrefs } from "./merchant-alerts.js";
 import { EngineError, SUBSCRIBABLE_EVENTS, USE_CASES, refundedCents, type Refund, type Merchant, type PaymentLink, type LinkItem, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
@@ -97,6 +97,11 @@ function projectView(m: Merchant) {
     keyId: m.apiKey.keyId,
     restrictedKeys: (m.restrictedKeys ?? []).map((k) => ({ keyId: k.keyId, label: k.label, scopes: k.scopes, revoked: !!k.revokedAt })),
     settlement: { chain: m.settlement.chain, chainName: CHAINS[m.settlement.chain].name, symbol: symbolOf(m.settlement.chain, m.settlement.token), address: m.settlement.address },
+    // Networks paid out in their own coin: the address, and when it can first be paid (24 hours after it is set).
+    coinPayouts: Object.fromEntries(SAME_COIN_CHAINS.map((c) => {
+      const a = m.coinPayouts?.[c];
+      return [c, a ? { address: a.address, usableFrom: settlementUnlocksAt(a).toISOString() } : null];
+    })),
     paused: !!m.pausedAt,
     useCase: m.useCase ?? null,
     webhookCheckedAt: m.webhookCheckedAt ?? null,
@@ -999,6 +1004,15 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     const m = await deps.engine.changeSettlement(g.merchant.id, (req.body as { address: string }).address);
     await audit(req, g.account.id, g.org.id, "settlement address changed", `${g.merchant.id}: ${m.settlement.address}`);
     return projectView(m);
+  });
+
+  // Where Bitcoin payments are paid out, in Bitcoin. Same checks and the same 24 hour hold as the main payout address.
+  app.post("/app/api/orgs/:org/projects/:id/coin-payout", { schema: { ...projParams, body: obj({ chain: { type: "string", enum: [...SAME_COIN_CHAINS] }, address: { type: "string", minLength: 14, maxLength: 100 }, proof: PROOF }, ["chain", "address", "proof"]) } }, async (req) => {
+    const g = await project(req, "addresses.manage");
+    const b = req.body as { chain: ChainId; address: string };
+    const set = await deps.engine.setCoinPayout(g.merchant.id, b.chain, b.address);
+    await audit(req, g.account.id, g.org.id, "coin payout address changed", `${g.merchant.id}: ${b.chain} ${set.address}`);
+    return projectView(await deps.engine.merchant(g.merchant.id));
   });
 
   app.post("/app/api/orgs/:org/projects/:id/destinations", { schema: { ...projParams, body: obj({ chain: { type: "string", enum: Object.keys(CHAINS) }, symbol: { type: "string", enum: ["USDC", "USDT"] }, address: { type: "string", maxLength: 100 }, label: { type: "string", maxLength: 60 }, proof: PROOF }, ["chain", "symbol", "address", "proof"]) } }, async (req) => {
