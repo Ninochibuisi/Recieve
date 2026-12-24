@@ -399,6 +399,11 @@ export type LinkInput = {
 const MIN_CENTS = 100;
 const MAX_CENTS = 100_000_000;
 const PAID_STATES = new Set(["paid", "converting", "forwarding", "settled", "held"]);
+/** Sales a project can start at the till: plenty for a busy shop, too few to be a way of making checkouts in bulk. */
+const TILL_LIMIT = { burst: 30, perSecond: 30 / 600 };
+
+/** Stands in for the sender of a payment the watcher couldn't trace, so screening holds it. */
+const UNKNOWN_SENDER = "sender-unknown";
 
 export const LINK_LIMITS = { perProject: 100, kept: 500, items: 20, maxPayments: 500, perLink: { burst: 30, perSecond: 30 / 3600 }, perVisitor: { burst: 10, perSecond: 10 / 3600 } };
 const cleanLabel = (x: unknown) => (typeof x === "string" ? x.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) : "");
@@ -445,6 +450,8 @@ export type Session = {
   baseCents?: number;
   /** The payment link or invoice this checkout was opened from. */
   linkId?: string;
+  /** A sale taken at the till, by this team member's account id. */
+  tillBy?: string;
   settlementToken: Token;
   state: SessionState;
   createdAt: Date;
@@ -1360,6 +1367,32 @@ export class RecievrEngine {
     });
   }
 
+  /**
+   * A sale at the till: a checkout for this amount, shown as a code on the shop's screen. Started by a signed-in
+   * team member (the dashboard checks their role), so no key is ever in the shop's browser.
+   */
+  async tillCheckout(merchantId: string, amountCents: number, note: string | undefined, takenBy: string): Promise<{ id: string; checkout_url: string; amountCents: number; saleCents: number; expiresAt: Date }> {
+    if (!Number.isSafeInteger(amountCents) || amountCents < MIN_CENTS || amountCents > MAX_CENTS) throw new EngineError("INVALID_REQUEST", `the amount is whole cents, from ${MIN_CENTS} to ${MAX_CENTS}`);
+    this.limit(`till:${merchantId}`, TILL_LIMIT);
+    const m = await this.merchant(merchantId);
+    if (m.pausedAt) throw new EngineError("INVALID_REQUEST", "this project is paused");
+    const clean = cleanLabel(note).replace(/[^A-Za-z0-9 _.:#/@+=,()-]/g, "").trim();
+    const stamp = this.ports.clock.now().toISOString().slice(0, 16).replace("T", " ");
+    const reference = (clean ? `Till: ${clean}` : `Till sale ${stamp}`).slice(0, 100);
+    checkReference(reference);
+    const { s, tok } = await this.startSession(m, amountCents, reference, { tillBy: takenBy.slice(0, 64) });
+    return { id: s.id, checkout_url: this.sessionReply(s, tok.token).checkout_url, amountCents: s.amountCents, saleCents: amountCents, expiresAt: s.expiresAt };
+  }
+
+  /** Where a till sale is, for the shop's screen. Another project's checkout is "not found". */
+  async tillStatus(merchantId: string, sessionId: string): Promise<{ state: "waiting" | "confirming" | "paid" | "short" | "expired" | "review"; amountCents: number; receivedCents?: number }> {
+    const st = typeof sessionId === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(sessionId) ? await this.store.getSession(sessionId) : null;
+    if (!st || st.value.merchantId !== merchantId || !st.value.tillBy) throw new EngineError("NOT_FOUND", "sale not found");
+    const s = st.value;
+    const state = PAID_STATES.has(s.state) ? (s.state === "held" ? "review" : "paid") : s.state === "confirming" ? "confirming" : s.state === "underpaid" ? "short" : s.state === "expired" ? "expired" : "waiting";
+    return { state, amountCents: s.amountCents, ...(s.receivedCents ? { receivedCents: s.receivedCents } : {}) };
+  }
+
   private symbolOf(a: SettlementAddress): string {
     const t = findVerified(a.chain, a.token);
     if (!t) throw new Error("settlement token missing from catalog");
@@ -2028,8 +2061,11 @@ export class RecievrEngine {
 
   private async evaluateDeposits(s: Session, q: SessionQuote, now: Date): Promise<void> {
     const chainId = q.token.chain;
-    const senders = [...new Set(s.deposits.flatMap((d) => d.senders))];
-    const flagged = new Set<string>();
+    // A payment whose sender couldn't be found can't be screened: it stands for a flagged sender, so it is held
+    // for a person and never paid on. Its money is still counted and kept.
+    const deposits = s.deposits.map((d) => (d.senders.length ? d : { ...d, senders: [UNKNOWN_SENDER] }));
+    const senders = [...new Set(deposits.flatMap((d) => d.senders))].filter((a) => a !== UNKNOWN_SENDER);
+    const flagged = new Set<string>(deposits.some((d) => d.senders[0] === UNKNOWN_SENDER) ? [UNKNOWN_SENDER] : []);
     for (const a of senders) {
       const k = `${chainId}:${a}`;
       let hit = this.flaggedCache.get(k);
@@ -2051,7 +2087,7 @@ export class RecievrEngine {
     const hot = this.walletFor(chainId, s.vault);
     const r = evaluateDeposit(
       { chain: chainId, amountCents: s.amountCents, toleranceCents: toleranceFor(s.amountCents, this.cfg), expiresAt: q.expiresAt < s.expiresAt ? s.expiresAt : q.expiresAt, quote: { token: q.token.address, payAmount: q.payAmount, expiresAt: q.expiresAt } },
-      s.deposits,
+      deposits,
       now,
       { flaggedSenders: flagged, stableAtParity: (t) => onPeg.has(t), trusted: hot ? [hot] : [], dustCents: this.cfg.dustCents },
       s.state === "paid" ? "paid" : undefined,

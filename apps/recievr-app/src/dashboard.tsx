@@ -7,6 +7,7 @@ import { PaymentPage, Payments, PaymentTable } from "./payments";
 import { CustomerPage, Customers } from "./customers";
 import { Payouts } from "./payouts";
 import { PaymentLinks } from "./links";
+import { Till } from "./till";
 import { checkoutSample, LANG_NAMES, LANGS, verifySample, type Lang } from "./samples";
 import { AuthenticatorCard, PasswordCard } from "./auth";
 import { live, site } from "./site";
@@ -21,6 +22,7 @@ const ROLE_WORDS: Record<Role, string> = {
   developer: "Developer",
   finance: "Finance",
   viewer: "Viewer",
+  cashier: "Cashier",
 };
 const ROLE_HELP: Record<Role, string> = {
   owner: "Everything, including other owners",
@@ -28,6 +30,7 @@ const ROLE_HELP: Record<Role, string> = {
   developer: "Projects and keys",
   finance: "Payouts, and approving other people's",
   viewer: "Can look, can't change anything",
+  cashier: "Takes payments at the till; can look, can't change anything",
 };
 const may = (role: Role, what: "projects" | "keys" | "members") =>
   what === "members" ? role === "owner" || role === "admin" : role === "owner" || role === "admin" || role === "developer";
@@ -693,7 +696,7 @@ function Team({ org, me }: { org: OrgRef; me: Me }) {
       setError(errText(e, fallback));
     }
   };
-  const roles: Role[] = org.role === "owner" ? ["owner", "admin", "developer", "finance", "viewer"] : ["admin", "developer", "finance", "viewer"];
+  const roles: Role[] = org.role === "owner" ? ["owner", "admin", "developer", "finance", "viewer", "cashier"] : ["admin", "developer", "finance", "viewer", "cashier"];
   return (
     <section className="stack">
       <div>
@@ -714,7 +717,7 @@ function Team({ org, me }: { org: OrgRef; me: Me }) {
             {manage && m.email !== me.email && (m.role !== "owner" || org.role === "owner") ? (
               <div className="row">
                 <select className="input input-sm" aria-label={`Role for ${m.email}`} value={m.role} onChange={(e) => void act((p) => api.setRole(org.id, m.id, e.target.value as Role, p), "Couldn't change the role.")}>
-                  {(m.role === "owner" || org.role === "owner" ? (["owner", "admin", "developer", "finance", "viewer"] as Role[]) : roles).map((r) => (
+                  {(m.role === "owner" || org.role === "owner" ? (["owner", "admin", "developer", "finance", "viewer", "cashier"] as Role[]) : roles).map((r) => (
                     <option key={r} value={r}>
                       {ROLE_WORDS[r]}
                     </option>
@@ -994,6 +997,7 @@ function ProjectPayments({ org, project }: { org: OrgRef; project: Project }) {
 const PROJECT_TABS = [
   { id: "payments", label: "Payments" },
   { id: "links", label: "Payment links" },
+  { id: "till", label: "Point of sale" },
   { id: "payouts", label: "Payouts" },
   { id: "developers", label: "Developers" },
   { id: "settings", label: "Settings" },
@@ -1019,7 +1023,8 @@ function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: string 
   const paid = d ? d.sessions.filter((s) => PAID.includes(s.state)) : [];
   const kind = live() ? "live" : "test";
   const canDevelop = may(org.role, "projects");
-  const tabs = PROJECT_TABS.filter((t) => t.id !== "settings" || canDevelop);
+  const canTake = ["owner", "admin", "finance", "cashier"].includes(org.role);
+  const tabs = PROJECT_TABS.filter((t) => (t.id !== "settings" || canDevelop) && (t.id !== "till" || canTake));
   const on = tabs.find((t) => t.id === tab)?.id ?? "payments";
   return (
     <section className="stack">
@@ -1069,6 +1074,8 @@ function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: string 
               <ProjectPayments org={org} project={project} />
             </div>
           </>
+        ) : on === "till" ? (
+          <Till org={org.id} project={project} />
         ) : on === "links" ? (
           <PaymentLinks org={org.id} project={project} canMake={canDevelop} />
         ) : on === "payouts" ? (

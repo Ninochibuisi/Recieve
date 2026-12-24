@@ -26,6 +26,8 @@ export type ServerDeps = {
   checkoutOrigin: string;
   /** Chains where deposits are watched (receiving works end to end). */
   depositChains: ChainId[];
+  /** Of those, the ones whose own coin (ETH, BNB...) is watched too. */
+  nativeDepositChains?: ChainId[];
   /** Chains with a deployed router (wallet payments). */
   walletChains: ChainId[];
   /**
@@ -114,13 +116,14 @@ const idemKey = (req: FastifyRequest) => {
 
 const optionId = (t: Token) => `${t.chain}:${t.address}`;
 
-export function checkoutOptions(deps: Pick<ServerDeps, "depositChains" | "walletChains" | "priceable">) {
+export function checkoutOptions(deps: Pick<ServerDeps, "depositChains" | "walletChains" | "priceable" | "nativeDepositChains">) {
+  const native = (c: ChainId) => (deps.nativeDepositChains ?? []).includes(c);
   const POPULAR = new Set(["USDC", "USDT", "ETH", "BTC"]);
   const priced = deps.priceable?.();
   return VERIFIED_TOKENS.filter((t) => {
     if (!isCheckoutChain(t.chain)) return false;
     if (priced && t.class !== "usd-stable" && !priced.has(t.symbol)) return false;
-    const deposit = deps.depositChains.includes(t.chain) && t.address !== NATIVE && CHAINS[t.chain].family === "evm";
+    const deposit = deps.depositChains.includes(t.chain) && (t.address !== NATIVE || native(t.chain)) && CHAINS[t.chain].family === "evm";
     const wallet = deps.walletChains.includes(t.chain);
     return deposit || wallet;
   }).map((t) => ({
@@ -133,7 +136,7 @@ export function checkoutOptions(deps: Pick<ServerDeps, "depositChains" | "wallet
     decimals: t.decimals,
     stable: t.class === "usd-stable",
     popular: POPULAR.has(t.symbol),
-    modes: [...(deps.walletChains.includes(t.chain) ? ["wallet"] : []), ...(deps.depositChains.includes(t.chain) && t.address !== NATIVE ? ["deposit"] : [])],
+    modes: [...(deps.walletChains.includes(t.chain) ? ["wallet"] : []), ...(deps.depositChains.includes(t.chain) && (t.address !== NATIVE || native(t.chain)) ? ["deposit"] : [])],
   }));
 }
 

@@ -113,6 +113,12 @@ export type Config = {
   /** Ask nodes for whole-token activity and match our addresses locally. */
   privateWatch: boolean;
   /**
+   * Receive each watched network's own coin (ETH, BNB, POL, AVAX) as well as tokens. Needs private watching off:
+   * a coin's balance can't be read without naming the address, so run your own nodes for it. On unless
+   * RECIEVR_NATIVE_COINS=0.
+   */
+  nativeCoins: boolean;
+  /**
    * Owner dashboard. `origin` is the exact address owners open (a hidden
    * subdomain in production, https only); passkeys are bound to its host name.
    * The listener stays on this machine; a reverse proxy serves the origin.
@@ -313,6 +319,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     dataKeys: parseDataKeys(env.RECIEVR_DATA_KEY),
     allowOnboarding: env.RECIEVR_ALLOW_ONBOARDING === "1",
     privateWatch: env.RECIEVR_PRIVATE_WATCH !== "0",
+    nativeCoins: env.RECIEVR_NATIVE_COINS !== "0",
     admin: (() => {
       const port = Number(env.RECIEVR_ADMIN_PORT ?? 8788);
       const origin = (env.RECIEVR_DASHBOARD_ORIGIN || `http://localhost:${port}`).replace(/\/+$/, "");

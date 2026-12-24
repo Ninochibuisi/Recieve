@@ -548,6 +548,7 @@ All settings start with `RECIEVR_`. The full annotated list is `services/recievr
 | `RECIEVR_WITNESS_RPC_<CHAIN>` | Live, per watched chain | A second provider from a different company; a payment counts only when both agree |
 | `RECIEVR_RECONCILE_RPC_<CHAIN>` | | Nodes you run, for checking what Recievr's own addresses hold |
 | `RECIEVR_PRIVATE_WATCH` | | `1` (default) keeps Recievr's addresses private from node providers |
+| `RECIEVR_NATIVE_COINS` | | `1` (default) receives each watched network's own coin (ETH, BNB, POL, AVAX) as well, on networks with an xpub and a company wallet whose nodes answer for recent blocks. Needs `RECIEVR_PRIVATE_WATCH=0`: a balance can't be read without naming the address, so run your own nodes for privacy |
 | `RECIEVR_XPUB_<CHAIN>` | Per chain | Public key for deposit addresses. Printed by the signer; a private key is refused |
 | `RECIEVR_VAULT_XPUB_<CHAIN>` | Production, per chain with a hot wallet | Public key of the company-wallet branch. Printed by the signer |
 | `RECIEVR_HOT_<CHAIN>` | | The signer's sending address for balance payouts. Printed by the signer. In production it needs `RECIEVR_VAULT_XPUB_<CHAIN>` for the same chain, or the server refuses to start. A sandbox with neither set uses a made-up test address, since it sends nothing |

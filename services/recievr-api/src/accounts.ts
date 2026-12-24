@@ -79,13 +79,15 @@ const COMMON = ["password", "123456", "qwerty", "letmein", "welcome", "abc123", 
 
 /* ---------- roles ---------- */
 
-export const ROLES = ["owner", "admin", "developer", "finance", "viewer"] as const;
+export const ROLES = ["owner", "admin", "developer", "finance", "viewer", "cashier"] as const;
 export type Role = (typeof ROLES)[number];
 
-export type Action = "view" | "business.manage" | "projects.develop" | "projects.create" | "keys.manage" | "addresses.manage" | "payouts.create" | "payouts.approve" | "members.manage";
+export type Action = "view" | "payments.take" | "business.manage" | "projects.develop" | "projects.create" | "keys.manage" | "addresses.manage" | "payouts.create" | "payouts.approve" | "members.manage";
 
 const CAN: Record<Action, readonly Role[]> = {
   view: ROLES,
+  /** Taking a payment at the till: starts a checkout for an amount. Moves nothing out and changes no setting. */
+  "payments.take": ["owner", "admin", "finance", "cashier"],
   /** Business details: optional, sent by the business or when Recievr asks, and reviewed by an owner of Recievr. */
   "business.manage": ["owner", "admin"],
   /** Setting up an integration: the project's use case and test sends to its own webhook. Moves nothing and reveals no secret. */
@@ -104,7 +106,7 @@ const SENSITIVE = new Set<Action>(["business.manage", "projects.create", "keys.m
 export const can = (role: Role, action: Action) => CAN[action].includes(role);
 
 /** On the live dashboard these stop if Recievr has declined the business. */
-const NEEDS_APPROVAL = new Set<Action>(["projects.develop", "projects.create", "keys.manage", "addresses.manage", "payouts.create", "payouts.approve"]);
+const NEEDS_APPROVAL = new Set<Action>(["payments.take", "projects.develop", "projects.create", "keys.manage", "addresses.manage", "payouts.create", "payouts.approve"]);
 
 /* ---------- records ---------- */
 

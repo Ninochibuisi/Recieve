@@ -825,6 +825,22 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
       return reply.code(201).send({ link: view, ...(emailed ? { emailed } : {}) });
     },
   );
+  /* ----- the till: a sale shown as a code on the shop's screen ----- */
+  app.post(
+    "/app/api/orgs/:org/projects/:id/till",
+    { schema: { ...projParams, body: obj({ amountCents: { type: "integer", minimum: 100, maximum: 100_000_000 }, note: { type: "string", maxLength: 60 } }, ["amountCents"]) } },
+    async (req, reply) => {
+      const g = await project(req, "payments.take");
+      const b = req.body as { amountCents: number; note?: string };
+      const sale = await deps.engine.tillCheckout(g.merchant.id, b.amountCents, b.note, g.account.id);
+      await audit(req, g.account.id, g.org.id, "till sale started", `${g.merchant.id} ${sale.id}`);
+      return reply.code(201).send({ sale: { ...sale, merchantName: g.merchant.name } });
+    },
+  );
+  app.get("/app/api/orgs/:org/projects/:id/till/:sale", { schema: { params: obj({ org: ID, id: ID, sale: { type: "string", maxLength: 80 } }, ["org", "id", "sale"]) } }, async (req) => {
+    const g = await project(req, "payments.take");
+    return { sale: await deps.engine.tillStatus(g.merchant.id, (req.params as { sale: string }).sale) };
+  });
   app.post("/app/api/orgs/:org/projects/:id/links/:link/active", { schema: { params: obj({ org: ID, id: ID, link: { type: "string", maxLength: 80 } }, ["org", "id", "link"]), body: obj({ active: { type: "boolean" } }, ["active"]) } }, async (req) => {
     const g = await project(req, "projects.develop");
     const l = await deps.engine.setLinkActive(g.merchant.id, (req.params as { link: string }).link, (req.body as { active: boolean }).active);

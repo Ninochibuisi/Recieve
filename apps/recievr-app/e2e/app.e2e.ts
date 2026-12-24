@@ -257,6 +257,22 @@ try {
     await shot(page, "8e3-link-qr");
     await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
     await shot(page, "8e-payment-links");
+    // the till: type an amount, show the code, and follow the sale
+    await page.locator(".subtabs").getByRole("link", { name: "Point of sale" }).click();
+    for (const k of ["2", "4", "5", "0"]) await page.locator(".till-keys").getByRole("button", { name: k, exact: true }).click();
+    await page.getByRole("button", { name: "Delete last digit" }).click();
+    await page.keyboard.type("0");
+    await page.getByLabel("Note for your records (optional)").fill("Table 4");
+    await shot(page, "8e4-till-keypad");
+    await page.getByRole("button", { name: "Charge $24.50" }).click();
+    await page.getByRole("img", { name: /^Code to scan to pay \$24\.\d\d to / }).waitFor();
+    await page.getByRole("heading", { name: "Scan to pay" }).waitFor();
+    await shot(page, "8e5-till-code");
+    await page.setViewportSize({ width: 320, height: 800 });
+    await noSideScroll(page, "till");
+    await page.setViewportSize({ width: 1360, height: 900 });
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("button", { name: "Charge $0.00" }).waitFor();
     await page.setViewportSize({ width: 320, height: 800 });
     await noSideScroll(page, "project page");
     await page.setViewportSize({ width: 1360, height: 900 });

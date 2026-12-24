@@ -11,7 +11,7 @@ export class ApiError extends Error {
   }
 }
 
-export type Role = "owner" | "admin" | "developer" | "finance" | "viewer";
+export type Role = "owner" | "admin" | "developer" | "finance" | "viewer" | "cashier";
 export type Limits = { level: { tier: "starter" | "basic" | "verified" | "enhanced"; perCheckoutCents: number; monthlyCents: number } | null; usedCents: number; raise: { at: string; monthlyCents: number } | null };
 export type OrgRef = { id: string; name: string; mode: "test" | "live"; role: Role; review: ReviewStatus | null };
 export type ReviewStatus = "draft" | "submitted" | "approved" | "declined";
@@ -66,6 +66,8 @@ export type PayLink = {
   createdAt: string;
   opened: number;
 };
+export type TillSale = { id: string; checkout_url: string; amountCents: number; saleCents: number; expiresAt: string; merchantName: string };
+export type TillStatus = { state: "waiting" | "confirming" | "paid" | "short" | "expired" | "review"; amountCents: number; receivedCents?: number };
 export type NewLink = {
   label: string;
   once?: boolean;
@@ -259,6 +261,8 @@ export const api = {
   resendWebhook: (org: string, id: string, event: string) => call<{ ok: true }>("POST", `/orgs/${org}/projects/${id}/webhooks/${event}/resend`),
   links: (org: string, id: string) => call<{ links: PayLink[] }>("GET", `/orgs/${org}/projects/${id}/links`),
   makeLink: (org: string, id: string, l: NewLink) => call<{ link: PayLink; emailed?: { sent: boolean; error?: string } }>("POST", `/orgs/${org}/projects/${id}/links`, l),
+  tillStart: (org: string, id: string, b: { amountCents: number; note?: string }) => call<{ sale: TillSale }>("POST", `/orgs/${org}/projects/${id}/till`, b),
+  tillStatus: (org: string, id: string, sale: string) => call<{ sale: TillStatus }>("GET", `/orgs/${org}/projects/${id}/till/${sale}`),
   setLinkActive: (org: string, id: string, link: string, active: boolean) => call<{ link: PayLink }>("POST", `/orgs/${org}/projects/${id}/links/${link}/active`, { active }),
   saveSettings: (org: string, id: string, s: { networks?: string[]; checkoutMinutes?: number; color?: string; customerPaysFee?: boolean }) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/settings`, s),
 

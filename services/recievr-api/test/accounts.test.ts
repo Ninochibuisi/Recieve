@@ -1279,3 +1279,41 @@ test("email alerts: payments and problems reach the people who chose them, each 
   await quiet.event(pid, "checkout.session.underpaid", { session_id: "s", reference: "r", shortfall_cents: 1 });
   assert.equal(sent.length, before, "test mode sends nothing");
 });
+
+/* ---------- the till ---------- */
+
+test("the till: a cashier takes a sale and follows it, but can't change anything else; a viewer can't take one", async () => {
+  const t = await setup();
+  const owner = await t.signup("ada@northwind.example");
+  const p = await t.newProject(owner);
+  const cashier = await t.join(owner, "cam@northwind.example", "cashier");
+  const viewer = await t.join(owner, "vic@northwind.example", "viewer");
+  const till = `/app/api/orgs/${owner.org}/projects/${p.project.id}/till`;
+
+  const sale = await t.post(till, { amountCents: 1_250, note: "Table <4>" }, cashier.cookie);
+  assert.equal(sale.statusCode, 201, sale.body);
+  const s = sale.json().sale as { id: string; checkout_url: string; amountCents: number; merchantName: string };
+  assert.equal(s.amountCents, 1_250);
+  assert.equal(s.merchantName, "Northwind");
+  assert.match(s.checkout_url, /\?session=sess_[^#]+#cs_test_/);
+  const st = await t.get(`${till}/${s.id}`, cashier.cookie);
+  assert.equal(st.statusCode, 200, st.body);
+  assert.equal(st.json().sale.state, "waiting");
+  // The note was cleaned before it became the payment's reference.
+  const session = await t.h.engine.session(s.id);
+  assert.equal(session?.reference, "Till: Table 4");
+
+  for (const amountCents of [99, 1.5, 100_000_001]) assert.equal((await t.post(till, { amountCents }, cashier.cookie)).statusCode, 400, String(amountCents));
+  assert.equal((await t.post(till, { amountCents: 500 }, viewer.cookie)).statusCode, 403, "a viewer can look but not charge");
+  // A cashier can't change the project, see keys, or invite anyone.
+  assert.equal((await t.post(`/app/api/orgs/${owner.org}/projects/${p.project.id}/links`, { amountCents: 2_500, label: "Tote" }, cashier.cookie)).statusCode, 403);
+  const invite = await t.post(`/app/api/orgs/${owner.org}/invites`, { email: "x@northwind.example", role: "admin", proof: await t.proof(cashier.cookie, cashier.pk) }, cashier.cookie);
+  assert.equal(invite.statusCode, 403, invite.body);
+
+  // A checkout that wasn't taken at the till, or belongs to another business, isn't found here.
+  const other = await t.signup("eve@other.example");
+  const theirs = await t.newProject(other);
+  const otherSale = (await t.post(`/app/api/orgs/${other.org}/projects/${theirs.project.id}/till`, { amountCents: 700 }, other.cookie)).json().sale.id as string;
+  assert.equal((await t.get(`${till}/${otherSale}`, cashier.cookie)).statusCode, 404);
+  assert.equal((await t.get(`/app/api/orgs/${other.org}/projects/${p.project.id}/till`, other.cookie)).statusCode, 404);
+});
