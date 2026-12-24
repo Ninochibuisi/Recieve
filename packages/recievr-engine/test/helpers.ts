@@ -22,7 +22,13 @@ function bound(self: unknown): void {
   if (!self || typeof (self as { forward?: unknown }).forward !== "function") throw new Error("signer method called without its signer");
 }
 
-export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: number; flagged?: string[]; signerFails?: boolean | "pending"; store?: EngineStore; allocate?: () => string; vaults?: boolean; tunnel?: boolean; forwardFails?: boolean; delay?: [number, number]; float?: () => number; aged?: boolean; site?: string; txs?: Map<string, (DepositTransfer & { to: string })[]>; lookupFails?: boolean; parityBps?: Record<string, number>; limits?: { max?: number; daily?: number } } = {}) {
+/** Real mainnet address shapes: three deposit addresses, Recievr's fee address, and two business addresses. */
+export const BTC_DEPOSITS = ["bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", "bc1q9vza2e8x573nczrlzms0wvx3gsqjx7vavgkx0l", "bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh"];
+export const BTC_FEE = "bc1qm34lsc65zpw79lxes69zkqmk6ee3ewf0j77s3h";
+export const BTC_MERCHANT = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+export const BTC_MERCHANT_2 = "bc1q8c6fshw2dlwun7ekn9qwf37cu2rn755upcp6el";
+
+export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: number; flagged?: string[]; signerFails?: boolean | "pending"; store?: EngineStore; allocate?: () => string; vaults?: boolean; tunnel?: boolean; forwardFails?: boolean; delay?: [number, number]; float?: () => number; aged?: boolean; site?: string; txs?: Map<string, (DepositTransfer & { to: string })[]>; lookupFails?: boolean; parityBps?: Record<string, number>; limits?: { max?: number; daily?: number }; nativeDeposits?: boolean; bitcoin?: { networkFee?: bigint; sweepFails?: boolean | "pending" } } = {}) {
   let t = new Date("2026-12-02T12:00:00Z").getTime();
   let n = 0;
   const sent: { url: string; headers: Record<string, string>; body: string }[] = [];
@@ -33,6 +39,10 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
   const flushCalls: Parameters<NonNullable<EnginePorts["signer"]["flush"]>>[0][] = [];
   let vaultN = 0;
   const lookups: string[] = [];
+  const sweepCalls: Parameters<NonNullable<EnginePorts["signer"]["sweep"]>>[0][] = [];
+  /** How deep each of our Bitcoin payouts is, as both data services would report it. */
+  const btcDepth = new Map<string, number>();
+  let btcIndex = 0;
   const ports: EnginePorts = {
     clock: { now: () => new Date(t) },
     random: { id: (p) => `${p}_${String(++n).padStart(10, "0")}`, float: opts.float ?? (() => 0) },
@@ -52,7 +62,7 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
       },
     },
     screening: { isFlagged: async (_c, a) => (opts.flagged ?? []).includes(a) },
-    deposits: { allocate: async () => ({ address: opts.allocate ? opts.allocate() : DEPOSIT_TRON, derivationIndex: 1 }) },
+    deposits: { allocate: async (chain: ChainId) => (chain === "bitcoin" ? { address: BTC_DEPOSITS[btcIndex] as string, derivationIndex: btcIndex++ } : { address: opts.allocate ? opts.allocate() : DEPOSIT_TRON, derivationIndex: 1 }) },
     signer: {
       async convert(r) {
         bound(this);
@@ -75,6 +85,19 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
         if (opts.forwardFails) throw new Error("signer refused: only tunnel pushes");
         return { txHash: forwardCalls.length === 1 ? "0xfwd1" : `0xfwd${forwardCalls.length}` };
       },
+      ...(opts.bitcoin
+        ? {
+            async sweep(this: unknown, r: Parameters<NonNullable<EnginePorts["signer"]["sweep"]>>[0]) {
+              bound(this);
+              sweepCalls.push(r);
+              if (opts.bitcoin?.sweepFails === "pending" && sweepCalls.length < 3) throw new SignerPending("network fees are high right now", "fees");
+              if (opts.bitcoin?.sweepFails === true) throw new Error("the network fee is above the limit");
+              const total = r.inputs.reduce((t, i) => t + i.amount, 0n);
+              const networkFee = opts.bitcoin?.networkFee ?? 2_000n;
+              return { txHash: `${"5".repeat(62)}${String(sweepCalls.length).padStart(2, "0")}`, merchantAmount: total - r.feeAmount - networkFee, networkFee };
+            },
+          }
+        : {}),
       ...(opts.tunnel
         ? {
             async flush(this: unknown, r: Parameters<NonNullable<EnginePorts["signer"]["flush"]>>[0]) {
@@ -85,6 +108,13 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
           }
         : {}),
     },
+    ...(opts.bitcoin
+      ? {
+          // $100,000 a coin, in millionths of a dollar.
+          coinPrice: async (symbol: string) => (symbol === "BTC" ? 100_000_000_000n : null),
+          txDepth: async (_chain: ChainId, txid: string) => (btcDepth.has(txid) ? { depth: btcDepth.get(txid) as number } : null),
+        }
+      : {}),
     ...(opts.tunnel ? { tunnel: { address: (chain: ChainId, i: { ref: string }) => (chain === "arbitrum" ? tunnelAddr(i.ref) : null) } } : {}),
     ...(opts.vaults ? { vaults: { address: (chain: ChainId, i: number) => (chain === "tron" ? null : vaultAddr(i)), next: async () => ++vaultN } } : {}),
     ...(opts.txs
@@ -108,7 +138,10 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
     pepper: "p".repeat(40),
     checkoutBase: "https://checkout.recievr.test",
     routers: { arbitrum: ROUTER },
-    hotWallets: { tron: HOT_TRON, arbitrum: HOT_ARB },
+    hotWallets: { tron: HOT_TRON, arbitrum: HOT_ARB, ...(opts.bitcoin ? { bitcoin: BTC_FEE } : {}) },
+    // The engine doesn't care which network it is; these stand for networks a watcher reads.
+    depositChains: ["tron", "arbitrum", ...(opts.bitcoin ? (["bitcoin"] as const) : [])],
+    ...(opts.nativeDeposits || opts.bitcoin ? { nativeDepositChains: [...(opts.nativeDeposits ? (["arbitrum"] as const) : []), ...(opts.bitcoin ? (["bitcoin"] as const) : [])] } : {}),
     forwardDelayMinSeconds: opts.delay?.[0] ?? 0,
     forwardDelayMaxSeconds: opts.delay?.[1] ?? 0,
     ...(opts.site ? { siteUrl: opts.site } : {}),
@@ -134,6 +167,8 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
     collectCalls,
     flushCalls,
     lookups,
+    sweepCalls,
+    btcDepth,
     advance: (ms: number) => (t += ms),
     now: () => new Date(t),
   };

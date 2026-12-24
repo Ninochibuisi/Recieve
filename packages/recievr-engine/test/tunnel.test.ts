@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { NATIVE, findVerified, type ChainTransfer } from "@recievr/core";
-import { MERCHANT_ADDR, deposit, tunnelAddr, usdcArb, world } from "./helpers.js";
+import { MERCHANT_ADDR, deposit, newCheckout, tunnelAddr, usdcArb, world } from "./helpers.js";
 
 const usdtArb = findVerified("arbitrum", "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9")!;
 const TREASURY = "0x7E00000000000000000000000000000000000000";
@@ -106,7 +106,7 @@ test("paid in another token: the relayer converts it on the way, for at least th
 });
 
 test("a checkout paid in the network's own coin never gets a forwarder, which could only pass tokens on", async () => {
-  const w = await world({ tunnel: true });
+  const w = await world({ tunnel: true, nativeDeposits: true });
   w.advance(25 * 3600_000);
   const c = await checkout(w, NATIVE);
   const s = (await w.engine.session(c.id))!;
@@ -115,7 +115,7 @@ test("a checkout paid in the network's own coin never gets a forwarder, which co
 });
 
 test("switching from a token to the network's own coin never reuses the forwarder, and switching back does", async () => {
-  const w = await world({ tunnel: true, allocate: () => "0x1111111111111111111111111111111111111111" });
+  const w = await world({ tunnel: true, nativeDeposits: true, allocate: () => "0x1111111111111111111111111111111111111111" });
   w.advance(25 * 3600_000);
   const c = await checkout(w);
   const s0 = (await w.engine.session(c.id))!;
@@ -212,4 +212,23 @@ test("a payment in the merchant's own coin on an ordinary deposit address is col
   for (let i = 0; i < 3; i++) await w.engine.tick();
   assert.equal(w.forwardCalls.length, 1, "forwarded once the collection is confirmed");
   assert.equal(w.collectCalls.length, 1, "collected once");
+});
+
+test("the network's own coin, paid to an ordinary deposit address, is converted; with no known sender it's held for a person", async () => {
+  let n = 0;
+  const w = await world({ nativeDeposits: true, allocate: () => `0x${(0xabc000 + ++n).toString(16).padStart(40, "0")}` });
+  const pay = async (senders: string[]) => {
+    const s = await newCheckout(w);
+    const q = await w.engine.quote(s.client_token, { chain: "arbitrum", token: NATIVE, mode: "deposit" });
+    const addr = q.quote!.depositAddress!;
+    await w.engine.ingestDeposit("arbitrum", addr, deposit({ txHash: `0x${String(n).padStart(64, "a")}`, token: NATIVE, amount: BigInt(q.quote!.payAmount), senders, depth: 300, seenAt: w.now() }));
+    await w.engine.tick();
+    return { s, state: (await w.engine.checkout(s.client_token)).state };
+  };
+  const traced = await pay([PAYER]);
+  assert.equal(traced.state, "converting");
+  assert.ok(w.signerCalls.some((c) => c.startsWith(`convert:convert:${traced.s.id}:`)), "the coin is swapped into the payout coin");
+  const unknown = await pay([]);
+  assert.equal(unknown.state, "held", "a payment that can't be screened is never paid on");
+  assert.ok(!w.signerCalls.some((c) => c.includes(unknown.s.id)));
 });

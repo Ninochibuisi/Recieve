@@ -222,9 +222,78 @@ try {
     await page.getByLabel("Invoice number").fill("inv-2026-014");
     await page.getByRole("button", { name: "Make invoice" }).click();
     await page.getByText("Mixing, March").waitFor();
+    // a donation link: the customer chooses, between a lowest and highest, and it stops after 50 payments
+    await page.getByRole("button", { name: "New link" }).click();
+    await page.getByLabel("What they're paying for").fill("Support the studio");
+    await page.getByRole("checkbox", { name: /Customer chooses the amount/ }).check();
+    await page.getByLabel("Lowest, dollars").fill("3");
+    await page.getByLabel("Highest, dollars").fill("500");
+    await page.getByLabel("Stop after this many payments").fill("50");
+    await page.getByRole("button", { name: "Make link" }).click();
+    await page.getByText("$3.00 to $500.00, customer chooses").waitFor();
+    // an itemised invoice, emailed to the customer
+    await page.getByRole("button", { name: "New link" }).click();
+    await page.getByRole("radio", { name: "Invoice" }).click();
+    await page.getByLabel("What it's for").fill("Order 77");
+    await page.getByRole("checkbox", { name: /List what's on the invoice/ }).check();
+    await page.getByLabel("Description", { exact: true }).fill("Headphones");
+    await page.getByLabel("Quantity", { exact: true }).fill("2");
+    await page.getByLabel("Price each, dollars").fill("120");
+    await page.getByText("Total $240.00").waitFor();
+    await page.getByLabel("Email it to").fill("sam@customer.example");
+    await shot(page, "8e2-invoice-lines");
+    await page.getByRole("button", { name: "Make and email invoice" }).click();
+    await page.getByText("Invoice made and emailed to sam@customer.example.").waitFor();
     const made = await h.engine.links((await h.engine.merchants())[0]!.id);
-    assert.deepEqual(made.map((l) => [l.label, l.amountCents, l.once]), [["Mixing, March", 120_000, true], ["Studio tote bag", 2_500, false]]);
+    assert.deepEqual(
+      made.map((l) => [l.label, l.amountCents, l.once]),
+      [["Order 77", 24_000, true], ["Support the studio", 0, false], ["Mixing, March", 120_000, true], ["Studio tote bag", 2_500, false]],
+    );
+    const donate = made.find((l) => l.label === "Support the studio")!;
+    assert.deepEqual([donate.custom, donate.maxPayments], [{ minCents: 300, maxCents: 50_000 }, 50]);
+    // every live link has a code to print or show on a screen
+    await page.locator(".rows li").filter({ hasText: "Studio tote bag" }).getByRole("button", { name: "QR code" }).click();
+    await page.getByRole("img", { name: "Code to scan to pay for Studio tote bag" }).waitFor();
+    await shot(page, "8e3-link-qr");
+    await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
     await shot(page, "8e-payment-links");
+    // a billing plan: a monthly invoice emailed to one customer
+    await page.getByRole("button", { name: "New plan" }).click();
+    await page.getByRole("button", { name: "Make plan" }).click();
+    await page.getByText("Give the plan a name your customer will recognise.").waitFor();
+    await page.getByLabel("Name", { exact: true }).last().fill("Monthly support");
+    await page.getByLabel("Amount", { exact: true }).last().fill("250");
+    await page.getByLabel("Customer's email").fill("billing@customer.example");
+    await page.getByLabel("Stop after").fill("12");
+    await page.getByRole("button", { name: "Make plan" }).click();
+    await page.getByText("Plan made. The first invoice goes to billing@customer.example in the next few minutes.").waitFor();
+    await page.locator(".plan-row").filter({ hasText: "Monthly support" }).getByText("$250.00 every month").waitFor();
+    await shot(page, "8e6-billing-plans");
+    // the till: type an amount, show the code, and follow the sale
+    await page.locator(".subtabs").getByRole("link", { name: "Point of sale" }).click();
+    for (const k of ["2", "4", "5", "0"]) await page.locator(".till-keys").getByRole("button", { name: k, exact: true }).click();
+    await page.getByRole("button", { name: "Delete last digit" }).click();
+    await page.keyboard.type("0");
+    await page.getByLabel("Note for your records (optional)").fill("Table 4");
+    await shot(page, "8e4-till-keypad");
+    await page.getByRole("button", { name: "Charge $24.50" }).click();
+    await page.getByRole("img", { name: /^Code to scan to pay \$24\.\d\d to / }).waitFor();
+    await page.getByRole("heading", { name: "Scan to pay" }).waitFor();
+    await shot(page, "8e5-till-code");
+    await page.setViewportSize({ width: 320, height: 800 });
+    await noSideScroll(page, "till");
+    await page.setViewportSize({ width: 1360, height: 900 });
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("button", { name: "Charge $0.00" }).waitFor();
+    // a Bitcoin payout address: confirmed with a passkey touch, then held for 24 hours before customers see Bitcoin
+    await page.locator(".subtabs").getByRole("link", { name: "Payouts" }).click();
+    await page.getByRole("heading", { name: "Bitcoin payouts" }).waitFor();
+    await page.getByRole("button", { name: "Add a Bitcoin address" }).click();
+    await page.getByLabel("Your Bitcoin address").fill("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");
+    await page.getByRole("button", { name: "Save address" }).click();
+    await page.getByText(/New addresses wait 24 hours before they're used/).waitFor();
+    await page.locator("[data-testid=coin-payout]").getByText("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4").waitFor();
+    await shot(page, "8e7-bitcoin-payout");
     await page.setViewportSize({ width: 320, height: 800 });
     await noSideScroll(page, "project page");
     await page.setViewportSize({ width: 1360, height: 900 });

@@ -58,7 +58,7 @@ export async function harness(opts: { wallet?: boolean; siteUrl?: string; sandbo
         }
       : {}),
   };
-  const engine = new RecievrEngine(ports, { pepper: "p".repeat(40), checkoutBase: ORIGIN, routers: opts.wallet ? { arbitrum: ROUTER } : {}, hotWallets: { arbitrum: HOT }, ...(opts.siteUrl ? { siteUrl: opts.siteUrl } : {}), ...(opts.livemode ? { livemode: true } : {}), ...(opts.sandbox ? { sandbox: true, forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0 } : {}) }, store);
+  const engine = new RecievrEngine(ports, { pepper: "p".repeat(40), checkoutBase: ORIGIN, routers: opts.wallet ? { arbitrum: ROUTER } : {}, hotWallets: { arbitrum: HOT }, depositChains: ["arbitrum"], ...(opts.siteUrl ? { siteUrl: opts.siteUrl } : {}), ...(opts.livemode ? { livemode: true } : {}), ...(opts.sandbox ? { sandbox: true, forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0 } : {}) }, store);
   const payouts = new PayoutService(engine, ports, store, payoutStore, { pepper: "p".repeat(40), hotWallets: { arbitrum: "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65" } });
   const app = buildServer({
     engine,

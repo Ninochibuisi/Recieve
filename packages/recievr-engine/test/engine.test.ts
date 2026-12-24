@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CHAINS, NATIVE, verifyWebhook, type ChainId } from "@recievr/core";
-import { EngineError, SUBSCRIBABLE_EVENTS, toleranceFor, withFee } from "../src/index.js";
+import { EngineError, RecievrEngine, SUBSCRIBABLE_EVENTS, toleranceFor, withFee } from "../src/index.js";
 import { FEE_BPS, FEE_MIN_CENTS, feeCents } from "@recievr/core";
-import { DEPOSIT_TRON, HOT_ARB, MERCHANT_ADDR, deposit, ethArb, newCheckout, routerEvent, usdcArb, usdtTron, world } from "./helpers.js";
+import { DEPOSIT_TRON, HOT_ARB, HOT_TRON, MERCHANT_ADDR, deposit, ethArb, newCheckout, routerEvent, usdcArb, usdtTron, world } from "./helpers.js";
 
 /* ---------- merchant onboarding and API ---------- */
 
@@ -166,6 +166,66 @@ test("payment links: each visit its own checkout; an invoice reopens one checkou
   const tries = await Promise.allSettled(Array.from({ length: 15 }, () => w.engine.openLink(link.id, "9.9.9.9")));
   assert.equal(tries.filter((t) => t.status === "fulfilled").length, 10);
   assert.ok(!("open" in ((await w.engine.links(id)).find((l) => l.id === inv.id) as object)), "an invoice's checkout token is never listed");
+});
+
+test("a link where the customer chooses: only amounts between the lowest and highest open a checkout", async () => {
+  const w = await world();
+  const id = w.reg.merchant.id;
+  await assert.rejects(w.engine.createLink(id, { label: "Tips", custom: { minCents: 500, maxCents: 100 } }), /at least the lowest/);
+  await assert.rejects(w.engine.createLink(id, { label: "Tips", custom: { minCents: 100, maxCents: 500 }, amountCents: 900 }), /between the lowest and highest/);
+  await assert.rejects(w.engine.createLink(id, { label: "Tips", once: true, custom: { minCents: 100, maxCents: 500 } }), /set amount/);
+  const tips = await w.engine.createLink(id, { label: "Support the studio", custom: { minCents: 300, maxCents: 50_000 }, amountCents: 1_000 });
+  assert.deepEqual(await w.engine.linkInfo(tips.id), { label: "Support the studio", merchantName: "Northwind Audio", amountCents: 1_000, custom: { minCents: 300, maxCents: 50_000 } });
+  await assert.rejects(w.engine.openLink(tips.id, "1.1.1.1"), /choose an amount/);
+  await assert.rejects(w.engine.openLink(tips.id, "1.1.1.1", 299), /from \$3 to \$500/);
+  await assert.rejects(w.engine.openLink(tips.id, "1.1.1.1", 50_001), /from \$3 to \$500/);
+  await assert.rejects(w.engine.openLink(tips.id, "1.1.1.1", 12.5 as number), /from \$3/);
+  assert.equal((await w.engine.createLink(id, { label: "Café <crème> 🎉", amountCents: 500 })).reference, "Cafe creme", "a name with other characters still makes a reference");
+  const r = await w.engine.openLink(tips.id, "1.1.1.1", 2_550);
+  assert.equal((await w.engine.checkout(r.checkout_url.split("#")[1] as string)).amountCents, 2_550, "the checkout is for the amount chosen");
+});
+
+test("an invoice with lines totals them; links can end on a date", async () => {
+  const w = await world();
+  const id = w.reg.merchant.id;
+  await assert.rejects(w.engine.createLink(id, { label: "Shop", items: [{ label: "Cable", quantity: 1, unitCents: 500 }] }), /only an invoice has lines/);
+  await assert.rejects(w.engine.createLink(id, { label: "Order", once: true, items: [{ label: " ", quantity: 1, unitCents: 500 }] }), /description/);
+  await assert.rejects(w.engine.createLink(id, { label: "Order", once: true, items: [{ label: "Cable", quantity: 0, unitCents: 500 }] }), /quantity/);
+  const inv = await w.engine.createLink(id, { label: "Order 77", once: true, amountCents: 1, items: [{ label: "Headphones", quantity: 2, unitCents: 12_000 }, { label: "Cable", quantity: 3, unitCents: 450 }] });
+  assert.equal(inv.amountCents, 25_350, "the total is the lines, whatever amount was sent");
+  const r = await w.engine.openLink(inv.id, "2.2.2.2");
+  assert.equal((await w.engine.checkout(r.checkout_url.split("#")[1] as string)).amountCents, 25_350);
+
+  await assert.rejects(w.engine.createLink(id, { label: "Past", amountCents: 500, expiresAt: new Date(w.now().getTime() - 1) }), /end date/);
+  await assert.rejects(w.engine.createLink(id, { label: "Far", amountCents: 500, expiresAt: new Date(w.now().getTime() + 400 * 86_400_000) }), /end date/);
+  const sale = await w.engine.createLink(id, { label: "Weekend sale", amountCents: 500, expiresAt: new Date(w.now().getTime() + 86_400_000) });
+  await w.engine.openLink(sale.id, "3.3.3.3");
+  w.advance(86_400_000);
+  await assert.rejects(w.engine.openLink(sale.id, "3.3.3.4"), /has ended/);
+  await assert.rejects(w.engine.linkInfo(sale.id), /has ended/);
+});
+
+test("a link with a payment limit never takes more payments than it has, counting ones still being paid", async () => {
+  const w = await world();
+  const id = w.reg.merchant.id;
+  await assert.rejects(w.engine.createLink(id, { label: "Ticket", amountCents: 129_00, once: true, maxPayments: 1 }), /reusable link/);
+  await assert.rejects(w.engine.createLink(id, { label: "Ticket", amountCents: 129_00, maxPayments: 501 }), /from 1 to 500/);
+  const ticket = await w.engine.createLink(id, { label: "Launch night ticket", amountCents: 12_900, maxPayments: 1 });
+  const a = await w.engine.openLink(ticket.id, "4.4.4.1");
+  // the only place is being paid for: nobody else can start until it's paid or runs out
+  await assert.rejects(w.engine.openLink(ticket.id, "4.4.4.2"), (e: EngineError) => e.code === "RATE_LIMITED" && /being paid for/.test(e.message));
+  w.advance(3 * 3600_000);
+  const b = await w.engine.openLink(ticket.id, "4.4.4.3");
+  assert.notEqual(b.checkout_url, a.checkout_url, "the place is free again once the first checkout ran out");
+  const token = b.checkout_url.split("#")[1] as string;
+  await w.engine.quote(token, { chain: "tron", token: usdtTron.address, mode: "deposit" });
+  await w.engine.ingestDeposit("tron", DEPOSIT_TRON, deposit({ depth: 25, seenAt: w.now() }));
+  await w.engine.tick();
+  assert.equal((await w.engine.checkout(token)).state, "converting");
+  await assert.rejects(w.engine.openLink(ticket.id, "4.4.4.4"), (e: EngineError) => e.code === "SESSION_CLOSED" && /limit/.test(e.message));
+  const listed = (await w.engine.links(id)).find((l) => l.id === ticket.id)!;
+  assert.equal(listed.paid, 1);
+  assert.ok(!("tracked" in listed), "the checkouts it tracks are never listed");
 });
 
 /* ---------- wallet mode, end to end ---------- */
@@ -456,6 +516,26 @@ test("the address expires with its checkout, is watched 7 more days for late pay
   assert.deepEqual(await w.engine.watchedDepositKeys(), [key]);
   w.advance(2 * 86_400_000);
   assert.deepEqual(await w.engine.watchedDepositKeys(), [], "retired after the late-payment window");
+});
+
+test("an address is only given out where a watcher reads deposits, so no payment arrives unseen", async () => {
+  const w = await world();
+  const s = await newCheckout(w);
+  // Bitcoin, Solana and Litecoin are listed, but nothing here watches them: no address, whatever the client asks for.
+  for (const [chain, token] of [["bitcoin", NATIVE], ["solana", NATIVE], ["litecoin", NATIVE], ["base", "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"]] as [ChainId, string][]) {
+    await assert.rejects(w.engine.quote(s.client_token, { chain, token, mode: "deposit" }), (e: EngineError) => e.code === "QUOTE_REFUSED" && /isn't available right now/.test(e.message), chain);
+  }
+  // A watched network's own coin has no watcher yet (it sends no token log), so it is never quoted to an address.
+  await assert.rejects(w.engine.quote(s.client_token, { chain: "arbitrum", token: NATIVE, mode: "deposit" }), (e: EngineError) => e.code === "QUOTE_REFUSED" && /Pick a dollar coin/.test(e.message));
+  const view = await w.engine.quote(s.client_token, { chain: "tron", token: usdtTron.address, mode: "deposit" });
+  assert.ok(view.quote?.depositAddress, "a watched token still gets its address");
+});
+
+test("an engine told nothing about watchers gives out no addresses at all", async () => {
+  const w = await world();
+  const bare = new RecievrEngine((w.engine as unknown as { ports: never }).ports, { pepper: "p".repeat(40), checkoutBase: "https://checkout.recievr.test", routers: {}, hotWallets: { tron: HOT_TRON } }, (w.engine as unknown as { store: never }).store);
+  const s = await newCheckout({ ...w, engine: bare });
+  await assert.rejects(bare.quote(s.client_token, { chain: "tron", token: usdtTron.address, mode: "deposit" }), /isn't available right now/);
 });
 
 test("only the allowed networks can be paid on", async () => {

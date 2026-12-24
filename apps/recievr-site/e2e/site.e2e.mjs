@@ -173,7 +173,9 @@ try {
   await step("motion: nothing loops, and with reduced motion nothing moves at all", async () => {
     const p = await newPage({ viewport: { width: 1280, height: 800 } });
     await p.goto(B, { waitUntil: "networkidle" });
-    assert.equal(await p.locator("[data-networks] li").count(), 11, "the network list isn't duplicated for a loop");
+    const stated = Number(await p.locator("#net-title .num").innerText());
+    assert.ok(stated > 0, "the heading says how many networks");
+    assert.equal(await p.locator("[data-networks] li").count(), stated, "the network list isn't duplicated for a loop, and matches the number in its heading");
     const loops = await p.evaluate(() => document.getAnimations().filter((a) => a.effect?.getTiming().iterations === Infinity).length);
     assert.equal(loops, 0, "an animation runs forever");
     await p.context().close();

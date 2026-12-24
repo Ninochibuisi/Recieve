@@ -104,3 +104,11 @@ test("a merchant's xpub is accepted only when it makes the payout address they g
   assert.throws(() => settlementXpubFor("base", priv, walletAddress(receiving, 0)), /private key/);
   assert.throws(() => settlementXpubFor("base", "xpub-not-a-key", walletAddress(receiving, 0)));
 });
+
+test("Bitcoin deposit addresses from the xpub match the ones the signer derives and can spend from", () => {
+  // From the signer's own test (services/signer/internal/utxo, branch m/84'/0'/0'/0 of its fixed seed).
+  const xpub = "xpub6EQ7XX1C8JCieD2tBQTX6FuAsxTHzrCAnTr7XzY5F2f185g7ZsLs4LDcxRxTcjgVP4csKgbowj7Xkk5GJzbXx5ocZrJRbdxQnB9ycDTVHbp";
+  const x = new XpubAddresses({ bitcoin: xpub }, async () => 0);
+  assert.equal(x.derive("bitcoin", 0), "bc1qvx4y0qycukdpmg0ftrz9zjt377ra8nfpgdqk9c");
+  assert.equal(x.derive("bitcoin", 7), "bc1qp05t84qa4xq7v7quyl8f0amxpljlhdj3zaq5pw");
+});

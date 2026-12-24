@@ -139,3 +139,14 @@ test("real money needs a client certificate for the signer, and the files must b
   assert.throws(() => loadConfig({ ...live, RECIEVR_SIGNER_CLIENT_KEY: join(tlsDir, "missing.key") }), /RECIEVR_SIGNER_CLIENT_KEY: no file/);
   assert.throws(() => loadConfig({ ...sandboxEnv, RECIEVR_SIGNER_CLIENT_CERT: prod.RECIEVR_SIGNER_CLIENT_CERT }), /never talks to a signer/);
 });
+
+test("Bitcoin in production needs two data services on different hosts and Recievr's own fee address", () => {
+  const base = { ...prod, RECIEVR_VAULT_XPUB_ARBITRUM: root.derive("m/44'/60'/0'/2").publicExtendedKey, RECIEVR_XPUB_BITCOIN: root.derive("m/84'/0'/0'/0").publicExtendedKey };
+  assert.throws(() => loadConfig(base), /RECIEVR_BITCOIN_ESPLORA needs two/);
+  assert.throws(() => loadConfig({ ...base, RECIEVR_BITCOIN_ESPLORA: "https://one.example/api" }), /needs two/);
+  assert.throws(() => loadConfig({ ...base, RECIEVR_BITCOIN_ESPLORA: "https://one.example/api,https://one.example/other" }), /different hosts/);
+  assert.throws(() => loadConfig({ ...base, RECIEVR_BITCOIN_ESPLORA: "https://one.example/api,https://two.example/api" }), /RECIEVR_HOT_BITCOIN is required/);
+  // Paid out in the same coin: no company wallet branch is needed for Bitcoin.
+  const cfg = loadConfig({ ...base, RECIEVR_BITCOIN_ESPLORA: "https://one.example/api, https://two.example/api", RECIEVR_HOT_BITCOIN: "bc1qm34lsc65zpw79lxes69zkqmk6ee3ewf0j77s3h" });
+  assert.deepEqual(cfg.bitcoinEsplora, ["https://one.example/api", "https://two.example/api"]);
+});

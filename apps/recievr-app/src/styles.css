@@ -422,3 +422,32 @@ a.link { color: inherit; text-decoration: underline; text-underline-offset: 3px;
 @media (prefers-reduced-motion: reduce) {
   .opt-in-panel { animation: none; }
 }
+
+/* payment link QR sheet */
+.qr-sheet { align-items: center; text-align: center; }
+.qr-sheet .mono { word-break: break-all; }
+
+/* the till: keypad, then a code on the screen, then the result */
+.till { display: flex; flex-direction: column; align-items: center; gap: 16px; max-width: 440px; margin: 0 auto; width: 100%; text-align: center; }
+.till-amount { font-size: clamp(40px, 9vw, 64px); font-weight: 650; letter-spacing: -0.02em; margin: 0; font-variant-numeric: tabular-nums; }
+.till-keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; width: 100%; }
+.till-key { font: inherit; font-size: 24px; font-weight: 550; min-height: 64px; border-radius: var(--r-md); border: 1px solid var(--line-strong); background: var(--white); color: var(--text-1); cursor: pointer; touch-action: manipulation; }
+.till-key:hover { background: var(--raised); }
+.till-key:active { transform: scale(0.98); }
+.till-key:focus-visible { outline: 2px solid var(--text-1); outline-offset: 2px; }
+.till-note { display: flex; flex-direction: column; gap: 6px; width: 100%; text-align: left; }
+.till-charge { width: 100%; min-height: 56px; font-size: 18px; }
+.till-code { padding: 12px; background: #fff; border-radius: var(--r-md); border: 1px solid var(--line); }
+.till-code .qr { width: min(280px, 70vw); height: min(280px, 70vw); }
+.till-text { max-width: 34ch; margin: 0; color: var(--text-2); }
+.till-mark { width: 120px; height: 120px; border-radius: 50%; display: grid; place-items: center; font-size: 56px; font-weight: 700; }
+.till-mark.tone-ok { background: var(--ok-bg); color: var(--ok); }
+.till-mark.tone-wait { background: var(--raised); color: var(--text-2); }
+.till-mark.tone-warn { background: var(--warn-bg); color: var(--warn); }
+.row.center { justify-content: center; }
+@media (prefers-reduced-motion: reduce) { .till-key:active { transform: none; } }
+
+/* billing plans: each plan with its recent invoices */
+.plan-row { gap: 8px; }
+.plan-invoices { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.plan-invoices li { display: inline-flex; align-items: center; gap: 8px; }

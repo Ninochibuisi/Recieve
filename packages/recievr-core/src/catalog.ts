@@ -147,7 +147,33 @@ export const TX_EXPLORERS: Readonly<Record<ChainId, string>> = Object.freeze({
  * confirmation times) stay in the catalog but are not offered.
  * Change the list here and nowhere else.
  */
+/**
+ * Networks paid out in their own coin, to an address the business gives for that network: no safe swap exists
+ * off them. A checkout offers one only where the server watches it and the business has an address there.
+ */
+export const SAME_COIN_CHAINS: readonly ChainId[] = Object.freeze(["bitcoin"] as ChainId[]);
+/** The smallest payment on a same-coin network, so the network fee can never eat it. */
+export const SAME_COIN_MIN_CENTS = 2_000;
+/** The most of a payment the network fee for paying it out may take, in basis points. Above it, the payout waits. */
+export const SAME_COIN_MAX_NETWORK_FEE_BPS = 1_000;
+/**
+ * The smallest transfer of a network's own coin that counts as a payment, in its smallest unit. Anything less costs
+ * more in network fees to spend than it is worth, so counting it would only let a stranger slow a payout down.
+ */
+export const MIN_COUNTED_COIN: Readonly<Partial<Record<ChainId, bigint>>> = Object.freeze({ bitcoin: 1_000n });
+/** Transfers recorded per checkout. One checkout never legitimately gets more; beyond it a person looks. */
+export const MAX_TRANSFERS_PER_CHECKOUT = 50;
+
 export const CHECKOUT_CHAINS: readonly ChainId[] = Object.freeze(["ethereum", "arbitrum", "base", "optimism", "polygon", "bsc", "avalanche", "tron", "solana", "bitcoin", "litecoin"] as ChainId[]);
+
+/**
+ * The EVM checkout networks this software can watch for deposits: tokens from their Transfer logs, and each
+ * network's own coin by balance where a server turns that on. Bitcoin is received separately, as a same-coin
+ * network (SAME_COIN_CHAINS), when a server has its data services. Tron, Solana and Litecoin have no deposit
+ * watcher yet, so they are never given an address or offered at checkout. A server still only receives on the
+ * networks it has nodes and keys for; this is the most it may claim.
+ */
+export const RECEIVING_CHAINS: readonly ChainId[] = Object.freeze(CHECKOUT_CHAINS.filter((c) => CHAINS[c].family === "evm"));
 
 export function isCheckoutChain(id: string): id is ChainId {
   return (CHECKOUT_CHAINS as readonly string[]).includes(id);

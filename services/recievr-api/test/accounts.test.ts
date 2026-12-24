@@ -10,6 +10,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { AesGcmSealer } from "@recievr/engine";
 import { Accounts, AccountStore, LIMITS, networkOf } from "../src/accounts.js";
 import { MerchantAlerts } from "../src/merchant-alerts.js";
+import { runBillingJob } from "../src/billing.js";
 import { buildAppServer } from "../src/app-server.js";
 import { pgliteClient } from "../src/runtime.js";
 import { harness } from "./harness.js";
@@ -250,6 +251,7 @@ test("PEN: a viewer can't create keys, change addresses or move money", async ()
     [`/app/api/orgs/${owner.org}/projects/${id}/restricted-keys`, { label: "shop", scopes: ["sessions:write"] }],
     [`/app/api/orgs/${owner.org}/projects/${id}/rotate-key`, {}],
     [`/app/api/orgs/${owner.org}/projects/${id}/settlement`, { address: ADDR }],
+    [`/app/api/orgs/${owner.org}/projects/${id}/coin-payout`, { chain: "bitcoin", address: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4" }],
     [`/app/api/orgs/${owner.org}/projects`, { name: "Mine", domain: "x.example", webhookUrl: "https://x.example/h", allowedOrigins: ["https://x.example"], chain: "arbitrum", symbol: "USDC", address: ADDR }],
     [`/app/api/orgs/${owner.org}/invites`, { email: "friend@northwind.example", role: "owner" }],
   ];
@@ -1043,6 +1045,57 @@ test("payment links: made from the dashboard, opened from the public address, tu
   assert.equal((await t.get(`/app/api/orgs/${other.org}/projects/${p.project.id}/links`, other.cookie)).statusCode, 404);
 });
 
+test("a link where the customer chooses asks for the amount on a page with no script, and refuses one out of range", async () => {
+  const t = await setup();
+  const owner = await t.signup("ada@northwind.example");
+  const p = await t.newProject(owner);
+  const url = `/app/api/orgs/${owner.org}/projects/${p.project.id}/links`;
+  const made = await t.post(url, { label: "Support <the> studio", custom: { minCents: 300, maxCents: 50_000 } }, owner.cookie);
+  assert.equal(made.statusCode, 201, made.body);
+  const id = made.json().link.id as string;
+  const form = await t.h.app.inject({ method: "GET", url: `/l/${id}`, remoteAddress: "10.1.1.1" });
+  assert.equal(form.statusCode, 200);
+  assert.match(form.body, /Choose an amount from \$3 to \$500/);
+  assert.match(form.body, /Support &#60;the&#62; studio/, "the name is escaped");
+  assert.doesNotMatch(form.body, /<script/i);
+  const csp = String(form.headers["content-security-policy"]);
+  assert.match(csp, /default-src 'none'/);
+  assert.match(csp, /form-action 'self'/);
+  assert.doesNotMatch(csp, /script-src/);
+  const low = await t.h.app.inject({ method: "GET", url: `/l/${id}?amount=2.99`, remoteAddress: "10.1.1.1" });
+  assert.equal(low.statusCode, 400);
+  assert.match(low.body, /Enter an amount from \$3 to \$500/);
+  for (const bad of ["abc", "1e5", "-5", "12.345"]) assert.equal((await t.h.app.inject({ method: "GET", url: `/l/${id}?amount=${encodeURIComponent(bad)}`, remoteAddress: "10.1.1.1" })).statusCode, 400, bad);
+  const go = await t.h.app.inject({ method: "GET", url: `/l/${id}?amount=${encodeURIComponent("$25.50")}`, remoteAddress: "10.1.1.1" });
+  assert.equal(go.statusCode, 303);
+  assert.match(String(go.headers.location), /\?session=sess_/);
+});
+
+test("an invoice with lines can be emailed to a customer, at most 3 a day to one address", async () => {
+  const t = await setup();
+  const owner = await t.signup("ada@northwind.example");
+  const p = await t.newProject(owner);
+  const url = `/app/api/orgs/${owner.org}/projects/${p.project.id}/links`;
+  assert.equal((await t.post(url, { label: "Tote", amountCents: 2_500, sendTo: "sam@customer.example" }, owner.cookie)).statusCode, 400, "only an invoice is emailed");
+  const before = t.mail.length;
+  const made = await t.post(url, { label: "Order 77", once: true, reference: "inv-77", items: [{ label: "Headphones", quantity: 2, unitCents: 12_000 }, { label: "Cable", quantity: 1, unitCents: 450 }], sendTo: "sam@customer.example" }, owner.cookie);
+  assert.equal(made.statusCode, 201, made.body);
+  assert.deepEqual(made.json().emailed, { sent: true });
+  assert.equal(made.json().link.amountCents, 24_450);
+  await new Promise((r) => setTimeout(r, 10));
+  const mail = t.mail.slice(before).find((m) => m.to.includes("sam@customer.example"));
+  assert.ok(mail, "the customer gets the invoice");
+  assert.match(mail.subject, /^Invoice from .+: \$244\.50$/);
+  assert.match(mail.text, /Headphones x 2: \$240\.00/);
+  assert.match(mail.text, new RegExp(`/l/${made.json().link.id}`));
+  assert.match(mail.text, /never asks for your password or recovery words/);
+  for (let i = 0; i < 2; i++) assert.equal((await t.post(url, { label: `Order ${80 + i}`, once: true, amountCents: 1_000, sendTo: "sam@customer.example" }, owner.cookie)).json().emailed.sent, true);
+  const fourth = await t.post(url, { label: "Order 90", once: true, amountCents: 1_000, sendTo: "SAM@customer.example" }, owner.cookie);
+  assert.equal(fourth.statusCode, 201, "the invoice is still made");
+  assert.equal(fourth.json().emailed.sent, false);
+  assert.match(fourth.json().emailed.error, /3 invoices today/);
+});
+
 test("a person Recievr pauses can't sign in or act, and their sessions end at once", async () => {
   const t = await setup();
   const owner = await t.signup("ada@northwind.example");
@@ -1223,8 +1276,116 @@ test("email alerts: payments and problems reach the people who chose them, each 
   await alerts.webhookGaveUp(pid);
   assert.equal(sent.filter((m) => m.subject === "Your server isn't taking updates").length, 2);
 
+  // A new payout address: always told, even with every email turned off, since it could redirect the money.
+  assert.equal((await t.post(`/app/api/orgs/${owner.org}/alerts`, { paid: false, attention: false, webhooks: false }, owner.cookie)).statusCode, 200);
+  await alerts.event(pid, "project.payout_address_changed", { chain: "bitcoin", new_address: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", usable_from: new Date(Date.now() + 86_400_000).toISOString() });
+  const notice = sent.at(-1)!;
+  assert.equal(notice.subject, "A new payout address was added");
+  assert.deepEqual(notice.to, ["ada@northwind.example"]);
+  assert.match(notice.text, /bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4[\s\S]*If you didn't expect this/);
+  assert.doesNotMatch(notice.text, /payout_address|—/, "plain words, no internal names or em dashes");
+
   const quiet = new MerchantAlerts(t.store, { send: async (to, subject, text) => void sent.push({ to, subject, text }) }, { appOrigin: "x", live: false, projectName: async () => "N" });
   const before = sent.length;
   await quiet.event(pid, "checkout.session.underpaid", { session_id: "s", reference: "r", shortfall_cents: 1 });
   assert.equal(sent.length, before, "test mode sends nothing");
+});
+
+/* ---------- the till ---------- */
+
+test("the till: a cashier takes a sale and follows it, but can't change anything else; a viewer can't take one", async () => {
+  const t = await setup();
+  const owner = await t.signup("ada@northwind.example");
+  const p = await t.newProject(owner);
+  const cashier = await t.join(owner, "cam@northwind.example", "cashier");
+  const viewer = await t.join(owner, "vic@northwind.example", "viewer");
+  const till = `/app/api/orgs/${owner.org}/projects/${p.project.id}/till`;
+
+  const sale = await t.post(till, { amountCents: 1_250, note: "Table <4>" }, cashier.cookie);
+  assert.equal(sale.statusCode, 201, sale.body);
+  const s = sale.json().sale as { id: string; checkout_url: string; amountCents: number; merchantName: string };
+  assert.equal(s.amountCents, 1_250);
+  assert.equal(s.merchantName, "Northwind");
+  assert.match(s.checkout_url, /\?session=sess_[^#]+#cs_test_/);
+  const st = await t.get(`${till}/${s.id}`, cashier.cookie);
+  assert.equal(st.statusCode, 200, st.body);
+  assert.equal(st.json().sale.state, "waiting");
+  // The note was cleaned before it became the payment's reference.
+  const session = await t.h.engine.session(s.id);
+  assert.equal(session?.reference, "Till: Table 4");
+
+  for (const amountCents of [99, 1.5, 100_000_001]) assert.equal((await t.post(till, { amountCents }, cashier.cookie)).statusCode, 400, String(amountCents));
+  assert.equal((await t.post(till, { amountCents: 500 }, viewer.cookie)).statusCode, 403, "a viewer can look but not charge");
+  // A cashier can't change the project, see keys, or invite anyone.
+  assert.equal((await t.post(`/app/api/orgs/${owner.org}/projects/${p.project.id}/links`, { amountCents: 2_500, label: "Tote" }, cashier.cookie)).statusCode, 403);
+  const invite = await t.post(`/app/api/orgs/${owner.org}/invites`, { email: "x@northwind.example", role: "admin", proof: await t.proof(cashier.cookie, cashier.pk) }, cashier.cookie);
+  assert.equal(invite.statusCode, 403, invite.body);
+
+  // A checkout that wasn't taken at the till, or belongs to another business, isn't found here.
+  const other = await t.signup("eve@other.example");
+  const theirs = await t.newProject(other);
+  const otherSale = (await t.post(`/app/api/orgs/${other.org}/projects/${theirs.project.id}/till`, { amountCents: 700 }, other.cookie)).json().sale.id as string;
+  assert.equal((await t.get(`${till}/${otherSale}`, cashier.cookie)).statusCode, 404);
+  assert.equal((await t.get(`/app/api/orgs/${other.org}/projects/${p.project.id}/till`, other.cookie)).statusCode, 404);
+});
+
+/* ---------- billing plans ---------- */
+
+test("billing plans: made from the dashboard, the job emails each invoice once, and a stopped plan sends no more", async () => {
+  const t = await setup();
+  const owner = await t.signup("ada@northwind.example");
+  const p = await t.newProject(owner);
+  const url = `/app/api/orgs/${owner.org}/projects/${p.project.id}/plans`;
+  const bad = await t.post(url, { label: "Retainer", amountCents: 50_000, every: "fortnight", customer: "pat@client.example" }, owner.cookie);
+  assert.equal(bad.statusCode, 400);
+  const made = await t.post(url, { label: "Retainer", items: [{ label: "Support hours", quantity: 10, unitCents: 5_000 }], every: "month", customer: "pat@client.example", dueDays: 14 }, owner.cookie);
+  assert.equal(made.statusCode, 201, made.body);
+  const plan = made.json().plan as { id: string; amountCents: number };
+  assert.equal(plan.amountCents, 50_000);
+
+  const r = await runBillingJob(t.h.engine, t.accounts, "https://pay.recievr.example/");
+  assert.deepEqual(r, { issued: 1, emailed: 1, paid: 0, overdue: 0 });
+  const mail = t.mail.filter((m) => m.to.includes("pat@client.example"));
+  assert.equal(mail.length, 1);
+  assert.match(mail[0]!.subject, /^Invoice 1 from Northwind: \$500\.00$/);
+  assert.match(mail[0]!.text, /invoice 1 of your monthly plan/);
+  assert.match(mail[0]!.text, /Support hours x 10: \$500\.00/);
+  assert.match(mail[0]!.text, /Pay it here: https:\/\/pay\.recievr\.example\/l\/plinkt_/);
+  assert.doesNotMatch(mail[0]!.text, /\u2014/, "no em dashes");
+  assert.deepEqual(await runBillingJob(t.h.engine, t.accounts, "https://pay.recievr.example"), { issued: 0, emailed: 0, paid: 0, overdue: 0 });
+
+  const listed = (await t.get(url, owner.cookie)).json().plans as { invoices: { number: number; state: string }[] }[];
+  assert.deepEqual(listed[0]?.invoices.map((i) => [i.number, i.state]), [[1, "open"]]);
+
+  const stop = await t.post(`${url}/${plan.id}/cancel`, {}, owner.cookie);
+  assert.equal(stop.statusCode, 200, stop.body);
+  assert.equal(stop.json().plan.active, false);
+
+  // A viewer can see plans but not make or stop one; another business can't reach them.
+  const viewer = await t.join(owner, "vic@northwind.example", "viewer");
+  assert.equal((await t.get(url, viewer.cookie)).statusCode, 200);
+  assert.equal((await t.post(url, { label: "X", amountCents: 500, every: "week", customer: "pat@client.example" }, viewer.cookie)).statusCode, 403);
+  const other = await t.signup("eve@other.example");
+  assert.equal((await t.get(`/app/api/orgs/${other.org}/projects/${p.project.id}/plans`, other.cookie)).statusCode, 404);
+});
+
+test("a Bitcoin payout address: owners set it after confirming it's them, it's checked, and it waits 24 hours", async () => {
+  const t = await setup();
+  const owner = await t.signup("bo@northwind.example");
+  const p = await t.newProject(owner);
+  const url = `/app/api/orgs/${owner.org}/projects/${p.project.id}/coin-payout`;
+  const BTC = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+  // No proof: refused.
+  assert.equal((await t.post(url, { chain: "bitcoin", address: BTC, proof: "x".repeat(20) }, owner.cookie)).statusCode, 403);
+  // Not a Bitcoin address, or another network: refused.
+  assert.equal((await t.post(url, { chain: "bitcoin", address: ADDR, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie)).statusCode, 400);
+  assert.equal((await t.post(url, { chain: "ethereum", address: ADDR, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie)).statusCode, 400);
+  const ok = await t.post(url, { chain: "bitcoin", address: BTC, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
+  assert.equal(ok.statusCode, 200, ok.body);
+  const set = JSON.parse(ok.body).coinPayouts.bitcoin;
+  assert.equal(set.address, BTC);
+  assert.ok(new Date(set.usableFrom).getTime() - Date.now() > 23 * 3_600_000, "held for 24 hours");
+  // A look-alike of the one already set: refused.
+  const like = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t5";
+  assert.equal((await t.post(url, { chain: "bitcoin", address: like, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie)).statusCode, 400);
 });

@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
-import { CHAINS, CHECKOUT_CHAINS, FEE_BPS, centsToUnits, splitFee } from "@recievr/core";
+import { CHAINS, RECEIVING_CHAINS, FEE_BPS, centsToUnits, splitFee } from "@recievr/core";
 import { REF_RE, keepRef, readRef } from "../src/ref.js";
 
 const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
@@ -36,12 +36,12 @@ test("no audit, licence or certification claims until we hold them", () => {
   assert.doesNotMatch(visible, /\baudited\b|\bcertified\b|\blicensed\b|\bSOC ?2\b|\bISO ?27001\b|\bregulated\b/i);
 });
 
-test("the network list matches the networks the checkout offers", () => {
+test("the network list is only the networks payments can be received on", () => {
   const listed = [...html.matchAll(/data-chain="([a-z]+)"/g)].map((m) => m[1]);
-  assert.deepEqual([...listed].sort(), [...CHECKOUT_CHAINS].sort());
-  for (const id of CHECKOUT_CHAINS) assert.match(html, new RegExp(`data-chain="${id}">[\\s\\S]*?${CHAINS[id].name}</li>`), `${id} is labelled ${CHAINS[id].name}`);
-  assert.match(html, new RegExp(`data-chain-count>${CHECKOUT_CHAINS.length}<`));
-  assert.match(html, new RegExp(`<b class="num">${CHECKOUT_CHAINS.length}</b> networks`));
+  assert.deepEqual([...listed].sort(), [...RECEIVING_CHAINS].sort());
+  for (const id of RECEIVING_CHAINS) assert.match(html, new RegExp(`data-chain="${id}">[\\s\\S]*?${CHAINS[id].name}</li>`), `${id} is labelled ${CHAINS[id].name}`);
+  assert.match(html, new RegExp(`data-chain-count>${RECEIVING_CHAINS.length}<`));
+  assert.match(html, new RegExp(`<b class="num">${RECEIVING_CHAINS.length}</b> networks`));
 });
 
 test("the fee and the worked example agree with the contract's rounding", () => {

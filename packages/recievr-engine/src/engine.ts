@@ -14,6 +14,10 @@
 import { createHmac } from "node:crypto";
 import {
   CHAINS,
+  CHECKOUT_CHAINS,
+  SAME_COIN_CHAINS,
+  SAME_COIN_MAX_NETWORK_FEE_BPS, MIN_COUNTED_COIN, MAX_TRANSFERS_PER_CHECKOUT,
+  SAME_COIN_MIN_CENTS,
   isCheckoutChain,
   NATIVE,
   SettlementError,
@@ -127,6 +131,13 @@ export interface WebhookTransport {
 }
 
 export type EnginePorts = {
+  /**
+   * Same-coin networks (Bitcoin): the coin's dollar price in millionths, from at least two live sources that
+   * agree, or null when they don't. A checkout on such a network is refused without it.
+   */
+  coinPrice?: (symbol: string) => Promise<bigint | null>;
+  /** Same-coin networks: how deep our own payout transaction is, as both data services agree. Null if unknown. */
+  txDepth?: (chain: ChainId, txid: string) => Promise<{ depth: number } | null>;
   clock: Clock;
   random: Random;
   tokens: TokenScreeningPort;
@@ -259,6 +270,14 @@ export type EngineConfig = {
   dailyCheckoutCents?: number;
   /** How long after a referred project joins its payments still earn the referrer a share. */
   referralMonths: number;
+  /**
+   * Networks whose token deposits this server watches end to end. A deposit address is only ever given out on
+   * one of these: money sent where nothing watches would arrive and never be credited. Empty (the default): none,
+   * so a server that forgets to say gives out no addresses rather than ones it can't see.
+   */
+  depositChains: readonly ChainId[];
+  /** Networks whose native-coin deposits are watched too. Empty (the default): a native coin is never quoted to an address. */
+  nativeDepositChains: readonly ChainId[];
 };
 
 /** Whole dollars for messages: 500000 cents reads "$5,000". */
@@ -269,6 +288,8 @@ export const DEFAULT_CONFIG: Omit<EngineConfig, "pepper" | "checkoutBase" | "rou
   feeMinCents: FEE_MIN_CENTS,
   referralShareBps: 2_000,
   referralMonths: 12,
+  depositChains: [],
+  nativeDepositChains: [],
   slippageBps: 50,
   stableSwapToleranceBps: 30,
   privatePayoutsByDefault: true,
@@ -342,11 +363,31 @@ export type Merchant = {
   settings?: CheckoutSettings;
   /** Payment links and invoices, newest first. */
   links?: PaymentLink[];
+  /**
+   * Where payments on a same-coin network (Bitcoin) go, in that coin: one address per network. Held for 24 hours
+   * after it's set, like the main payout address, and refused if it looks like one the business already uses.
+   */
+  coinPayouts?: Partial<Record<ChainId, SettlementAddress>>;
+  /** Billing plans: an invoice emailed to one customer every week or month. */
+  plans?: BillingPlan[];
 };
 
 export type PaymentLink = {
   id: string;
+  /** The price. For a link where the customer chooses, the suggested amount (0 for none). */
   amountCents: number;
+  /** The customer chooses how much, between these (donations, tips, top-ups). */
+  custom?: { minCents: number; maxCents: number };
+  /** An invoice's lines. The amount is their total. */
+  items?: LinkItem[];
+  /** After this, the link no longer opens. */
+  expiresAt?: Date;
+  /** Stops opening after this many payments (limited stock, tickets). */
+  maxPayments?: number;
+  /** Payments counted so far, for a link with a limit. Updated as it's opened. */
+  paid?: number;
+  /** A limited link's recent checkouts, so it never sells more than it has. Sealed, never shown. */
+  tracked?: string[];
   /** What the customer is paying for, shown on the checkout. */
   label: string;
   /** Comes back on every checkout and webhook from this link. */
@@ -360,7 +401,71 @@ export type PaymentLink = {
   /** An invoice's current checkout, so a second visit reopens it. Stored sealed with the project, never shown. */
   open?: { sessionId: string; token: string };
 };
-export const LINK_LIMITS = { perProject: 100, kept: 500, perLink: { burst: 30, perSecond: 30 / 3600 }, perVisitor: { burst: 10, perSecond: 10 / 3600 } };
+export type LinkItem = { label: string; quantity: number; unitCents: number };
+
+/** One invoice a plan sent. */
+export type PlanInvoice = { number: number; linkId: string; issuedAt: Date; dueAt: Date; state: "open" | "paid" | "overdue" };
+export type BillingPlan = {
+  id: string;
+  label: string;
+  items?: LinkItem[];
+  amountCents: number;
+  every: "week" | "month";
+  /** The customer's email address. The merchant record is sealed at rest, like every record. */
+  customer: string;
+  /** Days the customer has to pay each invoice before it's overdue. */
+  dueDays: number;
+  /** When the next invoice goes out. */
+  nextAt: Date;
+  /** The day of the month a monthly plan bills on: the day it started, or the month's last day if shorter. */
+  anchorDay: number;
+  active: boolean;
+  createdAt: Date;
+  /** How many invoices it has sent: the next one's number is this plus one. */
+  issued: number;
+  /** The most recent invoices, newest first. */
+  invoices: PlanInvoice[];
+  /** Stops after this many invoices, if set. */
+  maxInvoices?: number;
+};
+export type PlanInput = { label: string; amountCents?: number; items?: LinkItem[]; every: "week" | "month"; customer: string; dueDays?: number; startAt?: Date; maxInvoices?: number };
+export const PLAN_LIMITS = { perProject: 200, kept: 24, maxDueDays: 60 } as const;
+const EMAIL_RE = /^[^\s@<>()[\],;:"]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
+/** The same day of the month next time, or the month's last day when it has no such day (31 Jan, then 28 Feb). */
+export function nextPeriod(from: Date, every: "week" | "month", anchorDay: number): Date {
+  if (every === "week") return new Date(from.getTime() + 7 * 86_400_000);
+  const y = from.getUTCFullYear(), mo = from.getUTCMonth() + 1;
+  const last = new Date(Date.UTC(y, mo + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, mo, Math.min(anchorDay, last), from.getUTCHours(), from.getUTCMinutes()));
+}
+/** What a run of the billing job did, for the server to email and record. */
+export type BillingRun = {
+  issued: { merchant: Merchant; plan: BillingPlan; link: PaymentLink; invoice: PlanInvoice }[];
+  paid: number;
+  overdue: number;
+};
+
+export type LinkInput = {
+  amountCents?: number;
+  label: string;
+  reference?: string;
+  once?: boolean;
+  custom?: { minCents: number; maxCents: number };
+  items?: LinkItem[];
+  expiresAt?: Date;
+  maxPayments?: number;
+};
+
+const MIN_CENTS = 100;
+const MAX_CENTS = 100_000_000;
+const PAID_STATES = new Set(["paid", "converting", "forwarding", "settled", "held"]);
+/** Sales a project can start at the till: plenty for a busy shop, too few to be a way of making checkouts in bulk. */
+const TILL_LIMIT = { burst: 30, perSecond: 30 / 600 };
+
+/** Stands in for the sender of a payment the watcher couldn't trace, so screening holds it. */
+const UNKNOWN_SENDER = "sender-unknown";
+
+export const LINK_LIMITS = { perProject: 100, kept: 500, items: 20, maxPayments: 500, perLink: { burst: 30, perSecond: 30 / 3600 }, perVisitor: { burst: 10, perSecond: 10 / 3600 } };
 const cleanLabel = (x: unknown) => (typeof x === "string" ? x.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) : "");
 
 /**
@@ -405,6 +510,19 @@ export type Session = {
   baseCents?: number;
   /** The payment link or invoice this checkout was opened from. */
   linkId?: string;
+  /** A sale taken at the till, by this team member's account id. */
+  tillBy?: string;
+  /**
+   * Paid out in the coin itself (Bitcoin): the address fixed when the quote was given, and the payout
+   * transaction once the signer has sent it.
+   */
+  sameCoin?: {
+    chain: ChainId;
+    to: string;
+    /** The outputs and fee of the first payout request, fixed: a retry asks for exactly the same, so it can never become a second payout. */
+    plan?: { inputs: { txid: string; vout: number; amount: bigint }[]; feeAmount: bigint; maxNetworkFee: bigint };
+    sweep?: { txHash: string; merchantAmount: bigint; networkFee: bigint; feeAmount: bigint };
+  };
   settlementToken: Token;
   state: SessionState;
   createdAt: Date;
@@ -1171,23 +1289,252 @@ export class RecievrEngine {
    * link for one payment: every visit opens the same checkout until it is paid or runs out, then a fresh one
    * until one is paid.
    */
-  async createLink(merchantId: string, input: { amountCents: number; label: string; reference?: string; once?: boolean }): Promise<PaymentLink> {
+  async createLink(merchantId: string, input: LinkInput): Promise<PaymentLink> {
     const m = await this.merchant(merchantId);
-    if (!Number.isSafeInteger(input.amountCents) || input.amountCents < 100 || input.amountCents > 100_000_000) throw new EngineError("INVALID_REQUEST", "the amount is whole cents, from 100 to 100000000");
+    const cents = (x: unknown, what: string) => {
+      if (!Number.isSafeInteger(x) || (x as number) < MIN_CENTS || (x as number) > MAX_CENTS) throw new EngineError("INVALID_REQUEST", `${what} is whole cents, from ${MIN_CENTS} to ${MAX_CENTS}`);
+      return x as number;
+    };
     const label = cleanLabel(input.label);
     if (!label) throw new EngineError("INVALID_REQUEST", "give the link a name customers will recognise");
-    const reference = input.reference?.trim() || label.slice(0, 100);
+    const once = !!input.once;
+    let amountCents: number;
+    let items: LinkItem[] | undefined;
+    let custom: PaymentLink["custom"];
+    if (input.items?.length) {
+      if (!once) throw new EngineError("INVALID_REQUEST", "only an invoice has lines");
+      if (input.items.length > LINK_LIMITS.items) throw new EngineError("INVALID_REQUEST", `an invoice can have up to ${LINK_LIMITS.items} lines`);
+      items = input.items.map((it) => {
+        const l = cleanLabel(it.label);
+        if (!l) throw new EngineError("INVALID_REQUEST", "every line needs a description");
+        if (!Number.isSafeInteger(it.quantity) || it.quantity < 1 || it.quantity > 10_000) throw new EngineError("INVALID_REQUEST", "a line's quantity is a whole number from 1 to 10000");
+        if (!Number.isSafeInteger(it.unitCents) || it.unitCents < 1 || it.unitCents > MAX_CENTS) throw new EngineError("INVALID_REQUEST", "a line's price is whole cents");
+        return { label: l, quantity: it.quantity, unitCents: it.unitCents };
+      });
+      amountCents = cents(items.reduce((t, it) => t + it.quantity * it.unitCents, 0), "the invoice total");
+    } else if (input.custom) {
+      if (once) throw new EngineError("INVALID_REQUEST", "an invoice has a set amount");
+      const minCents = cents(input.custom.minCents, "the lowest amount");
+      const maxCents = cents(input.custom.maxCents, "the highest amount");
+      if (maxCents < minCents) throw new EngineError("INVALID_REQUEST", "the highest amount must be at least the lowest");
+      custom = { minCents, maxCents };
+      amountCents = input.amountCents ? cents(input.amountCents, "the suggested amount") : 0;
+      if (amountCents && (amountCents < minCents || amountCents > maxCents)) throw new EngineError("INVALID_REQUEST", "the suggested amount must be between the lowest and highest");
+    } else {
+      amountCents = cents(input.amountCents, "the amount");
+    }
+    const now = this.ports.clock.now();
+    if (input.expiresAt !== undefined && (!(input.expiresAt instanceof Date) || Number.isNaN(input.expiresAt.getTime()) || input.expiresAt <= now || input.expiresAt.getTime() - now.getTime() > 366 * 86_400_000)) throw new EngineError("INVALID_REQUEST", "the end date must be in the next year");
+    if (input.maxPayments !== undefined && (once || !Number.isSafeInteger(input.maxPayments) || input.maxPayments < 1 || input.maxPayments > LINK_LIMITS.maxPayments)) throw new EngineError("INVALID_REQUEST", `a payment limit is for a reusable link, from 1 to ${LINK_LIMITS.maxPayments}`);
+    // Without one, the name stands in, less any character a reference can't hold.
+    const reference = input.reference?.trim() || label.normalize("NFKD").replace(/[^A-Za-z0-9 _.:#/@+=,()-]/g, "").replace(/\s+/g, " ").trim().slice(0, 100) || "Payment link";
     checkReference(reference);
     const live = (m.links ?? []).filter((l) => l.active);
     if (live.length >= LINK_LIMITS.perProject) throw new EngineError("INVALID_REQUEST", `a project can have up to ${LINK_LIMITS.perProject} active links`);
-    const link: PaymentLink = { id: this.ports.random.id(this.cfg.livemode ? "plink" : "plinkt"), amountCents: input.amountCents, label, reference, once: !!input.once, active: true, createdAt: this.ports.clock.now(), opened: 0 };
+    const link: PaymentLink = {
+      id: this.ports.random.id(this.cfg.livemode ? "plink" : "plinkt"),
+      amountCents,
+      ...(custom ? { custom } : {}),
+      ...(items ? { items } : {}),
+      ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}),
+      ...(input.maxPayments ? { maxPayments: input.maxPayments, paid: 0, tracked: [] } : {}),
+      label,
+      reference,
+      once,
+      active: true,
+      createdAt: now,
+      opened: 0,
+    };
     await this.store.putMerchant({ ...m, links: [link, ...(m.links ?? [])].slice(0, LINK_LIMITS.kept) });
     await this.store.putIdempotency(`link:${link.id}`, { fingerprint: m.id, response: null });
     return link;
   }
 
+  /* ---------- billing plans ---------- */
+
+  async createPlan(merchantId: string, input: PlanInput): Promise<BillingPlan> {
+    return this.oneAtATime(`billing:${merchantId}`, () => this.addPlan(merchantId, input));
+  }
+  private async addPlan(merchantId: string, input: PlanInput): Promise<BillingPlan> {
+    const m = await this.merchant(merchantId);
+    const label = cleanLabel(input.label);
+    if (!label) throw new EngineError("INVALID_REQUEST", "give the plan a name the customer will recognise");
+    if (input.every !== "week" && input.every !== "month") throw new EngineError("INVALID_REQUEST", "a plan bills every week or every month");
+    const customer = typeof input.customer === "string" ? input.customer.trim().toLowerCase() : "";
+    if (customer.length > 254 || !EMAIL_RE.test(customer)) throw new EngineError("INVALID_REQUEST", "the customer's email address doesn't look right");
+    const dueDays = input.dueDays ?? 7;
+    if (!Number.isSafeInteger(dueDays) || dueDays < 1 || dueDays > PLAN_LIMITS.maxDueDays) throw new EngineError("INVALID_REQUEST", `the customer has from 1 to ${PLAN_LIMITS.maxDueDays} days to pay`);
+    if (input.every === "week" && dueDays > 7) throw new EngineError("INVALID_REQUEST", "a weekly plan gives up to 7 days to pay");
+    if (input.maxInvoices !== undefined && (!Number.isSafeInteger(input.maxInvoices) || input.maxInvoices < 1 || input.maxInvoices > 520)) throw new EngineError("INVALID_REQUEST", "a plan can stop after 1 to 520 invoices");
+    const now = this.ports.clock.now();
+    const startAt = input.startAt ?? now;
+    if (!(startAt instanceof Date) || Number.isNaN(startAt.getTime()) || startAt.getTime() < now.getTime() - 60_000 || startAt.getTime() - now.getTime() > 366 * 86_400_000) throw new EngineError("INVALID_REQUEST", "the first invoice goes out within the next year");
+    // The amount and lines are checked exactly as an invoice's are, so a plan can never send one that would be refused.
+    const shape = this.checkInvoiceShape(input);
+    if ((m.plans ?? []).filter((x) => x.active).length >= PLAN_LIMITS.perProject) throw new EngineError("INVALID_REQUEST", `a project can have up to ${PLAN_LIMITS.perProject} active plans`);
+    const plan: BillingPlan = {
+      id: this.ports.random.id(this.cfg.livemode ? "plan" : "plant"),
+      label,
+      ...(shape.items ? { items: shape.items } : {}),
+      amountCents: shape.amountCents,
+      every: input.every,
+      customer,
+      dueDays,
+      nextAt: startAt,
+      anchorDay: startAt.getUTCDate(),
+      active: true,
+      createdAt: now,
+      issued: 0,
+      invoices: [],
+      ...(input.maxInvoices ? { maxInvoices: input.maxInvoices } : {}),
+    };
+    await this.store.putMerchant({ ...m, plans: [plan, ...(m.plans ?? [])].slice(0, PLAN_LIMITS.perProject * 2) });
+    return plan;
+  }
+
+  async plans(merchantId: string): Promise<BillingPlan[]> {
+    return (await this.merchant(merchantId)).plans ?? [];
+  }
+
+  /** Stops a plan: no more invoices. Ones already sent can still be paid. Stopping is final; make a new plan to start again. */
+  async cancelPlan(merchantId: string, planId: string): Promise<BillingPlan> {
+    return this.oneAtATime(`billing:${merchantId}`, () => this.stopPlan(merchantId, planId));
+  }
+  private async stopPlan(merchantId: string, planId: string): Promise<BillingPlan> {
+    const m = await this.merchant(merchantId);
+    const plan = (m.plans ?? []).find((x) => x.id === planId);
+    if (!plan) throw new EngineError("NOT_FOUND", "no such plan");
+    const next = { ...plan, active: false };
+    await this.store.putMerchant({ ...m, plans: (m.plans ?? []).map((x) => (x.id === planId ? next : x)) });
+    return next;
+  }
+
+  private checkInvoiceShape(input: { amountCents?: number; items?: LinkItem[] }): { amountCents: number; items?: LinkItem[] } {
+    const cents = (x: unknown, what: string) => {
+      if (!Number.isSafeInteger(x) || (x as number) < MIN_CENTS || (x as number) > MAX_CENTS) throw new EngineError("INVALID_REQUEST", `${what} is whole cents, from ${MIN_CENTS} to ${MAX_CENTS}`);
+      return x as number;
+    };
+    if (!input.items?.length) return { amountCents: cents(input.amountCents, "the amount") };
+    if (input.items.length > LINK_LIMITS.items) throw new EngineError("INVALID_REQUEST", `an invoice can have up to ${LINK_LIMITS.items} lines`);
+    const items = input.items.map((it) => {
+      const l = cleanLabel(it.label);
+      if (!l) throw new EngineError("INVALID_REQUEST", "every line needs a description");
+      if (!Number.isSafeInteger(it.quantity) || it.quantity < 1 || it.quantity > 10_000) throw new EngineError("INVALID_REQUEST", "a line's quantity is a whole number from 1 to 10000");
+      if (!Number.isSafeInteger(it.unitCents) || it.unitCents < 1 || it.unitCents > MAX_CENTS) throw new EngineError("INVALID_REQUEST", "a line's price is whole cents");
+      return { label: l, quantity: it.quantity, unitCents: it.unitCents };
+    });
+    return { items, amountCents: cents(items.reduce((t, it) => t + it.quantity * it.unitCents, 0), "the invoice total") };
+  }
+
+  /**
+   * The billing job: sends each plan's invoice when it's due, and marks sent invoices paid or overdue, with a
+   * webhook for each. Run by one server at a time. Each invoice is claimed under its own number before it's made,
+   * so a run that's repeated or overlaps another never sends the same invoice twice.
+   */
+  async runBilling(): Promise<BillingRun> {
+    const run: BillingRun = { issued: [], paid: 0, overdue: 0 };
+    for (const listed of await this.store.listMerchants()) {
+      if (!listed.plans?.length) continue;
+      await this.oneAtATime(`billing:${listed.id}`, async () => {
+        let m = await this.merchant(listed.id);
+        const now = this.ports.clock.now();
+        // Paid or overdue: read from the checkouts each invoice's link started, not from any flag.
+        const recent = await this.store.sessionsFor(m.id, 500);
+        const paidLinks = new Set(recent.filter((s) => s.linkId && PAID_STATES.has(s.state)).map((s) => s.linkId as string));
+        const events: { type: WebhookEventType; data: Record<string, unknown> }[] = [];
+        const plans: BillingPlan[] = [];
+        for (const plan of m.plans ?? []) {
+          const invoices = plan.invoices.map((inv) => {
+            if (inv.state !== "paid" && paidLinks.has(inv.linkId)) {
+              run.paid++;
+              events.push({ type: "billing.invoice_paid", data: planEvent(plan, inv) });
+              return { ...inv, state: "paid" as const };
+            }
+            if (inv.state === "open" && now >= inv.dueAt) {
+              run.overdue++;
+              events.push({ type: "billing.invoice_overdue", data: planEvent(plan, inv) });
+              return { ...inv, state: "overdue" as const };
+            }
+            return inv;
+          });
+          plans.push({ ...plan, invoices });
+        }
+        if (events.length) {
+          m = { ...m, plans };
+          await this.store.putMerchant(m);
+          for (const e of events) await this.notify(m, e.type, e.data);
+        }
+
+        if (m.pausedAt) return;
+        for (const plan of m.plans ?? []) {
+          if (!plan.active || now < plan.nextAt) continue;
+          const number = plan.issued + 1;
+          const claim = `plan-invoice:${plan.id}:${number}`;
+          // A claim names the invoice's link once it's made. Found with a link, an earlier run made it but stopped
+          // before recording it: that link is recorded, never a second one. Found without, the earlier try failed
+          // before making anything: after 10 minutes it is tried again.
+          const held = (await this.store.getIdempotency(claim))?.response as { linkId?: string; at?: number } | null | undefined;
+          let link: PaymentLink | undefined;
+          if (held?.linkId) link = (m.links ?? []).find((l) => l.id === held.linkId);
+          else if (held && now.getTime() - (held.at ?? 0) < 10 * 60_000) continue;
+          const dueAt = new Date(now.getTime() + plan.dueDays * 86_400_000);
+          if (!link) {
+            await this.store.putIdempotency(claim, { fingerprint: m.id, response: { at: now.getTime() } });
+            const ref = `${plan.label.normalize("NFKD").replace(/[^A-Za-z0-9 _.:#/@+=,()-]/g, "").replace(/\s+/g, " ").trim().slice(0, 80) || "Invoice"} #${number}`;
+            try {
+              link = await this.createLink(m.id, {
+                label: `${plan.label} (${number})`.slice(0, 120),
+                reference: ref,
+                once: true,
+                ...(plan.items ? { items: plan.items } : { amountCents: plan.amountCents }),
+                // Payable for a while after it's overdue, so a late customer can still pay the same invoice.
+                expiresAt: new Date(dueAt.getTime() + 30 * 86_400_000),
+              });
+            } catch (err) {
+              console.error(`[recievr] plan ${plan.id} couldn't make invoice ${number}: ${(err as Error).message}`);
+              continue;
+            }
+            await this.store.putIdempotency(claim, { fingerprint: m.id, response: { linkId: link.id, at: now.getTime() } });
+            m = await this.merchant(m.id);
+          }
+          const invoice: PlanInvoice = { number, linkId: link.id, issuedAt: link.createdAt, dueAt: held?.linkId && link.expiresAt ? new Date(link.expiresAt.getTime() - 30 * 86_400_000) : dueAt, state: "open" };
+          // The next date follows the plan's own schedule, not the run, so a late run doesn't drift it.
+          let nextAt = plan.nextAt;
+          while (nextAt <= now) nextAt = nextPeriod(nextAt, plan.every, plan.anchorDay);
+          const done = plan.maxInvoices !== undefined && number >= plan.maxInvoices;
+          const fresh = await this.merchant(m.id);
+          // Read again: the plan may have been stopped while its invoice was made, and that must stick.
+          const cur = (fresh.plans ?? []).find((x) => x.id === plan.id) ?? plan;
+          const updated: BillingPlan = { ...cur, issued: number, nextAt, invoices: [invoice, ...cur.invoices].slice(0, PLAN_LIMITS.kept), active: cur.active && !done };
+          m = { ...fresh, plans: (fresh.plans ?? []).map((x) => (x.id === plan.id ? updated : x)) };
+          await this.store.putMerchant(m);
+          await this.notify(m, "billing.invoice_sent", planEvent(updated, invoice));
+          run.issued.push({ merchant: m, plan: updated, link, invoice });
+        }
+      });
+    }
+    return run;
+  }
+
+  /** What a visitor sees before paying: enough to choose an amount, nothing about the business's other links. */
+  async linkInfo(linkId: string): Promise<{ label: string; merchantName: string; amountCents: number; custom?: { minCents: number; maxCents: number } }> {
+    const { m, link } = await this.openableLink(linkId);
+    return { label: link.label, merchantName: m.name, amountCents: link.amountCents, ...(link.custom ? { custom: link.custom } : {}) };
+  }
+
+  private async openableLink(linkId: string): Promise<{ m: Merchant; link: PaymentLink }> {
+    if (typeof linkId !== "string" || !/^plinkt?_[A-Za-z0-9_-]{6,64}$/.test(linkId)) throw new EngineError("NOT_FOUND", "this link doesn't exist");
+    const owner = await this.store.getIdempotency(`link:${linkId}`);
+    if (!owner) throw new EngineError("NOT_FOUND", "this link doesn't exist");
+    const m = await this.merchant(owner.fingerprint);
+    const link = (m.links ?? []).find((l) => l.id === linkId);
+    if (!link || !link.active || m.pausedAt) throw new EngineError("NOT_FOUND", "this link is no longer active");
+    if (link.expiresAt && this.ports.clock.now() >= link.expiresAt) throw new EngineError("NOT_FOUND", "this link has ended");
+    return { m, link };
+  }
+
   async links(merchantId: string): Promise<PaymentLink[]> {
-    return ((await this.merchant(merchantId)).links ?? []).map(({ open: _open, ...l }) => l);
+    return ((await this.merchant(merchantId)).links ?? []).map(({ open: _open, tracked: _tracked, ...l }) => l);
   }
 
   async setLinkActive(merchantId: string, linkId: string, active: boolean): Promise<PaymentLink> {
@@ -1196,34 +1543,91 @@ export class RecievrEngine {
     if (!link) throw new EngineError("NOT_FOUND", "no such link");
     const next = { ...link, active };
     await this.store.putMerchant({ ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? next : l)) });
-    const { open: _open, ...shown } = next;
+    const { open: _open, tracked: _tracked, ...shown } = next;
     return shown;
   }
 
-  /** Someone opened a link: the checkout to send them to. `visitor` is the address they came from, for pacing. */
-  async openLink(linkId: string, visitor: string): Promise<{ checkout_url: string }> {
-    if (typeof linkId !== "string" || !/^plinkt?_[A-Za-z0-9_-]{6,64}$/.test(linkId)) throw new EngineError("NOT_FOUND", "this link doesn't exist");
-    const owner = await this.store.getIdempotency(`link:${linkId}`);
-    if (!owner) throw new EngineError("NOT_FOUND", "this link doesn't exist");
+  /**
+   * Someone opened a link: the checkout to send them to. `visitor` is the address they came from, for pacing.
+   * `chosenCents` is the amount a customer picked on a link that lets them choose.
+   */
+  async openLink(linkId: string, visitor: string, chosenCents?: number): Promise<{ checkout_url: string }> {
+    const first = await this.openableLink(linkId);
     this.limit(`link-visitor:${visitor}`, LINK_LIMITS.perVisitor);
-    let m = await this.merchant(owner.fingerprint);
-    const link = (m.links ?? []).find((l) => l.id === linkId);
-    if (!link || !link.active || m.pausedAt) throw new EngineError("NOT_FOUND", "this link is no longer active");
+    let amount = first.link.amountCents;
+    if (first.link.custom) {
+      const { minCents, maxCents } = first.link.custom;
+      if (chosenCents === undefined) throw new EngineError("INVALID_REQUEST", "choose an amount");
+      if (!Number.isSafeInteger(chosenCents) || chosenCents < minCents || chosenCents > maxCents) throw new EngineError("INVALID_REQUEST", `choose an amount from ${dollars(minCents)} to ${dollars(maxCents)}`);
+      amount = chosenCents;
+    }
     return this.oneAtATime(`link:${linkId}`, async () => {
-      m = await this.merchant(m.id);
-      const cur = (m.links ?? []).find((l) => l.id === linkId) as PaymentLink;
+      const { m, link: cur } = await this.openableLink(linkId);
       // An invoice reopens the checkout already made for it while that one can still be paid.
       if (cur.once && cur.open) {
         const prev = await this.store.getSession(cur.open.sessionId);
-        if (prev && ["paid", "converting", "forwarding", "settled", "held"].includes(prev.value.state)) throw new EngineError("SESSION_CLOSED", "this invoice is already paid");
+        if (prev && PAID_STATES.has(prev.value.state)) throw new EngineError("SESSION_CLOSED", "this invoice is already paid");
         if (prev && prev.value.state !== "expired" && prev.value.expiresAt > this.ports.clock.now()) return { checkout_url: this.sessionReply(prev.value, cur.open.token).checkout_url };
       }
+      // A limited link counts what's paid and what's still being paid, so it can never sell more than it has.
+      let tracked = cur.tracked;
+      let paid = cur.paid;
+      if (cur.maxPayments) {
+        const now = this.ports.clock.now();
+        const keep: string[] = [];
+        let done = 0;
+        for (const id of cur.tracked ?? []) {
+          const st = (await this.store.getSession(id))?.value;
+          if (!st) continue;
+          if (PAID_STATES.has(st.state)) done++;
+          if (PAID_STATES.has(st.state) || (st.state !== "expired" && st.expiresAt > now) || st.state === "confirming" || st.state === "underpaid") keep.push(id);
+        }
+        paid = done;
+        if (done >= cur.maxPayments) {
+          // Keep the count the dashboard shows, then say no.
+          if (cur.paid !== done) await this.store.putMerchant({ ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? { ...cur, paid: done, tracked: keep } : l)) });
+          throw new EngineError("SESSION_CLOSED", "this link has reached its limit");
+        }
+        if (keep.length >= cur.maxPayments) throw new EngineError("RATE_LIMITED", "every place is being paid for right now");
+        tracked = keep;
+      }
       this.limit(`link:${linkId}`, LINK_LIMITS.perLink);
-      const { s, tok } = await this.startSession(m, cur.amountCents, cur.reference, { linkId });
-      const next: PaymentLink = { ...cur, opened: cur.opened + 1, ...(cur.once ? { open: { sessionId: s.id, token: tok.token } } : {}) };
+      const { s, tok } = await this.startSession(m, amount, cur.reference, { linkId });
+      const next: PaymentLink = {
+        ...cur,
+        opened: cur.opened + 1,
+        ...(cur.once ? { open: { sessionId: s.id, token: tok.token } } : {}),
+        ...(cur.maxPayments ? { tracked: [...(tracked ?? []), s.id], paid } : {}),
+      };
       await this.store.putMerchant({ ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? next : l)) });
       return { checkout_url: this.sessionReply(s, tok.token).checkout_url };
     });
+  }
+
+  /**
+   * A sale at the till: a checkout for this amount, shown as a code on the shop's screen. Started by a signed-in
+   * team member (the dashboard checks their role), so no key is ever in the shop's browser.
+   */
+  async tillCheckout(merchantId: string, amountCents: number, note: string | undefined, takenBy: string): Promise<{ id: string; checkout_url: string; amountCents: number; saleCents: number; expiresAt: Date }> {
+    if (!Number.isSafeInteger(amountCents) || amountCents < MIN_CENTS || amountCents > MAX_CENTS) throw new EngineError("INVALID_REQUEST", `the amount is whole cents, from ${MIN_CENTS} to ${MAX_CENTS}`);
+    this.limit(`till:${merchantId}`, TILL_LIMIT);
+    const m = await this.merchant(merchantId);
+    if (m.pausedAt) throw new EngineError("INVALID_REQUEST", "this project is paused");
+    const clean = cleanLabel(note).replace(/[^A-Za-z0-9 _.:#/@+=,()-]/g, "").trim();
+    const stamp = this.ports.clock.now().toISOString().slice(0, 16).replace("T", " ");
+    const reference = (clean ? `Till: ${clean}` : `Till sale ${stamp}`).slice(0, 100);
+    checkReference(reference);
+    const { s, tok } = await this.startSession(m, amountCents, reference, { tillBy: takenBy.slice(0, 64) });
+    return { id: s.id, checkout_url: this.sessionReply(s, tok.token).checkout_url, amountCents: s.amountCents, saleCents: amountCents, expiresAt: s.expiresAt };
+  }
+
+  /** Where a till sale is, for the shop's screen. Another project's checkout is "not found". */
+  async tillStatus(merchantId: string, sessionId: string): Promise<{ state: "waiting" | "confirming" | "paid" | "short" | "expired" | "review"; amountCents: number; receivedCents?: number }> {
+    const st = typeof sessionId === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(sessionId) ? await this.store.getSession(sessionId) : null;
+    if (!st || st.value.merchantId !== merchantId || !st.value.tillBy) throw new EngineError("NOT_FOUND", "sale not found");
+    const s = st.value;
+    const state = PAID_STATES.has(s.state) ? (s.state === "held" ? "review" : "paid") : s.state === "confirming" ? "confirming" : s.state === "underpaid" ? "short" : s.state === "expired" ? "expired" : "waiting";
+    return { state, amountCents: s.amountCents, ...(s.receivedCents ? { receivedCents: s.receivedCents } : {}) };
   }
 
   private symbolOf(a: SettlementAddress): string {
@@ -1257,9 +1661,17 @@ export class RecievrEngine {
 
   private async view(s: Session): Promise<CheckoutView> {
     const m = (await this.store.getMerchant(s.merchantId)) as Merchant;
+    // A same-coin network (Bitcoin) is listed only when this shop can take it for this amount.
+    const now = this.ports.clock.now();
+    const testMode = this.cfg.sandbox && !this.cfg.livemode;
+    const coinReady = (c: ChainId) => {
+      const p = m.coinPayouts?.[c];
+      return !!p && (testMode || canForwardTo(p, now)) && s.amountCents >= SAME_COIN_MIN_CENTS && this.cfg.depositChains.includes(c) && this.cfg.nativeDepositChains.includes(c);
+    };
+    const offered = SAME_COIN_CHAINS.some((c) => !coinReady(c)) ? (m.settings?.networks ?? CHECKOUT_CHAINS).filter((c) => !SAME_COIN_CHAINS.includes(c) || coinReady(c)) : m.settings?.networks;
     const view: CheckoutView = {
       id: s.id,
-      merchant: { name: m.name, domain: m.domain, ...(m.settings?.networks ? { networks: m.settings.networks } : {}), ...(m.settings?.color ? { color: m.settings.color } : {}) },
+      merchant: { name: m.name, domain: m.domain, ...(offered ? { networks: [...offered] } : {}), ...(m.settings?.color ? { color: m.settings.color } : {}) },
       ...(this.cfg.siteUrl ? { poweredBy: `${this.cfg.siteUrl.replace(/\/+$/, "")}/?ref=${this.referralCode(m)}`, ...(m.receiptInvite !== false ? { receiptInvite: true } : {}) } : {}),
       reference: s.reference,
       amountCents: s.amountCents,
@@ -1313,8 +1725,12 @@ export class RecievrEngine {
     if (!c) throw new EngineError("INVALID_REQUEST", "unknown network");
     if (pick.mode === "wallet" && (!c.walletMode || !this.cfg.routers[pick.chain])) throw new EngineError("QUOTE_REFUSED", "Paying from a connected wallet isn't available on this network. Send to an address instead.");
     if (!isCheckoutChain(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This network isn't available for payments. Pick another one.");
+    // Never an address nothing watches: a payment there would arrive and never be credited.
+    if (pick.mode === "deposit" && !this.cfg.depositChains.includes(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This network isn't available right now. Try another one.");
+    if (pick.mode === "deposit" && pick.token === NATIVE && !this.cfg.nativeDepositChains.includes(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This coin can't be sent to an address on this network yet. Pick a dollar coin such as USDC or USDT instead.");
     const m = (await this.store.getMerchant(s.merchantId)) as Merchant;
     if (m.settings?.networks && !m.settings.networks.includes(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This shop doesn't take payments on this network. Pick another one.");
+    if (SAME_COIN_CHAINS.includes(pick.chain)) return this.quoteSameCoin(s, st.version, m, pick, now);
     // A wallet payment goes straight to the payout address in the customer's own transaction, so it waits out
     // a just-changed address exactly like a forwarder does. Paying to an address still works: that money is held.
     if (pick.mode === "wallet" && !canForwardTo(m.settlement, now)) throw new EngineError("QUOTE_REFUSED", "Paying from a connected wallet isn't available for this checkout right now. Send to an address instead.");
@@ -1392,6 +1808,126 @@ export class RecievrEngine {
       throw err;
     }
     return this.view(s);
+  }
+
+  /**
+   * Bitcoin and other same-coin networks: the customer sends the coin to a fresh address, and the business is
+   * paid in that coin at the address it gave for the network. Offered only when the server watches the network,
+   * the business's address is past its 24-hour hold, and two price sources agree.
+   */
+  private async quoteSameCoin(s: Session, version: number, m: Merchant, pick: { chain: ChainId; token: string; mode: PaymentMode }, now: Date): Promise<CheckoutView> {
+    const name = CHAINS[pick.chain].name;
+    if (pick.mode !== "deposit" || pick.token !== NATIVE) throw new EngineError("QUOTE_REFUSED", `On ${name}, send ${CHAINS[pick.chain].nativeSymbol} to the address shown.`);
+    if (!this.cfg.depositChains.includes(pick.chain) || !this.cfg.nativeDepositChains.includes(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This network isn't available right now. Try another one.");
+    const payout = m.coinPayouts?.[pick.chain];
+    const testMode = this.cfg.sandbox && !this.cfg.livemode;
+    if (!payout || (!testMode && !canForwardTo(payout, now))) throw new EngineError("QUOTE_REFUSED", `This shop can't take ${name} right now. Pick another network.`);
+    if (s.amountCents < SAME_COIN_MIN_CENTS) throw new EngineError("QUOTE_REFUSED", `${name} is for payments of $${SAME_COIN_MIN_CENTS / 100} or more. Pick another network for this one.`);
+    const token = findVerified(pick.chain, NATIVE);
+    const micro = this.ports.coinPrice ? await this.ports.coinPrice(CHAINS[pick.chain].nativeSymbol).catch(() => null) : null;
+    if (!token || !micro || micro <= 0n) throw new EngineError("QUOTE_REFUSED", "We couldn't get a price for that coin right now. Try another one.");
+    // Whole units of the coin's smallest part, rounded up so the business is never short.
+    const scale = 10n ** BigInt(token.decimals);
+    const num = BigInt(s.amountCents) * 10_000n * scale;
+    const payAmount = (num + micro - 1n) / micro;
+    const q: SessionQuote = { mode: "deposit", token, payAmount, minOut: payAmount, expiresAt: new Date(now.getTime() + this.cfg.depositQuoteSeconds * 1000) };
+    let address = s.quote?.mode === "deposit" && s.quote.token.chain === pick.chain ? s.quote.depositAddress : undefined;
+    if (!address) {
+      const fresh = await this.ports.deposits.allocate(pick.chain, s.id);
+      address = fresh.address;
+      s.depositIndex = fresh.derivationIndex;
+    }
+    delete s.tunnel;
+    const owner = await this.store.sessionIdBy("deposit", `${pick.chain}:${normalizeKey(pick.chain, address)}`);
+    if (owner && owner !== s.id) throw new EngineError("BUSY", "couldn't assign a fresh address; try again");
+    q.depositAddress = address;
+    q.uri = paymentUri({ token, to: address, amount: payAmount, label: m.name });
+    s.depositKey = `${pick.chain}:${normalizeKey(pick.chain, address)}`;
+    // The payout address is fixed now: a change made after this checkout started never redirects its money.
+    s.sameCoin = { chain: pick.chain, to: payout.address };
+    s.quote = q;
+    this.apply(s, "quote_issued");
+    try {
+      await this.store.saveSession(s, version, []);
+    } catch (err) {
+      if (err instanceof ConflictError) throw new EngineError("BUSY", "this checkout just changed; try again");
+      throw err;
+    }
+    return this.view(s);
+  }
+
+  /**
+   * Sets where a same-coin network's payments go. Checked like the main payout address: a valid address for the
+   * network, not a look-alike of one the business already uses, held for 24 hours, and announced by webhook.
+   */
+  async setCoinPayout(merchantId: string, chain: ChainId, address: string): Promise<SettlementAddress> {
+    if (!SAME_COIN_CHAINS.includes(chain)) throw new EngineError("INVALID_REQUEST", "this network is paid out in your main payout coin");
+    const m = await this.merchant(merchantId);
+    const current = m.coinPayouts?.[chain] ?? null;
+    const next = typeof address === "string" ? address.trim() : "";
+    const known = [m.settlement.address, ...Object.values(m.coinPayouts ?? {}).map((x) => (x as SettlementAddress).address)];
+    const issues = reviewSettlementChange(current, chain, next, known);
+    if (issues.includes("invalid")) throw new EngineError("INVALID_REQUEST", `that isn't a ${CHAINS[chain].name} address`);
+    if (issues.includes("same_as_current")) throw new EngineError("INVALID_REQUEST", "that's already your address");
+    if (issues.includes("lookalike_of_known")) throw new EngineError("INVALID_REQUEST", "that address looks like one you already use but isn't the same. Copy it again from your wallet");
+    const now = this.ports.clock.now();
+    const set: SettlementAddress = { chain, token: NATIVE, address: normalizeAddress(chain, next), confirmedAt: now };
+    await this.store.putMerchant({ ...m, coinPayouts: { ...(m.coinPayouts ?? {}), [chain]: set } });
+    await this.notify(m, "project.payout_address_changed", { chain, ...(current ? { previous_address: current.address } : {}), new_address: set.address, usable_from: settlementUnlocksAt(set).toISOString() });
+    return set;
+  }
+
+  /** Paid on a same-coin network: one transaction from the deposit address pays the business and Recievr's fee. */
+  private async startSweep(s: Session, q: SessionQuote): Promise<void> {
+    const conv = s.conversion as NonNullable<Session["conversion"]>;
+    const sc = s.sameCoin as NonNullable<Session["sameCoin"]>;
+    if (conv.hashes.length > 0) return;
+    if (!this.ports.signer.sweep) return void noteOnce(s, "payout waiting: this signer can't send on this network");
+    const feeTo = this.cfg.hotWallets[sc.chain];
+    if (!feeTo) return void noteOnce(s, `payout waiting: no company address on ${sc.chain}`);
+    if (!q.depositAddress || s.depositIndex === undefined) return void noteOnce(s, "payout waiting: no deposit address");
+    if (!sc.plan) {
+      // Every confirmed output on the address, as the watcher and the second data service report it, fixed now.
+      // Anything arriving later stays on the address for a person to look at; it is never added to a request the
+      // signer may already have signed.
+      const outs = s.deposits.filter((d) => d.canonical && d.succeeded && d.depth > 0 && d.token === NATIVE).map((d) => ({ txid: d.txHash, vout: d.logIndex, amount: d.amount }));
+      const sum = outs.reduce((t, i) => t + i.amount, 0n);
+      if (sum <= 0n) return;
+      const minFee = (BigInt(this.cfg.feeMinCents) * q.payAmount + BigInt(s.amountCents) - 1n) / BigInt(s.amountCents);
+      const pct = (sum * BigInt(this.cfg.feeBps)) / 10_000n;
+      const fee = pct > minFee ? pct : minFee;
+      const maxNet = (sum * BigInt(SAME_COIN_MAX_NETWORK_FEE_BPS)) / 10_000n;
+      if (fee + maxNet >= sum) return void noteOnce(s, "payout waiting: the payment is too small to pay out");
+      sc.plan = { inputs: outs, feeAmount: fee, maxNetworkFee: maxNet };
+    }
+    const { feeAmount, maxNetworkFee } = sc.plan;
+    const inputs = sc.plan.inputs.map((i) => ({ ...i, address: q.depositAddress as string, index: s.depositIndex as number }));
+    const total = inputs.reduce((t, i) => t + i.amount, 0n);
+    // An output in the plan that the network took back (a reorg) stops the payout for a person.
+    const live = new Set(s.deposits.filter((d) => d.canonical && d.succeeded && d.depth > 0).map((d) => `${d.txHash}:${d.logIndex}`));
+    if (inputs.some((i) => !live.has(`${i.txid}:${i.vout}`))) return void noteOnce(s, "payout waiting: a payment it would spend is no longer confirmed");
+    try {
+      const r = await this.ports.signer.sweep({ idempotencyKey: `sweep:${s.id}`, chain: sc.chain, inputs, to: sc.to, feeTo, feeAmount, maxNetworkFee });
+      if (r.networkFee > maxNetworkFee || r.merchantAmount + r.networkFee + feeAmount !== total) throw new Error("the signer's payout doesn't add up");
+      sc.sweep = { txHash: r.txHash, merchantAmount: r.merchantAmount, networkFee: r.networkFee, feeAmount };
+      conv.hashes.push(r.txHash);
+      this.apply(s, "conversion_started");
+    } catch (err) {
+      this.signerFailure(s, conv, err);
+    }
+  }
+
+  /** The payout counts once both data services show it at the network's confirmations. */
+  private async finishSweep(s: Session): Promise<void> {
+    const sc = s.sameCoin as NonNullable<Session["sameCoin"]>;
+    if (!sc.sweep || !this.ports.txDepth) return;
+    const d = await this.ports.txDepth(sc.chain, sc.sweep.txHash).catch(() => null);
+    if (!d || d.depth < confirmationsFor(sc.chain, s.amountCents)) return;
+    const conv = s.conversion as NonNullable<Session["conversion"]>;
+    conv.realizedOut = sc.sweep.merchantAmount;
+    if (this.apply(s, "conversion_done") && this.apply(s, "forward_confirmed")) {
+      this.emit(s, "payout.settled", { chain: sc.chain, to: sc.to, amount: sc.sweep.merchantAmount.toString(), fee: sc.sweep.feeAmount.toString(), network_fee: sc.sweep.networkFee.toString(), tx_hash: sc.sweep.txHash });
+    }
   }
 
   /**
@@ -1725,9 +2261,20 @@ export class RecievrEngine {
 
   /** A watcher saw a transfer into a deposit address. Unknown addresses are ignored. */
   async ingestDeposit(chainId: ChainId, address: string, t: DepositTransfer): Promise<boolean> {
+    // A transfer of nothing is never a payment: it is how address poisoning fills a history, and counting it would
+    // let a stranger lock a checkout ("a payment has been seen"). Coin dust worth less than its own spending fee too.
+    if (t.amount <= 0n) return false;
+    const min = MIN_COUNTED_COIN[chainId];
+    if (min !== undefined && t.token === NATIVE && t.amount < min) return false;
     const id = await this.store.sessionIdBy("deposit", `${chainId}:${normalizeKey(chainId, address)}`);
     if (!id) return false;
-    return (await this.mutate(id, (s) => upsert(s.deposits, t))) !== null;
+    return (
+      (await this.mutate(id, (s) => {
+        const known = s.deposits.some((x) => x.txHash.toLowerCase() === t.txHash.toLowerCase() && x.logIndex === t.logIndex);
+        if (!known && s.deposits.length >= MAX_TRANSFERS_PER_CHECKOUT) return void noteOnce(s, `more than ${MAX_TRANSFERS_PER_CHECKOUT} transfers to this address: later ones need a person`);
+        upsert(s.deposits, t);
+      })) !== null
+    );
   }
 
   /** A watcher saw a `Paid` log. Matched to a session by its reference; checked in full at evaluation. */
@@ -1836,7 +2383,10 @@ export class RecievrEngine {
       if (q.mode === "wallet") this.evaluateWallet(s, q, now, (await this.store.getMerchant(s.merchantId)) as Merchant);
       else await this.evaluateDeposits(s, q, now);
     }
-    if (q.mode === "deposit" && s.tunnel) {
+    if (q.mode === "deposit" && s.sameCoin) {
+      if (s.state === "paid") await this.startSweep(s, q);
+      if (s.state === "converting") await this.finishSweep(s);
+    } else if (q.mode === "deposit" && s.tunnel) {
       if (s.state === "paid") await this.startTunnel(s, q);
       if (s.state === "converting") this.finishTunnel(s);
     } else if (q.mode === "deposit") {
@@ -1891,8 +2441,11 @@ export class RecievrEngine {
 
   private async evaluateDeposits(s: Session, q: SessionQuote, now: Date): Promise<void> {
     const chainId = q.token.chain;
-    const senders = [...new Set(s.deposits.flatMap((d) => d.senders))];
-    const flagged = new Set<string>();
+    // A payment whose sender couldn't be found can't be screened: it stands for a flagged sender, so it is held
+    // for a person and never paid on. Its money is still counted and kept.
+    const deposits = s.deposits.map((d) => (d.senders.length ? d : { ...d, senders: [UNKNOWN_SENDER] }));
+    const senders = [...new Set(deposits.flatMap((d) => d.senders))].filter((a) => a !== UNKNOWN_SENDER);
+    const flagged = new Set<string>(deposits.some((d) => d.senders[0] === UNKNOWN_SENDER) ? [UNKNOWN_SENDER] : []);
     for (const a of senders) {
       const k = `${chainId}:${a}`;
       let hit = this.flaggedCache.get(k);
@@ -1914,7 +2467,7 @@ export class RecievrEngine {
     const hot = this.walletFor(chainId, s.vault);
     const r = evaluateDeposit(
       { chain: chainId, amountCents: s.amountCents, toleranceCents: toleranceFor(s.amountCents, this.cfg), expiresAt: q.expiresAt < s.expiresAt ? s.expiresAt : q.expiresAt, quote: { token: q.token.address, payAmount: q.payAmount, expiresAt: q.expiresAt } },
-      s.deposits,
+      deposits,
       now,
       { flaggedSenders: flagged, stableAtParity: (t) => onPeg.has(t), trusted: hot ? [hot] : [], dustCents: this.cfg.dustCents },
       s.state === "paid" ? "paid" : undefined,
@@ -2505,6 +3058,9 @@ export const SUBSCRIBABLE_EVENTS: readonly WebhookEventType[] = [
   "project.payout_destination_added",
   "project.api_key_created",
   "project.api_key_revoked",
+  "billing.invoice_sent",
+  "billing.invoice_paid",
+  "billing.invoice_overdue",
 ];
 
 /** Signs with the newest secret, and with the one before it for a day after a change. */
@@ -2517,6 +3073,9 @@ function webhookSignature(m: Merchant, body: string, now: Date): string {
   return `${first},v1=${signWebhook(old, body, t).split(",v1=")[1]}`;
 }
 
+function planEvent(plan: BillingPlan, inv: PlanInvoice): Record<string, unknown> {
+  return { plan_id: plan.id, invoice_number: inv.number, payment_link_id: inv.linkId, amount_cents: plan.amountCents, issued_at: inv.issuedAt.toISOString(), due_at: inv.dueAt.toISOString() };
+}
 /** The shape of a real event of each type, with made-up values that can't match a real order. */
 function sampleData(type: WebhookEventType): Record<string, unknown> {
   const session = { session_id: "sample_sess_0001", reference: "sample-order-0001", amount_cents: 4900 };
@@ -2554,6 +3113,10 @@ function sampleData(type: WebhookEventType): Record<string, unknown> {
       return { key_id: "sample000001", label: "Sample key", scopes: ["sessions:read"] };
     case "project.api_key_revoked":
       return { key_id: "sample000001", label: "Sample key" };
+    case "billing.invoice_sent":
+    case "billing.invoice_paid":
+    case "billing.invoice_overdue":
+      return { plan_id: "sample_plan_0001", invoice_number: 3, payment_link_id: "sample_plink_0001", amount_cents: 4900, issued_at: new Date(0).toISOString(), due_at: new Date(7 * 86_400_000).toISOString() };
     default:
       return {};
   }

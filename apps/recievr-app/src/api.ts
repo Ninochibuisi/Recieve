@@ -11,7 +11,7 @@ export class ApiError extends Error {
   }
 }
 
-export type Role = "owner" | "admin" | "developer" | "finance" | "viewer";
+export type Role = "owner" | "admin" | "developer" | "finance" | "viewer" | "cashier";
 export type Limits = { level: { tier: "starter" | "basic" | "verified" | "enhanced"; perCheckoutCents: number; monthlyCents: number } | null; usedCents: number; raise: { at: string; monthlyCents: number } | null };
 export type OrgRef = { id: string; name: string; mode: "test" | "live"; role: Role; review: ReviewStatus | null };
 export type ReviewStatus = "draft" | "submitted" | "approved" | "declined";
@@ -39,6 +39,7 @@ export type Project = {
   keyId: string;
   restrictedKeys: { keyId: string; label: string; scopes: string[]; revoked: boolean }[];
   settlement: { chain: string; chainName: string; symbol: string; address: string };
+  coinPayouts?: Record<string, { address: string; usableFrom: string } | null>;
   paused: boolean;
   useCase: UseCase | null;
   webhookCheckedAt: string | null;
@@ -50,7 +51,49 @@ export type Project = {
 export type AlertPrefs = { paid: boolean; attention: boolean; webhooks: boolean };
 export type ApiRequest = { id: string; at: string; method: string; path: string; status: number; ms: number; key: { kind: "secret" | "restricted"; keyId: string }; requestId: string };
 export type Delivery = { id: string; type: string; sessionId: string | null; createdAt: string; status: "pending" | "delivered" | "dead" | "skipped"; attempts: number; sample: boolean; nextAt: string | null; problem: string | null };
-export type PayLink = { id: string; url: string; amountCents: number; label: string; reference: string; once: boolean; active: boolean; createdAt: string; opened: number };
+export type PayLink = {
+  id: string;
+  url: string;
+  amountCents: number;
+  custom?: { minCents: number; maxCents: number };
+  items?: { label: string; quantity: number; unitCents: number }[];
+  expiresAt?: string;
+  maxPayments?: number;
+  paid?: number;
+  label: string;
+  reference: string;
+  once: boolean;
+  active: boolean;
+  createdAt: string;
+  opened: number;
+};
+export type Plan = {
+  id: string;
+  label: string;
+  amountCents: number;
+  every: "week" | "month";
+  customer: string;
+  dueDays: number;
+  nextAt: string;
+  active: boolean;
+  issued: number;
+  maxInvoices?: number;
+  invoices: { number: number; linkId: string; issuedAt: string; dueAt: string; state: "open" | "paid" | "overdue" }[];
+};
+export type NewPlan = { label: string; amountCents: number; every: "week" | "month"; customer: string; dueDays?: number; startAt?: string; maxInvoices?: number };
+export type TillSale = { id: string; checkout_url: string; amountCents: number; saleCents: number; expiresAt: string; merchantName: string };
+export type TillStatus = { state: "waiting" | "confirming" | "paid" | "short" | "expired" | "review"; amountCents: number; receivedCents?: number };
+export type NewLink = {
+  label: string;
+  once?: boolean;
+  amountCents?: number;
+  reference?: string;
+  custom?: { minCents: number; maxCents: number };
+  items?: { label: string; quantity: number; unitCents: number }[];
+  expiresAt?: string;
+  maxPayments?: number;
+  sendTo?: string;
+};
 export type UseCase = "store" | "invoices" | "subscriptions" | "donations" | "platform" | "custom";
 export type ProjectDetail = {
   project: Project;
@@ -232,7 +275,12 @@ export const api = {
   webhooks: (org: string, id: string) => call<{ deliveries: Delivery[] }>("GET", `/orgs/${org}/projects/${id}/webhooks`),
   resendWebhook: (org: string, id: string, event: string) => call<{ ok: true }>("POST", `/orgs/${org}/projects/${id}/webhooks/${event}/resend`),
   links: (org: string, id: string) => call<{ links: PayLink[] }>("GET", `/orgs/${org}/projects/${id}/links`),
-  makeLink: (org: string, id: string, l: { amountCents: number; label: string; reference?: string; once?: boolean }) => call<{ link: PayLink }>("POST", `/orgs/${org}/projects/${id}/links`, l),
+  makeLink: (org: string, id: string, l: NewLink) => call<{ link: PayLink; emailed?: { sent: boolean; error?: string } }>("POST", `/orgs/${org}/projects/${id}/links`, l),
+  plans: (org: string, id: string) => call<{ plans: Plan[] }>("GET", `/orgs/${org}/projects/${id}/plans`),
+  makePlan: (org: string, id: string, b: NewPlan) => call<{ plan: Plan }>("POST", `/orgs/${org}/projects/${id}/plans`, b),
+  cancelPlan: (org: string, id: string, plan: string) => call<{ plan: Plan }>("POST", `/orgs/${org}/projects/${id}/plans/${plan}/cancel`, {}),
+  tillStart: (org: string, id: string, b: { amountCents: number; note?: string }) => call<{ sale: TillSale }>("POST", `/orgs/${org}/projects/${id}/till`, b),
+  tillStatus: (org: string, id: string, sale: string) => call<{ sale: TillStatus }>("GET", `/orgs/${org}/projects/${id}/till/${sale}`),
   setLinkActive: (org: string, id: string, link: string, active: boolean) => call<{ link: PayLink }>("POST", `/orgs/${org}/projects/${id}/links/${link}/active`, { active }),
   saveSettings: (org: string, id: string, s: { networks?: string[]; checkoutMinutes?: number; color?: string; customerPaysFee?: boolean }) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/settings`, s),
 
@@ -254,6 +302,7 @@ export const api = {
   setUseCase: (org: string, id: string, useCase: UseCase) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/use-case`, { useCase }),
   setWebhook: (org: string, id: string, webhookUrl: string, proof: string) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/webhook`, { webhookUrl, proof }),
   testWebhook: (org: string, id: string) => call<{ delivered: boolean; status: number; problem: string | null; eventId: string; ms: number }>("POST", `/orgs/${org}/projects/${id}/webhook/test`),
+  setCoinPayout: (org: string, id: string, chain: string, address: string, proof: string) => call<Project>("POST", `/orgs/${org}/projects/${id}/coin-payout`, { chain, address, proof }),
   rotateKey: (org: string, id: string, proof: string) => call<{ apiKey: string }>("POST", `/orgs/${org}/projects/${id}/rotate-key`, { proof }),
   newRestrictedKey: (org: string, id: string, label: string, scopes: string[], proof: string) => call<{ key: string; key_id: string; scopes: string[] }>("POST", `/orgs/${org}/projects/${id}/restricted-keys`, { label, scopes, proof }),
   revokeRestrictedKey: (org: string, id: string, keyId: string, proof: string) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/restricted-keys/revoke`, { keyId, proof }),

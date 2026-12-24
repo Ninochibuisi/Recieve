@@ -6,6 +6,10 @@ import { GoLive } from "./golive";
 import { PaymentPage, Payments, PaymentTable } from "./payments";
 import { CustomerPage, Customers } from "./customers";
 import { Payouts } from "./payouts";
+import { PaymentLinks } from "./links";
+import { Till } from "./till";
+import { BillingPlans } from "./plans";
+import { CoinPayout } from "./coin-payout";
 import { checkoutSample, LANG_NAMES, LANGS, verifySample, type Lang } from "./samples";
 import { AuthenticatorCard, PasswordCard } from "./auth";
 import { live, site } from "./site";
@@ -20,6 +24,7 @@ const ROLE_WORDS: Record<Role, string> = {
   developer: "Developer",
   finance: "Finance",
   viewer: "Viewer",
+  cashier: "Cashier",
 };
 const ROLE_HELP: Record<Role, string> = {
   owner: "Everything, including other owners",
@@ -27,9 +32,10 @@ const ROLE_HELP: Record<Role, string> = {
   developer: "Projects and keys",
   finance: "Payouts, and approving other people's",
   viewer: "Can look, can't change anything",
+  cashier: "Takes payments at the till; can look, can't change anything",
 };
-const may = (role: Role, what: "projects" | "keys" | "members") =>
-  what === "members" ? role === "owner" || role === "admin" : role === "owner" || role === "admin" || role === "developer";
+const may = (role: Role, what: "projects" | "keys" | "members" | "addresses") =>
+  what === "members" || what === "addresses" ? role === "owner" || role === "admin" : role === "owner" || role === "admin" || role === "developer";
 
 /* ---------- navigation: a small hash router inside the dashboard ---------- */
 
@@ -692,7 +698,7 @@ function Team({ org, me }: { org: OrgRef; me: Me }) {
       setError(errText(e, fallback));
     }
   };
-  const roles: Role[] = org.role === "owner" ? ["owner", "admin", "developer", "finance", "viewer"] : ["admin", "developer", "finance", "viewer"];
+  const roles: Role[] = org.role === "owner" ? ["owner", "admin", "developer", "finance", "viewer", "cashier"] : ["admin", "developer", "finance", "viewer", "cashier"];
   return (
     <section className="stack">
       <div>
@@ -713,7 +719,7 @@ function Team({ org, me }: { org: OrgRef; me: Me }) {
             {manage && m.email !== me.email && (m.role !== "owner" || org.role === "owner") ? (
               <div className="row">
                 <select className="input input-sm" aria-label={`Role for ${m.email}`} value={m.role} onChange={(e) => void act((p) => api.setRole(org.id, m.id, e.target.value as Role, p), "Couldn't change the role.")}>
-                  {(m.role === "owner" || org.role === "owner" ? (["owner", "admin", "developer", "finance", "viewer"] as Role[]) : roles).map((r) => (
+                  {(m.role === "owner" || org.role === "owner" ? (["owner", "admin", "developer", "finance", "viewer", "cashier"] as Role[]) : roles).map((r) => (
                     <option key={r} value={r}>
                       {ROLE_WORDS[r]}
                     </option>
@@ -993,6 +999,7 @@ function ProjectPayments({ org, project }: { org: OrgRef; project: Project }) {
 const PROJECT_TABS = [
   { id: "payments", label: "Payments" },
   { id: "links", label: "Payment links" },
+  { id: "till", label: "Point of sale" },
   { id: "payouts", label: "Payouts" },
   { id: "developers", label: "Developers" },
   { id: "settings", label: "Settings" },
@@ -1018,7 +1025,8 @@ function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: string 
   const paid = d ? d.sessions.filter((s) => PAID.includes(s.state)) : [];
   const kind = live() ? "live" : "test";
   const canDevelop = may(org.role, "projects");
-  const tabs = PROJECT_TABS.filter((t) => t.id !== "settings" || canDevelop);
+  const canTake = ["owner", "admin", "finance", "cashier"].includes(org.role);
+  const tabs = PROJECT_TABS.filter((t) => (t.id !== "settings" || canDevelop) && (t.id !== "till" || canTake));
   const on = tabs.find((t) => t.id === tab)?.id ?? "payments";
   return (
     <section className="stack">
@@ -1068,10 +1076,16 @@ function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: string 
               <ProjectPayments org={org} project={project} />
             </div>
           </>
+        ) : on === "till" ? (
+          <Till org={org.id} project={project} />
         ) : on === "links" ? (
-          <PaymentLinks org={org.id} project={project} canMake={canDevelop} />
+          <>
+            <PaymentLinks org={org.id} project={project} canMake={canDevelop} />
+            <BillingPlans org={org.id} project={project} canMake={canDevelop} />
+          </>
         ) : on === "payouts" ? (
           <>
+            <CoinPayout org={org.id} project={project} canManage={may(org.role, "addresses")} onProject={setProject} />
             <div className="panel">
               <h2 className="h2">Held for payouts</h2>
               {d.balances.length === 0 ? (
@@ -1265,125 +1279,6 @@ function CheckoutSettings({ org, project, networks, onProject }: { org: string; 
 }
 
 /** Links to share for a fixed amount, and invoices for one payment. */
-function PaymentLinks({ org, project, canMake }: { org: string; project: Project; canMake: boolean }) {
-  const [links, setLinks] = useState<PayLink[] | null>(null);
-  const [making, setMaking] = useState(false);
-  const [once, setOnce] = useState(false);
-  const [label, setLabel] = useState("");
-  const [amount, setAmount] = useState("");
-  const [reference, setReference] = useState("");
-  const [busy, setBusy] = useState<string>("");
-  const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState<string>("");
-  const load = useCallback(() => void api.links(org, project.id).then((r) => setLinks(r.links), (e) => setError(errText(e, "Couldn't load your links."))), [org, project.id]);
-  useEffect(load, [load]);
-  const make = async () => {
-    const dollars = Number(amount.replace(/[$,\s]/g, ""));
-    if (!Number.isFinite(dollars) || dollars < 1) return setError("Enter an amount of at least $1.");
-    setBusy("make");
-    setError(null);
-    try {
-      await api.makeLink(org, project.id, { amountCents: Math.round(dollars * 100), label: label.trim(), ...(reference.trim() ? { reference: reference.trim() } : {}), once });
-      setMaking(false);
-      setLabel("");
-      setAmount("");
-      setReference("");
-      load();
-    } catch (e) {
-      setError(errText(e, "Couldn't make the link."));
-    } finally {
-      setBusy("");
-    }
-  };
-  const toggle = async (l: PayLink) => {
-    setBusy(l.id);
-    try {
-      await api.setLinkActive(org, project.id, l.id, !l.active);
-      load();
-    } catch (e) {
-      setError(errText(e, "Couldn't change the link."));
-    } finally {
-      setBusy("");
-    }
-  };
-  const copy = (l: PayLink) => void navigator.clipboard?.writeText(l.url).then(() => (setCopied(l.id), setTimeout(() => setCopied(""), 2000)));
-  if (links === null) return error ? <Problem error={error} /> : null;
-  return (
-    <div className="panel stack">
-      <div className="row between">
-        <h2 className="h2">Payment links</h2>
-        {canMake && !making ? (
-          <Button onClick={() => setMaking(true)}>New link</Button>
-        ) : null}
-      </div>
-      {making ? (
-        <form
-          className="stack"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void make();
-          }}
-        >
-          <div className="seg" role="radiogroup" aria-label="Kind">
-            <button type="button" role="radio" aria-checked={!once} className={once ? "seg-b" : "seg-b on"} onClick={() => setOnce(false)}>
-              Payment link
-            </button>
-            <button type="button" role="radio" aria-checked={once} className={once ? "seg-b on" : "seg-b"} onClick={() => setOnce(true)}>
-              Invoice
-            </button>
-          </div>
-          <p className="muted small">{once ? "Paid once. Send it to one customer." : "Share anywhere. Every visitor pays separately."}</p>
-          <Field label={once ? "What it's for" : "What they're paying for"}>{(id, d) => <input id={id} aria-describedby={d} className="input" required maxLength={120} value={label} onChange={(e) => setLabel(e.target.value)} />}</Field>
-          <div className="row">
-            <Field label="Amount, dollars">{(id, d) => <input id={id} aria-describedby={d} className="input" inputMode="decimal" required value={amount} onChange={(e) => setAmount(e.target.value)} />}</Field>
-            {once ? <Field label="Invoice number">{(id, d) => <input id={id} aria-describedby={d} className="input" maxLength={100} value={reference} onChange={(e) => setReference(e.target.value)} />}</Field> : null}
-          </div>
-          <div className="row">
-            <Button kind="ink" type="submit" busy={busy === "make"}>
-              {once ? "Make invoice" : "Make link"}
-            </Button>
-            <Button type="button" onClick={() => setMaking(false)}>
-              Cancel
-            </Button>
-          </div>
-        </form>
-      ) : null}
-      <Problem error={error} />
-      {links.length ? (
-        <ul className="rows">
-          {links.map((l) => (
-            <li key={l.id} className="row between">
-              <div className="grow">
-                <p className="strong">
-                  {l.label} <span className="muted">· {usd(l.amountCents)}</span>
-                </p>
-                <p className="muted small">
-                  {l.once ? "Invoice" : "Payment link"} · opened {l.opened} {l.opened === 1 ? "time" : "times"}
-                  {l.active ? "" : " · off"}
-                </p>
-              </div>
-              <div className="row">
-                {l.active ? (
-                  <Button kind="soft" className="btn-sm" onClick={() => copy(l)}>
-                    {copied === l.id ? "Copied" : "Copy link"}
-                  </Button>
-                ) : null}
-                {canMake ? (
-                  <Button kind="ghost" className="btn-sm" busy={busy === l.id} onClick={() => void toggle(l)}>
-                    {l.active ? "Turn off" : "Turn on"}
-                  </Button>
-                ) : null}
-              </div>
-            </li>
-          ))}
-        </ul>
-      ) : !making ? (
-        <p className="muted small">No links yet.</p>
-      ) : null}
-    </div>
-  );
-}
-
 const DELIVERY: Record<Delivery["status"], { label: string; tone: string }> = {
   delivered: { label: "Delivered", tone: "ok" },
   pending: { label: "Retrying", tone: "wait" },
@@ -1573,6 +1468,14 @@ const EVENT_GROUPS: { title: string; events: { id: string; label: string }[] }[]
       { id: "project.payout_destination_added", label: "Payout address added" },
       { id: "project.api_key_created", label: "Limited key made" },
       { id: "project.api_key_revoked", label: "Limited key turned off" },
+    ],
+  },
+  {
+    title: "Billing plans",
+    events: [
+      { id: "billing.invoice_sent", label: "Invoice sent" },
+      { id: "billing.invoice_paid", label: "Invoice paid" },
+      { id: "billing.invoice_overdue", label: "Invoice overdue" },
     ],
   },
 ];

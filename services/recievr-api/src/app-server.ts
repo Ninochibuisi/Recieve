@@ -18,9 +18,9 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { API_SCOPES, BoundedMap, CHAINS, SETTLEMENT_ASSETS, TX_EXPLORERS, findVerified, isCheckoutChain, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
+import { API_SCOPES, BoundedMap, CHAINS, RECEIVING_CHAINS, SAME_COIN_CHAINS, SETTLEMENT_ASSETS, settlementUnlocksAt, TX_EXPLORERS, findVerified, isCheckoutChain, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
 import { alertsOf, type AlertPrefs } from "./merchant-alerts.js";
-import { EngineError, SUBSCRIBABLE_EVENTS, USE_CASES, refundedCents, type Refund, type Merchant, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
+import { EngineError, SUBSCRIBABLE_EVENTS, USE_CASES, refundedCents, type Refund, type Merchant, type PaymentLink, type LinkItem, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { LIMITS, ROLES, VOLUMES, isNo, levelLimits, type Accounts, type Action, type No, type Review } from "./accounts.js";
 import { SHIELD, type Shield, type ShieldVerdict } from "./shield.js";
@@ -97,6 +97,11 @@ function projectView(m: Merchant) {
     keyId: m.apiKey.keyId,
     restrictedKeys: (m.restrictedKeys ?? []).map((k) => ({ keyId: k.keyId, label: k.label, scopes: k.scopes, revoked: !!k.revokedAt })),
     settlement: { chain: m.settlement.chain, chainName: CHAINS[m.settlement.chain].name, symbol: symbolOf(m.settlement.chain, m.settlement.token), address: m.settlement.address },
+    // Networks paid out in their own coin: the address, and when it can first be paid (24 hours after it is set).
+    coinPayouts: Object.fromEntries(SAME_COIN_CHAINS.map((c) => {
+      const a = m.coinPayouts?.[c];
+      return [c, a ? { address: a.address, usableFrom: settlementUnlocksAt(a).toISOString() } : null];
+    })),
     paused: !!m.pausedAt,
     useCase: m.useCase ?? null,
     webhookCheckedAt: m.webhookCheckedAt ?? null,
@@ -462,7 +467,8 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     return { org: { id: r.org.id, name: r.org.name, mode: r.org.mode }, role: r.role };
   });
 
-  app.get("/app/api/options", async () => ({ mode: A.mode, otherDashboard: deps.otherDashboard ?? null, testMode: !!deps.testLink?.url, volumes: VOLUMES, publicUrl: deps.publicUrl ?? null, settlement: SETTLEMENT_ASSETS.map((a) => ({ chain: a.chain, chainName: CHAINS[a.chain].name, symbol: a.symbol })), networks: (Object.keys(CHAINS) as ChainId[]).filter((c) => isCheckoutChain(c)).map((c) => ({ id: c, name: CHAINS[c].name })) }));
+  app.get("/app/api/options", async () => ({ mode: A.mode, otherDashboard: deps.otherDashboard ?? null, testMode: !!deps.testLink?.url, volumes: VOLUMES, publicUrl: deps.publicUrl ?? null, settlement: SETTLEMENT_ASSETS.map((a) => ({ chain: a.chain, chainName: CHAINS[a.chain].name, symbol: a.symbol })), // Only networks payments can be received on: a merchant is never offered one no customer could pay on.
+    networks: RECEIVING_CHAINS.map((c) => ({ id: c, name: CHAINS[c].name })) }));
 
   /* ----- an organisation ----- */
 
@@ -770,25 +776,125 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
   });
 
   /* ----- payment links and invoices ----- */
-  const linkView = (l: { id: string; amountCents: number; label: string; reference: string; once: boolean; active: boolean; createdAt: Date; opened: number }) => ({
+  const linkView = (l: PaymentLink) => ({
     ...l,
-    url: `${(deps.publicUrl ?? "").replace(/\/+$/, "")}/l/${l.id}`,
+    url: `${(deps.publicUrl ?? "").replace(/[/]+$/, "")}/l/${l.id}`,
   });
   app.get("/app/api/orgs/:org/projects/:id/links", { schema: projParams }, async (req) => {
     const g = await project(req, "view");
     return { links: (await deps.engine.links(g.merchant.id)).map(linkView) };
   });
+  const CENTS = { type: "integer", minimum: 1, maximum: 100_000_000 };
   app.post(
     "/app/api/orgs/:org/projects/:id/links",
-    { schema: { ...projParams, body: obj({ amountCents: { type: "integer", minimum: 100, maximum: 100_000_000 }, label: { type: "string", minLength: 1, maxLength: 120 }, reference: { type: "string", maxLength: 100 }, once: { type: "boolean" } }, ["amountCents", "label"]) } },
+    {
+      schema: {
+        ...projParams,
+        body: obj(
+          {
+            amountCents: { type: "integer", minimum: 0, maximum: 100_000_000 },
+            label: { type: "string", minLength: 1, maxLength: 120 },
+            reference: { type: "string", maxLength: 100 },
+            once: { type: "boolean" },
+            custom: obj({ minCents: CENTS, maxCents: CENTS }, ["minCents", "maxCents"]),
+            items: { type: "array", maxItems: 20, items: obj({ label: { type: "string", minLength: 1, maxLength: 120 }, quantity: { type: "integer", minimum: 1, maximum: 10_000 }, unitCents: CENTS }, ["label", "quantity", "unitCents"]) },
+            expiresAt: { type: "string", format: "date-time", maxLength: 40 },
+            maxPayments: { type: "integer", minimum: 1, maximum: 500 },
+            sendTo: EMAIL,
+          },
+          ["label"],
+        ),
+      },
+    },
     async (req, reply) => {
       const g = await project(req, "projects.develop");
-      const b = req.body as { amountCents: number; label: string; reference?: string; once?: boolean };
-      const l = await deps.engine.createLink(g.merchant.id, { amountCents: b.amountCents, label: b.label, ...(b.reference ? { reference: b.reference } : {}), ...(b.once ? { once: true } : {}) });
+      const b = req.body as { amountCents?: number; label: string; reference?: string; once?: boolean; custom?: { minCents: number; maxCents: number }; items?: LinkItem[]; expiresAt?: string; maxPayments?: number; sendTo?: string };
+      if (b.sendTo && !b.once) return reply.code(400).send({ error: { code: "INVALID_REQUEST", message: "Only an invoice can be emailed." } });
+      const l = await deps.engine.createLink(g.merchant.id, {
+        label: b.label,
+        ...(b.amountCents ? { amountCents: b.amountCents } : {}),
+        ...(b.reference ? { reference: b.reference } : {}),
+        ...(b.once ? { once: true } : {}),
+        ...(b.custom ? { custom: b.custom } : {}),
+        ...(b.items?.length ? { items: b.items } : {}),
+        ...(b.expiresAt ? { expiresAt: new Date(b.expiresAt) } : {}),
+        ...(b.maxPayments ? { maxPayments: b.maxPayments } : {}),
+      });
       await audit(req, g.account.id, g.org.id, b.once ? "invoice made" : "payment link made", `${g.merchant.id} ${l.id}`);
-      return reply.code(201).send({ link: linkView(l) });
+      const view = linkView(l);
+      let emailed: { sent: boolean; error?: string } | undefined;
+      if (b.sendTo) {
+        emailed = await A.mailInvoice(g.org.id, { to: b.sendTo, merchantName: g.merchant.name, domain: g.merchant.domain, label: l.label, reference: l.reference, totalCents: l.amountCents, ...(l.items ? { items: l.items } : {}), url: view.url, ...(l.expiresAt ? { expiresAt: l.expiresAt } : {}) });
+        if (emailed.sent) await audit(req, g.account.id, g.org.id, "invoice emailed", `${g.merchant.id} ${l.id}`);
+      }
+      return reply.code(201).send({ link: view, ...(emailed ? { emailed } : {}) });
     },
   );
+  /* ----- billing plans: an invoice emailed every week or month ----- */
+  app.get("/app/api/orgs/:org/projects/:id/plans", { schema: projParams }, async (req) => {
+    const g = await project(req, "view");
+    return { plans: await deps.engine.plans(g.merchant.id) };
+  });
+  app.post(
+    "/app/api/orgs/:org/projects/:id/plans",
+    {
+      schema: {
+        ...projParams,
+        body: obj(
+          {
+            label: { type: "string", minLength: 1, maxLength: 120 },
+            amountCents: { type: "integer", minimum: 100, maximum: 100_000_000 },
+            items: { type: "array", maxItems: 20, items: obj({ label: { type: "string", minLength: 1, maxLength: 120 }, quantity: { type: "integer", minimum: 1, maximum: 10_000 }, unitCents: { type: "integer", minimum: 1, maximum: 100_000_000 } }, ["label", "quantity", "unitCents"]) },
+            every: { type: "string", enum: ["week", "month"] },
+            customer: EMAIL,
+            dueDays: { type: "integer", minimum: 1, maximum: 60 },
+            startAt: { type: "string", format: "date-time" },
+            maxInvoices: { type: "integer", minimum: 1, maximum: 520 },
+          },
+          ["label", "every", "customer"],
+        ),
+      },
+    },
+    async (req, reply) => {
+      // Making a plan sets up invoices to an outside address on a schedule: the same people who make links.
+      const g = await project(req, "projects.develop");
+      const b = req.body as { label: string; amountCents?: number; items?: LinkItem[]; every: "week" | "month"; customer: string; dueDays?: number; startAt?: string; maxInvoices?: number };
+      const plan = await deps.engine.createPlan(g.merchant.id, {
+        label: b.label,
+        every: b.every,
+        customer: b.customer,
+        ...(b.items?.length ? { items: b.items } : { amountCents: b.amountCents as number }),
+        ...(b.dueDays ? { dueDays: b.dueDays } : {}),
+        ...(b.startAt ? { startAt: new Date(b.startAt) } : {}),
+        ...(b.maxInvoices ? { maxInvoices: b.maxInvoices } : {}),
+      });
+      await audit(req, g.account.id, g.org.id, "billing plan made", `${g.merchant.id} ${plan.id}`);
+      return reply.code(201).send({ plan });
+    },
+  );
+  app.post("/app/api/orgs/:org/projects/:id/plans/:plan/cancel", { schema: { params: obj({ org: ID, id: ID, plan: { type: "string", maxLength: 80 } }, ["org", "id", "plan"]) } }, async (req) => {
+    const g = await project(req, "projects.develop");
+    const plan = await deps.engine.cancelPlan(g.merchant.id, (req.params as { plan: string }).plan);
+    await audit(req, g.account.id, g.org.id, "billing plan stopped", `${g.merchant.id} ${plan.id}`);
+    return { plan };
+  });
+
+  /* ----- the till: a sale shown as a code on the shop's screen ----- */
+  app.post(
+    "/app/api/orgs/:org/projects/:id/till",
+    { schema: { ...projParams, body: obj({ amountCents: { type: "integer", minimum: 100, maximum: 100_000_000 }, note: { type: "string", maxLength: 60 } }, ["amountCents"]) } },
+    async (req, reply) => {
+      const g = await project(req, "payments.take");
+      const b = req.body as { amountCents: number; note?: string };
+      const sale = await deps.engine.tillCheckout(g.merchant.id, b.amountCents, b.note, g.account.id);
+      await audit(req, g.account.id, g.org.id, "till sale started", `${g.merchant.id} ${sale.id}`);
+      return reply.code(201).send({ sale: { ...sale, merchantName: g.merchant.name } });
+    },
+  );
+  app.get("/app/api/orgs/:org/projects/:id/till/:sale", { schema: { params: obj({ org: ID, id: ID, sale: { type: "string", maxLength: 80 } }, ["org", "id", "sale"]) } }, async (req) => {
+    const g = await project(req, "payments.take");
+    return { sale: await deps.engine.tillStatus(g.merchant.id, (req.params as { sale: string }).sale) };
+  });
   app.post("/app/api/orgs/:org/projects/:id/links/:link/active", { schema: { params: obj({ org: ID, id: ID, link: { type: "string", maxLength: 80 } }, ["org", "id", "link"]), body: obj({ active: { type: "boolean" } }, ["active"]) } }, async (req) => {
     const g = await project(req, "projects.develop");
     const l = await deps.engine.setLinkActive(g.merchant.id, (req.params as { link: string }).link, (req.body as { active: boolean }).active);
@@ -898,6 +1004,15 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     const m = await deps.engine.changeSettlement(g.merchant.id, (req.body as { address: string }).address);
     await audit(req, g.account.id, g.org.id, "settlement address changed", `${g.merchant.id}: ${m.settlement.address}`);
     return projectView(m);
+  });
+
+  // Where Bitcoin payments are paid out, in Bitcoin. Same checks and the same 24 hour hold as the main payout address.
+  app.post("/app/api/orgs/:org/projects/:id/coin-payout", { schema: { ...projParams, body: obj({ chain: { type: "string", enum: [...SAME_COIN_CHAINS] }, address: { type: "string", minLength: 14, maxLength: 100 }, proof: PROOF }, ["chain", "address", "proof"]) } }, async (req) => {
+    const g = await project(req, "addresses.manage");
+    const b = req.body as { chain: ChainId; address: string };
+    const set = await deps.engine.setCoinPayout(g.merchant.id, b.chain, b.address);
+    await audit(req, g.account.id, g.org.id, "coin payout address changed", `${g.merchant.id}: ${b.chain} ${set.address}`);
+    return projectView(await deps.engine.merchant(g.merchant.id));
   });
 
   app.post("/app/api/orgs/:org/projects/:id/destinations", { schema: { ...projParams, body: obj({ chain: { type: "string", enum: Object.keys(CHAINS) }, symbol: { type: "string", enum: ["USDC", "USDT"] }, address: { type: "string", maxLength: 100 }, label: { type: "string", maxLength: 60 }, proof: PROOF }, ["chain", "symbol", "address", "proof"]) } }, async (req) => {

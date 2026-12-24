@@ -613,3 +613,26 @@ test("business reviews: owners see what was sent and decide with a passkey touch
   const s = await sandbox.enroll();
   assert.equal((await sandbox.get("/admin/api/reviews", s.cookie)).json().on, false);
 });
+
+test("the signer client's Bitcoin payout: amounts read exactly, nothing malformed accepted, 202 is waiting", async () => {
+  let answer: [number, unknown] = [200, {}];
+  const bodies: string[] = [];
+  const fetchImpl = (async (url: string, init: RequestInit) => {
+    bodies.push(`${new URL(url).pathname} ${String(init.body)}`);
+    return new Response(JSON.stringify(answer[1]), { status: answer[0], headers: { "content-type": "application/json" } });
+  }) as unknown as typeof fetch;
+  const s = new HttpSigner("https://signer.internal:8443", "k".repeat(32), fetchImpl);
+  const { isSignerPending } = await import("@recievr/core");
+  const req = { idempotencyKey: "sweep:sess_abc123", chain: "bitcoin" as const, inputs: [{ txid: "ab".repeat(32), vout: 1, amount: 100_000n, address: "bc1qx", index: 4 }], to: "bc1qshop", feeTo: "bc1qfee", feeAmount: 1_000n, maxNetworkFee: 10_000n };
+  answer = [200, { txHash: "cd".repeat(32), merchantAmount: "97000", networkFee: "2000" }];
+  assert.deepEqual(await s.sweep(req), { txHash: "cd".repeat(32), merchantAmount: 97_000n, networkFee: 2_000n });
+  assert.match(bodies.at(-1)!, /^\/v1\/sweep .*"amount":"100000".*"feeAmount":"1000","maxNetworkFee":"10000"/);
+  for (const bad of [{ txHash: "0x" + "cd".repeat(32), merchantAmount: "1", networkFee: "1" }, { txHash: "cd".repeat(32), merchantAmount: 97000, networkFee: "2000" }, { txHash: "cd".repeat(32), merchantAmount: "-5", networkFee: "2000" }, { txHash: "cd".repeat(32), merchantAmount: "1e9", networkFee: "2000" }]) {
+    answer = [200, bad];
+    await assert.rejects(s.sweep(req), /malformed|no valid/);
+  }
+  answer = [202, { pending: "fees", reason: "network fees are high right now" }];
+  await assert.rejects(s.sweep(req), (e: unknown) => isSignerPending(e));
+  answer = [400, { error: "output isn't what the request says" }];
+  await assert.rejects(s.sweep(req), /isn't what the request says/);
+});

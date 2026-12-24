@@ -4,7 +4,7 @@
  * and confirmation depths are the real core functions; prices and the chain
  * itself are simulated, and the chain runs faster than real life.
  */
-import { CHAINS, CHAIN_IDS, FEE_LEVEL, NATIVE, isCheckoutChain, VERIFIED_TOKENS, confirmationsFor, etaSeconds, settlementAsset, type Token } from "@recievr/core/catalog";
+import { CHAINS, CHAIN_IDS, FEE_LEVEL, NATIVE, RECEIVING_CHAINS, SAME_COIN_CHAINS, isCheckoutChain, VERIFIED_TOKENS, confirmationsFor, etaSeconds, settlementAsset, type Token } from "@recievr/core/catalog";
 import { rejectionMessage } from "@recievr/core/policy";
 import { buildQuote, requiredSettlement } from "@recievr/core/quote";
 import { paymentUri } from "@recievr/core/uri";
@@ -37,7 +37,9 @@ const toOption = (t: Token): PayOption => ({
 const SYMBOL_ORDER = ["USDC", "USDT", "ETH", "BTC", "SOL", "BNB", "TRX", "POL", "AVAX", "LTC", "DOGE"];
 const symRank = (s: string) => (SYMBOL_ORDER.includes(s) ? SYMBOL_ORDER.indexOf(s) : 99);
 const CHAIN_ORDER = ["arbitrum", "base", "ethereum", "solana", "bitcoin", "tron", "bsc", "polygon", "optimism", "avalanche", "litecoin", "dogecoin", "unichain"];
-const OPTIONS = VERIFIED_TOKENS.filter((t) => isCheckoutChain(t.chain) && (t.class !== "major" || DEMO_USD[t.symbol] !== undefined))
+/** Only what a real checkout can offer: networks with a deposit watcher, and on Bitcoin only the coin itself. */
+const receivable = (t: Token) => (RECEIVING_CHAINS.includes(t.chain) ? true : SAME_COIN_CHAINS.includes(t.chain) && t.address === NATIVE);
+const OPTIONS = VERIFIED_TOKENS.filter((t) => isCheckoutChain(t.chain) && receivable(t) && (t.class !== "major" || DEMO_USD[t.symbol] !== undefined))
   .slice()
   .sort(
     (a, b) =>
@@ -77,7 +79,7 @@ export function demoApi(sessionId: string, opts: { testMode?: boolean } = {}): C
     settlement: { symbol: settlement.symbol, chainName: CHAINS[settlement.chain].name },
     networks: CHAIN_IDS.slice()
       .sort((a, b) => CHAIN_ORDER.indexOf(a) - CHAIN_ORDER.indexOf(b))
-      .filter((id) => isCheckoutChain(id))
+      .filter((id) => isCheckoutChain(id) && OPTIONS.some((o) => o.chain === id))
       .map((id) => ({ id, name: CHAINS[id].name, walletMode: CHAINS[id].walletMode, fee: FEE_LEVEL[id], etaSeconds: etaSeconds(id, confirmationsFor(id, 12_900)) })),
     options: OPTIONS,
     returnUrl: "/demo-store.html",

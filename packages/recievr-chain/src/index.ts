@@ -8,6 +8,7 @@ export * from "./routes.js";
 export * from "./screening.js";
 export * from "./derive.js";
 export * from "./watcher.js";
+export * from "./native-watcher.js";
 export * from "./holdings.js";
 export * from "./witness.js";
 
@@ -27,3 +28,4 @@ export function defaultRpcs(endpoints = DEFAULT_ENDPOINTS): Partial<Record<Chain
 export * from "./swap.js";
 export * from "./tunnel.js";
 export * from "./treasury.js";
+export * from "./utxo-watcher.js";

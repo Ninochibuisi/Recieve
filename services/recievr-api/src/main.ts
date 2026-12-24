@@ -7,14 +7,15 @@ import { mkdir } from "node:fs/promises";
 import { parseBackupKeys } from "./backup.js";
 import { newestBackup, runBackup } from "./backup-schedule.js";
 import { randomBytes } from "node:crypto";
-import { CHAINS, FailureGuard, FallbackFailureStore, NATIVE, SIGN_IN_RULES, VERIFIED_TOKENS, type ChainId, type Token, type WebhookEventType } from "@recievr/core";
-import { CatalogScreening, JsonRpc, tokenHoldings, DEFAULT_ENDPOINTS, LivePrices, OnChainRoutes, ChainWatcher, RouterWatcher, XpubAddresses, buildFlushTx, buildSwap, buildWalletTx, defaultRpcs, forwarderAddress, quoteExactIn, transfersInTx, treasuryProblems, WitnessGate, witnessedTransfersInTx } from "@recievr/chain";
+import { CHAINS, FailureGuard, FallbackFailureStore, NATIVE, RECEIVING_CHAINS, SIGN_IN_RULES, VERIFIED_TOKENS, type ChainId, type Token, type WebhookEventType } from "@recievr/core";
+import { CatalogScreening, Esplora, JsonRpc, UtxoWatcher, tokenHoldings, DEFAULT_ENDPOINTS, LivePrices, OnChainRoutes, ChainWatcher, NativeWatcher, RouterWatcher, XpubAddresses, buildFlushTx, buildSwap, buildWalletTx, defaultRpcs, forwarderAddress, quoteExactIn, transfersInTx, treasuryProblems, WitnessGate, witnessedTransfersInTx } from "@recievr/chain";
 import { Outflows, PayoutService, Reconciler, RecievrEngine, RevenueService, SqlRevenueStore, SandboxChain, SandboxSimulator, confirmOutgoing as confirmSession, sandboxScreening, sandboxTokens, guardSigner, type TransactionReader } from "@recievr/engine";
 import { BlocklistScreening, HttpSigner, RefusingSigner, dnsResolver, httpsWebhooks, signerFetch } from "./adapters.js";
 import { openRuntime, withMigrationLock } from "./runtime.js";
 import { SHIELD, Shield } from "./shield.js";
 import { Alarms, observeSigner } from "./alarms.js";
 import { PgLeader, soleLeader } from "./leader.js";
+import { runBillingJob } from "./billing.js";
 import { buildAdminServer } from "./admin-server.js";
 import { buildAppServer } from "./app-server.js";
 import { Accounts, AccountStore } from "./accounts.js";
@@ -170,7 +171,52 @@ async function main() {
       return rpcs[chain] && CHAINS[chain].family === "evm" ? readOurTx(chain, hash) : null;
     },
   };
-  const evmReceiving = ([...new Set([...Object.keys(cfg.xpubs), ...Object.keys(cfg.tunnels)])] as ChainId[]).filter((c) => CHAINS[c].family === "evm" && rpcs[c] && (cfg.hotWallets[c] || cfg.tunnels[c]));
+  const evmReceiving = ([...new Set([...Object.keys(cfg.xpubs), ...Object.keys(cfg.tunnels)])] as ChainId[]).filter((c) => RECEIVING_CHAINS.includes(c) && rpcs[c] && (cfg.hotWallets[c] || cfg.tunnels[c]));
+  /*
+   * A network's own coin goes to an ordinary deposit address (never a forwarder), read by balance. That needs an
+   * xpub and a company wallet on the network, private watching off, and nodes that answer for recent blocks:
+   * each is checked here, and a network that fails one takes tokens only.
+   */
+  const nativeReceiving: ChainId[] = [];
+  if (cfg.nativeCoins && !sandboxChain) {
+    if (cfg.privateWatch) console.warn("[recievr] native coins are off: they need RECIEVR_PRIVATE_WATCH=0 (run your own nodes for privacy)");
+    else
+      for (const c of evmReceiving) {
+        if (!cfg.xpubs[c] || !cfg.hotWallets[c]) continue;
+        try {
+          const head = Number(BigInt(await rpcs[c]!.call<string>("eth_blockNumber", [])));
+          await rpcs[c]!.call<string>("eth_getBalance", [cfg.hotWallets[c], `0x${Math.max(0, head - Math.min(1_900, CHAINS[c].confirmations * 2 + 50)).toString(16)}`]);
+          nativeReceiving.push(c);
+        } catch (err) {
+          console.warn(`[recievr] ${c}: native coins are off: the nodes don't answer for recent blocks (${(err as Error).message})`);
+        }
+      }
+  }
+  /*
+   * Bitcoin: paid to a fresh address from the signer's Bitcoin xpub, read from two independent data services that
+   * must agree, and paid out to the business in the same coin. Needs both services to answer now.
+   */
+  let bitcoinWatcher: UtxoWatcher | null = null;
+  if (!sandboxChain && cfg.xpubs.bitcoin && cfg.hotWallets.bitcoin && cfg.bitcoinEsplora.length >= 2 && cfg.privateWatch) {
+    // Asking a data service about an address tells it the address is ours, as with native coins.
+    console.warn("[recievr] bitcoin is off: it needs RECIEVR_PRIVATE_WATCH=0 (run your own Bitcoin data services for privacy)");
+  } else if (!sandboxChain && cfg.xpubs.bitcoin && cfg.hotWallets.bitcoin && cfg.bitcoinEsplora.length >= 2) {
+    try {
+      const [primary, witness] = cfg.bitcoinEsplora.map((u) => new Esplora(u)) as [Esplora, Esplora];
+      const [a, b] = await Promise.all([primary.tipHeight(), witness.tipHeight()]);
+      if (Math.abs(a - b) > 3) throw new Error(`the two data services are ${Math.abs(a - b)} blocks apart`);
+      bitcoinWatcher = new UtxoWatcher(primary, "bitcoin", {
+        witness,
+        finalDepth: CHAINS.bitcoin.confirmations * 2,
+        held: (x) => console.warn(`[recievr] bitcoin: payment ${x.txid} held: ${x.reason}`),
+      });
+    } catch (err) {
+      console.warn(`[recievr] bitcoin is off: ${(err as Error).message}`);
+    }
+  }
+  const bitcoinReceiving: ChainId[] = bitcoinWatcher ? ["bitcoin"] : [];
+  const depositChains: ChainId[] = [...evmReceiving, ...bitcoinReceiving];
+  const coinDepositChains: ChainId[] = [...nativeReceiving, ...bitcoinReceiving];
   // The sandbox receives only simulated payments, so it watches no real network for deposits.
   const evmWatched = sandboxChain ? [] : evmReceiving;
   /* A second provider per chain must agree before a payment counts. Required on a live server. */
@@ -190,12 +236,24 @@ async function main() {
     alarms.event(m, type, data);
     void merchantAlerts?.event(m, type, data).catch((e) => console.error(`[recievr] couldn't send a business alert: ${(e as Error).message}`));
   };
-  const engine = new RecievrEngine(ports, {
+  const coinPorts = {
+    // A coin's price in millionths of a dollar, only when two independent sources agree.
+    coinPrice: async (symbol: string) => {
+      const r = await prices.price(symbol).catch(() => null);
+      return r && r.ok ? r.microUsd : null;
+    },
+    // Our own Bitcoin payouts, confirmed only when both data services agree on the block.
+    txDepth: async (chain: ChainId, txid: string) => (chain === "bitcoin" && bitcoinWatcher ? bitcoinWatcher.txDepth(txid) : null),
+  };
+  const engine = new RecievrEngine({ ...ports, ...coinPorts }, {
     decoyKeyIds: cfg.decoyKeyIds,
     onWebhookGaveUp: (m) => void merchantAlerts?.webhookGaveUp(m).catch((e) => console.error(`[recievr] couldn't send a business alert: ${(e as Error).message}`)),
     onDecoy: (keyId) => void outflows.pause(`a decoy API key (${keyId}) was used: a key has leaked from wherever it was planted`, "decoy key"),
     onEvent: tell,
     ...engineSettings(cfg),
+    // Addresses only where a watcher reads deposits: the same list the checkout offers. Native coins: none yet.
+    ...(sandboxChain ? {} : { depositChains }),
+    nativeDepositChains: coinDepositChains,
   }, store);
   const payouts = new PayoutService(engine, ports, store, payoutStore, { pepper: cfg.pepper, hotWallets: cfg.hotWallets, onEvent: tell, onUnusual: (u) => alarms.unusualPayout(u) });
 
@@ -336,7 +394,8 @@ async function main() {
     payouts,
     prices,
     checkoutOrigin: cfg.checkoutOrigin,
-    depositChains: evmReceiving,
+    depositChains,
+    nativeDepositChains: coinDepositChains,
     walletChains: sandboxChain ? [] : (Object.keys(cfg.routers) as ChainId[]).filter((c) => rpcs[c]),
     walletTx: async (p) => {
       const rpc = rpcs[p.chain];
@@ -356,7 +415,7 @@ async function main() {
   await app.listen({ port: cfg.port, host: cfg.production ? "0.0.0.0" : "127.0.0.1" });
   if (adminToken && !cfg.production) console.log(`[recievr] development admin token (merchant onboarding): ${adminToken}`);
   if (!adminToken) console.log("[recievr] onboarding over HTTP is off; add projects with: pnpm recievr projects add");
-  console.log(`[recievr] receiving on: ${evmWatched.join(", ") || "none"}; wallet payments on: ${Object.keys(cfg.routers).join(", ") || "none (router not deployed)"}`);
+  console.log(`[recievr] receiving on: ${evmWatched.join(", ") || "none"}; native coins on: ${nativeReceiving.join(", ") || "none"}; bitcoin: ${bitcoinWatcher ? "on" : "off"}; wallet payments on: ${Object.keys(cfg.routers).join(", ") || "none (router not deployed)"}`);
 
   /* ---------- sign-in limits shared by every server; local memory if the database can't be reached ---------- */
   let lastLimitError = 0;
@@ -434,6 +493,13 @@ async function main() {
     console.log(`[recievr] merchant dashboard listening on ${cfg.app.host}:${cfg.app.port}, opened at ${cfg.app.origin}`);
   }
 
+  // Billing plans: each due invoice made once and emailed, and sent ones marked paid or overdue.
+  const billing = async () => {
+    const r = await runBillingJob(engine, accounts, process.env.RECIEVR_PUBLIC_URL || cfg.checkoutOrigin);
+    if (r.issued || r.paid || r.overdue) console.log(`[recievr] billing: ${r.issued} invoices sent (${r.emailed} emailed), ${r.paid} paid, ${r.overdue} overdue`);
+  };
+  setInterval(() => void onLeader(billing)().catch((err) => console.error("[recievr] billing run failed", err)), 5 * 60_000).unref();
+
   /* ---------- background loop ---------- */
   let running = false;
   let stopping = false;
@@ -471,6 +537,19 @@ async function main() {
       }),
     ]),
   );
+  /** Each network's own coin, read by balance, followed until final. */
+  const nativeWatchers = new Map(
+    nativeReceiving.map((chain) => [
+      chain,
+      new NativeWatcher(rpcs[chain]!, chain, {
+        startWindow: Math.min(1_900, CHAINS[chain].confirmations * 2 + 50),
+        finalDepth: CHAINS[chain].confirmations * 2,
+        // Few blocks per read: every block in range may be read for a balance on a node with limited history.
+        maxBlocksPerPoll: 120,
+        ...witnessFor(chain),
+      }),
+    ]),
+  );
   /** Wallet payments: the router's Paid events, followed until final. */
   const routerWatchers = routerEntries.map(([chain, router]) => new RouterWatcher(rpcs[chain]!, chain, router, { startWindow: Math.min(1_900, CHAINS[chain].confirmations * 2 + 50), finalDepth: CHAINS[chain].confirmations * 2, ...witnessFor(chain) }));
 
@@ -498,6 +577,10 @@ async function main() {
         const at = await store.getCursor(`deposits:${chain}`);
         if (at !== null) w.resume(at);
       }
+      for (const [chain, w] of nativeWatchers) {
+        const at = await store.getCursor(`native:${chain}`);
+        if (at !== null) w.resume(at);
+      }
       resumed = true;
     }
     for (const [i, w] of routerWatchers.entries()) {
@@ -522,7 +605,28 @@ async function main() {
       // Saved only after everything found up to here is recorded.
       await save(`deposits:${chain}`, w.position, before);
     }
+    // Native coins: only checkouts' deposit addresses (company top-ups come in tokens).
+    const deposits = await engine.watchedDepositKeys();
+    for (const [chain, w] of nativeWatchers) {
+      const mine = deposits.filter((k) => k.startsWith(`${chain}:`)).map((k) => k.slice(chain.length + 1));
+      const before = w.position;
+      let ok = true;
+      const transfers = await w.poll(mine).catch((err) => ((ok = false), console.error(`[recievr] watching ${chain} coin`, (err as Error).message), []));
+      seen(chain, ok, w);
+      for (const t of transfers) await engine.ingestDeposit(chain, t.to, t);
+      await save(`native:${chain}`, w.position, before);
+    }
+    // Bitcoin: each open checkout's address, read on both data services every 30 seconds (a block is ten minutes).
+    if (bitcoinWatcher && Date.now() - lastBitcoinPoll >= 30_000) {
+      lastBitcoinPoll = Date.now();
+      const mine = deposits.filter((k) => k.startsWith("bitcoin:")).map((k) => k.slice("bitcoin:".length));
+      let ok = true;
+      const transfers = await bitcoinWatcher.poll(mine).catch((err) => ((ok = false), console.error("[recievr] watching bitcoin", (err as Error).message), []));
+      alarms.watched("bitcoin", ok);
+      for (const t of transfers) await engine.ingestDeposit("bitcoin", t.to, t);
+    }
   }
+  let lastBitcoinPoll = 0;
 
   /** Our own conversions, forwards and payouts, confirmed by transaction hash: from our nodes, or the sandbox's chain. */
   const readTx: TransactionReader = sandboxChain

@@ -139,6 +139,7 @@ export function guardSigner(signer: SignerPort, outflows: Outflows): SignerPort 
   };
   if (signer.collect) guarded.collect = async (r) => (await hold(), signer.collect!(r));
   if (signer.flush) guarded.flush = async (r) => (await hold(), signer.flush!(r));
+  if (signer.sweep) guarded.sweep = async (r) => (await hold(), signer.sweep!(r));
   // Anything else the signer offers (approvals, decisions) passes through untouched.
   return new Proxy(signer, { get: (t, k, rcv) => (k in guarded ? guarded[k as keyof SignerPort] : Reflect.get(t, k, rcv)) });
 }

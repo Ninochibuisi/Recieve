@@ -82,6 +82,13 @@ export interface SignerPort {
   collect?(request: { idempotencyKey: string; chain: ChainId; token: Token; amount: bigint; source: { address: string; index: number }; recipient: string; vault?: number }): Promise<{ txHash: string }>;
   forward(plan: ForwardPlan): Promise<{ txHash: string }>;
   /**
+   * Bitcoin-style networks: spends exactly these outputs, all on the checkout's deposit address (the signer
+   * derives its key from `index` and checks each output against two data services), in one transaction paying
+   * `feeAmount` to `feeTo` and the rest, less the network fee, to `to`. The network fee may not pass
+   * `maxNetworkFee`; the signer refuses rather than pay more. Returns what the business receives.
+   */
+  sweep?(request: { idempotencyKey: string; chain: ChainId; inputs: { txid: string; vout: number; amount: bigint; address: string; index: number }[]; to: string; feeTo: string; feeAmount: bigint; maxNetworkFee: bigint }): Promise<{ txHash: string; merchantAmount: bigint; networkFee: bigint }>;
+  /**
    * Tunnel payments: asks the relayer key (network fees only, it holds no
    * customer money) to push what arrived at a one-time forwarder address on
    * to the merchant, converting `tokenIn` for at least `minOut` first when it

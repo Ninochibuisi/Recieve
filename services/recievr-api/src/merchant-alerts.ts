@@ -53,6 +53,24 @@ export class MerchantAlerts {
     return this.byProject.get(projectId) ?? null;
   }
 
+  /**
+   * A change that could send the business's money somewhere else. Goes to every owner and admin, whatever their
+   * email choices, since the 24 hour wait only helps if the people who'd notice are told.
+   */
+  private async sendSecurity(projectId: string, subject: string, lines: string[], path: string): Promise<void> {
+    if (!this.opts.live) return;
+    const orgId = await this.orgOf(projectId);
+    if (!orgId) return;
+    const members = (await this.store.members(orgId)).filter((m) => m.role === "owner" || m.role === "admin");
+    const accounts = await Promise.all(members.map((m) => this.store.byId(m.accountId)));
+    const to = accounts.filter((a) => a && !a.suspended).map((a) => a!.email);
+    const name = await this.opts.projectName(projectId).catch(() => "your project");
+    const url = `${this.opts.appOrigin}/#${path}`;
+    const body = lines.map((l) => `${name}: ${l}`);
+    const text = `${body.join("\n\n")}\n\n${url}\n\nThis is a security notice, so it is always sent.`;
+    for (const addr of to) await this.mail.send([addr], subject, text, { heading: subject, body, action: { label: "Check your payout addresses", url }, footnote: "This is a security notice, so it is always sent." });
+  }
+
   private async send(projectId: string, kind: keyof AlertPrefs, subject: string, lines: string[], path: string): Promise<void> {
     if (!this.opts.live) return;
     const orgId = await this.orgOf(projectId);
@@ -74,6 +92,12 @@ export class MerchantAlerts {
     if (data.sample) return;
     if (type === "checkout.session.completed") {
       await this.send(projectId, "paid", `Paid: ${usd(data.amount_cents)}`, [`Order ${data.reference} is paid in full, ${usd(data.amount_cents)}.`], `/payments/${projectId}/${data.session_id}`);
+      return;
+    }
+    if (type === "project.payout_address_changed" || type === "project.payout_destination_added") {
+      const address = String(data.new_address ?? data.address ?? "");
+      const from = typeof data.usable_from === "string" ? new Date(data.usable_from).toUTCString() : "after 24 hours";
+      await this.sendSecurity(projectId, "A new payout address was added", [`${address} was added as a place your money is paid out to. It is used from ${from}.`, "If you didn't expect this, someone may be signed in to your account. Remove the address, sign out everywhere and check your passkeys under Security before then."], `/projects/${projectId}/payouts`);
       return;
     }
     const a = ATTENTION[type]?.(data);

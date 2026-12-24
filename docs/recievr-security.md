@@ -16,6 +16,28 @@ The short version: crypto payment processors are rarely beaten by breaking crypt
 - **Built:** forwards go only to the merchant's locked settlement address. A new or changed address waits 24 hours after email and two-factor confirmation (`SETTLEMENT_LOCK_MS`, `planForward`). Test: *a settlement address is locked for 24 hours*.
 - **Built:** every forward is idempotent per session (`forward:<session>`), so a replayed or forged request can't send twice.
 - **Operational, not code:** staff devices are managed, nothing is installed from a recruiter or "test task", and no single person can raise signer limits (two-person rule).
+- **Built (December 2026):** the signer checks every request against the chain itself. It never takes the API's word for an amount, an address or a deposit. For Bitcoin (`POST /v1/sweep`), it does all of the following:
+  - derives the deposit address from its index;
+  - checks each output on two data services of its own: same block, deep enough, unspent, exact amount;
+  - pays the fee only to the fee address in its own configuration;
+  - holds the first payout to any new address for a passkey approval.
+
+  A forged request, like the ones CoinsPaid's systems accepted, fails these checks or waits for a person.
+
+### Hot wallet keys stolen
+**What happened.** In July 2023, about $60M was drained from hot wallets of Alphapo, a payment processor, on Ethereum, Tron and Bitcoin. Reports say the attackers had the hot wallet keys. How they got them was never made public.
+
+**Controls.**
+- **Built:** the API and engine hold no private keys, only extended public keys. The relayer and hot wallet keys live in a cloud key service and can sign there but can never be exported. Deposit keys are in the signer's encrypted seed store.
+- **Built:** the signer has a ceiling per payout and a daily total. A new address, a large payout, or anything beyond the day's total needs a person's passkey. Bitcoin has its own limits in satoshis (`maxSats`, `approveAboveSats`, `dailySats`), since the signer doesn't trust a price it is given.
+- **Built:** reconciliation compares what Recievr's own addresses hold on chain with what the books say. Any difference, or a decoy key being used, pauses all money going out. Two owners are needed to lift the pause. **Fixed in December 2026:** the pause did not cover Bitcoin payouts. It does now. Test: *pause: covers every way money leaves, Bitcoin payouts included*.
+
+### A payout address swapped from a stolen session
+Someone who gets into a business's account (a stolen session, a phished admin) changes where its money goes.
+
+**Controls.**
+- **Built:** changing a payout address needs an owner or admin, plus a fresh passkey or second-factor proof. Look-alikes of known addresses are refused. A new address is used only after 24 hours.
+- **Built (December 2026):** the 24 hours only help if someone who would notice is told. Every owner and admin of the business now gets a security email when a payout address is added or changed, whatever their email choices, with what to do if they didn't expect it. Recievr's own owners and the business's webhook were already told. Test: *a new payout address: always told, even with every email turned off*.
 
 ### Blind signing on a compromised interface
 **What happened.** In February 2025, about $1.5B was stolen from Bybit's cold wallet. Investigators found malicious JavaScript in the Safe{Wallet} interface, traced to a compromised developer machine. Signers approved what looked like a routine transfer, but their hardware wallets received a different transaction, which they signed blind.
@@ -50,7 +72,21 @@ Anyone can deploy a contract that emits a `Paid` event with the right fields. **
 Bitcoin Core made full replace-by-fee the default in version 28 and removed the option to turn it off in version 29 (April 2025). Any unconfirmed Bitcoin payment can be replaced by one that pays the sender back. **Built:** Recievr never accepts an unconfirmed payment on any chain.
 
 ### Reorganisations
-**Built:** a paid session whose transfer drops off the chain is reported (`reorged`) and moved back to confirming. It is never silently kept. Tests in `core.test.ts`.
+**Built:** a paid session whose transfer drops off the chain is reported (`reorged`) and moved back to confirming. It is never silently kept. Tests in `core.test.ts`. A Bitcoin payout whose planned outputs are no longer confirmed stops for a person rather than being sent.
+
+### Locking a checkout with a transfer of nothing
+A transfer of zero tokens costs the sender almost nothing and emits a normal transfer record. It is the most common form of address poisoning, about 55% of attempts in the CMU study. Sent to a checkout's deposit address, it used to count as "a payment has been seen". That stopped the customer from switching coins, so a stranger could lock any checkout whose address they knew.
+
+**Fixed (December 2026):** transfers of nothing are dropped when they come in, and are never recorded (`ingestDeposit`). Test: *address poisoning: a transfer of nothing to a checkout's address is ignored and never locks the checkout*.
+
+### Flooding a checkout with transfers
+Thousands of tiny transfers to one address would grow its record without limit, and every check would slow down. **Fixed (December 2026):** a checkout records at most 50 transfers (`MAX_TRANSFERS_PER_CHECKOUT`). Beyond that, new ones are left for a person, and updates to transfers already recorded (deeper, or taken back) still apply. Test: *flooding: a checkout records at most 50 transfers*.
+
+### Bitcoin dust that stalls a payout
+On Bitcoin, every output spent adds to the network fee. Someone could send many 546 satoshi outputs to a checkout's address. Each costs more to spend than it is worth, so the payout would go over its network fee limit and wait forever. **Fixed (December 2026):** Bitcoin outputs under 1,000 satoshis never count as payment and never join a payout (`MIN_COUNTED_COIN`). The signer also refuses more than 50 inputs in one payout. Test: *Bitcoin dust: outputs worth less than their own spending fee never count and never join a payout*.
+
+### Bitcoin payouts that change between retries
+If fees are high, a Bitcoin payout waits. If a second payment arrived in the meantime and joined the retry, the retry would be a different transaction. Two different signed transactions spending the same money would then be in flight. **Built:** the outputs and fee of the first payout request are fixed and every retry asks for exactly the same. The signer saves the signed transaction before sending, sends only those bytes again, and never makes a replaceable one. Test: *a payout waiting for fees to fall asks for exactly the same outputs every time*.
 
 ## 3. Attacks on customers
 
@@ -198,6 +234,9 @@ Limits, plainly: proof of work adds cost, it is not a wall. Dedicated hardware s
 - **Sanctions and theft screening provider** (`AddressScreeningPort`) to be chosen.
 - **Two catalog entries to confirm with the issuer:** USDT on Tron is checked by checksum only. Every other catalog token is cross-checked against the token list.
 - **Bug bounty** at launch, scoped to the API, checkout, embed and contracts.
+- **Pin CI actions to commit hashes** instead of version tags, so a compromised action release can't run in the build.
+- **Run Recievr's own Bitcoin data services** (electrs or mempool) for `RECIEVR_BITCOIN_ESPLORA` and the signer, rather than public ones. That keeps deposit addresses private, and means no outside company has to be trusted for payment status.
+- **Rehearse the signer against real networks** (testnet, then small mainnet amounts) before any real funds, Bitcoin included.
 
 ## Sources
 
@@ -212,4 +251,10 @@ Limits, plainly: proof of work adds cost, it is not a wall. Dedicated hardware s
 - polyfill.io: [Sonatype](https://sonatype.com/blog/polyfill.io-supply-chain-attack-hits-100000-websites-all-you-need-to-know), [Akamai](https://www.akamai.com/blog/security/2024/jul/polyfill-supply-chain-attack-what-to-know)
 - Curve DNS: [The Block (2025)](https://www.theblock.co/post/354067/curve-finances-front-end-targeted-in-dns-attack-on-website), [Kitco (2022)](https://www.kitco.com/news/article/2022-08-10/hackers-steal-611500-worth-users-funds-hijacking-curve-finance-homepage)
 - Full replace-by-fee: [Bitcoin wiki](https://en.bitcoin.it/wiki/RBF), [Deribit Insights](https://insights.deribit.com/market-research/destabilizing-bitcoin-consensus-with-purge-attacks/)
+- Alphapo: [The Block](https://www.theblock.co/post/241266/alphapos-hack-now-estimated-at-60-million-zachxbt), [BleepingComputer](https://www.bleepingcomputer.com/news/security/lazarus-hackers-linked-to-60-million-alphapo-cryptocurrency-heist/)
+- CoinsPaid entry point: [DL News](https://www.dlnews.com/articles/defi/how-north-korea-lazarus-group-stole-crypto-from-coinspaid/)
+- Key handling standard: [CryptoCurrency Security Standard v9](https://cryptoconsortium.org/cryptocurrency-security-standard-documentation/ccss-details-v9/)
+- Failed and reverted deposits: [Arbitrum exchange integration checklist](https://docs.arbitrum.io/launch-arbitrum-chain/integrations/exchange-integration-checklist)
+- Zero-confirmation merchants under full replace-by-fee: [Spark research](https://www.spark.money/research/bitcoin-mempool-fullrbf-merchant-impact)
+- Webhooks: [OWASP cheat sheet](https://cheatsheetseries.owasp.org/cheatsheets/Webhook_Security_Cheat_Sheet.html), [Svix](https://www.svix.com/resources/webhook-best-practices/security)
 - Webhook SSRF: [Wiz](https://www.wiz.io/academy/application-security/server-side-request-forgery), [Palo Alto Networks](https://www.paloaltonetworks.com/cyberpedia/server-side-request-forgery-api7)

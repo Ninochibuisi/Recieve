@@ -146,3 +146,20 @@ test("DONE WHEN: using a decoy key pauses money going out, and the caller can't 
   assert.equal(t.w.forwardCalls.length, before, "nothing was sent after the decoy was used");
   assert.match((await t.outflows.state()).reason, /decoy API key \(Dec0yKeyAbcd\)/);
 });
+
+test("pause: covers every way money leaves, Bitcoin payouts included", async () => {
+  const o = new Outflows(new MemoryControlStore(), { now: () => new Date(), alert: () => {} });
+  const calls: string[] = [];
+  const raw = {
+    convert: async () => (calls.push("convert"), { txHash: "0x1" }),
+    forward: async () => (calls.push("forward"), { txHash: "0x2" }),
+    collect: async () => (calls.push("collect"), { txHash: "0x3" }),
+    flush: async () => (calls.push("flush"), { txHash: "0x4" }),
+    sweep: async () => (calls.push("sweep"), { txHash: "ab".repeat(32), merchantAmount: 1n, networkFee: 1n }),
+  } as unknown as EnginePorts["signer"];
+  const g = guardSigner(raw, o) as Required<EnginePorts["signer"]>;
+  await o.pause("checking a report", "ada@recievr.example");
+  const ask = [g.convert({} as never), g.forward({} as never), g.collect({} as never), g.flush({} as never), g.sweep({} as never)];
+  for (const r of ask) await assert.rejects(r, /paused/);
+  assert.deepEqual(calls, [], "nothing reached the signer while paused");
+});
