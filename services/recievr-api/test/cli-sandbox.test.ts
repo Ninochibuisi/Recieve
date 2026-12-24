@@ -108,7 +108,7 @@ test("projects add works without company-wallet keys", { timeout: 120_000 }, asy
   }
 });
 
-test("on a live server, projects add takes one payout address only when asked with --single-address", { timeout: 120_000 }, async () => {
+test("on a live server, projects add needs only the payout address", { timeout: 120_000 }, async () => {
   const box = await sandboxEnv({ vaults: true, live: true });
   // The owner tool reads the live server's own settings, which must be complete.
   Object.assign(box.env, { RECIEVR_SIGNER_URL: "https://signer.invalid", RECIEVR_SIGNER_KEY: "k".repeat(40), RECIEVR_BLOCKLIST_FILE: join(box.dir, "blocklist.txt") });
@@ -118,8 +118,7 @@ test("on a live server, projects add takes one payout address only when asked wi
     box.env[k] = join(box.dir, f);
   }
   try {
-    await assert.rejects(addProject(box.env), (e: { stderr?: string }) => /extended public key|single payout address/.test(e.stderr ?? ""));
-    const { stdout } = await addProject(box.env, ["--single-address"]);
+    const { stdout } = await addProject(box.env);
     assert.match(stdout, /rcsk_live_/);
     assert.match(stdout, new RegExp(`to ${PAYOUT}`));
   } finally {

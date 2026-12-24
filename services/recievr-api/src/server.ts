@@ -81,6 +81,8 @@ const SECURITY_HEADERS = {
   "strict-transport-security": "max-age=63072000; includeSubDomains; preload",
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
+  // No business, payment link or checkout is ever listed by a search engine.
+  "x-robots-tag": "noindex, nofollow, noarchive",
   "referrer-policy": "no-referrer",
   "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
   "cross-origin-resource-policy": "same-site",

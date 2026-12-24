@@ -150,6 +150,18 @@ export type Business = {
   /** The person applying: their job at the business. */
   applicantRole: string;
 };
+export type PeopleStats = {
+  businesses: number;
+  liveBusinesses: number;
+  withProjects: number;
+  people: number;
+  withPasskey: number;
+  suspended: number;
+  newPeople7d: number;
+  newBusinesses7d: number;
+  reviewsWaiting: number;
+  daily: { day: string; people: number; businesses: number }[];
+};
 export type ReviewStatus = "draft" | "submitted" | "approved" | "declined";
 export type Review = {
   status: ReviewStatus;
@@ -291,6 +303,11 @@ export class AccountStore {
     const r = await this.db.query<{ id: string; email_tag: string; sealed: string }>(`select id, email_tag, sealed from recievr_accounts where email_tag = $1`, [this.tag(`email:${normalizeEmail(email)}`)]);
     const row = r.rows[0];
     return row ? this.open<Account>(row.sealed, `account:${row.id}:${row.email_tag}`) : null;
+  }
+  /** Every account, for the owners' counts. Opened one by one; one row per person. */
+  async accountsAll(limit = 50_000): Promise<Account[]> {
+    const r = await this.db.query<{ id: string; email_tag: string; sealed: string }>(`select id, email_tag, sealed from recievr_accounts order by id limit $1`, [limit]);
+    return r.rows.map((x) => this.open<Account>(x.sealed, `account:${x.id}:${x.email_tag}`));
   }
   async byId(id: string): Promise<Account | null> {
     const r = await this.db.query<{ email_tag: string; sealed: string }>(`select email_tag, sealed from recievr_accounts where id = $1`, [id]);
@@ -1731,6 +1748,38 @@ export class Accounts {
       if (out.length >= limit) break;
     }
     return out;
+  }
+
+  /**
+   * Counts for the owners' overview: businesses and people, how many joined lately, and sign-ups per day for the
+   * last 14 days. Numbers only: no names or addresses leave here.
+   */
+  async stats(now = Date.now()): Promise<PeopleStats> {
+    const [orgs, people] = await Promise.all([this.store.orgs(), this.store.accountsAll()]);
+    const since = (iso: string, days: number) => now - Date.parse(iso) < days * 86_400_000;
+    const days = new Map<string, { people: number; businesses: number }>();
+    for (let i = 13; i >= 0; i--) days.set(new Date(now - i * 86_400_000).toISOString().slice(0, 10), { people: 0, businesses: 0 });
+    for (const a of people) {
+      const d = days.get(a.createdAt.slice(0, 10));
+      if (d) d.people++;
+    }
+    for (const o of orgs) {
+      const d = days.get(o.createdAt.slice(0, 10));
+      if (d) d.businesses++;
+    }
+    const live = orgs.filter((o) => o.mode === "live");
+    return {
+      businesses: orgs.length,
+      liveBusinesses: live.length,
+      withProjects: orgs.filter((o) => o.projects.length > 0).length,
+      people: people.length,
+      withPasskey: people.filter((a) => a.passkeys.length > 0).length,
+      suspended: people.filter((a) => a.suspended).length,
+      newPeople7d: people.filter((a) => since(a.createdAt, 7)).length,
+      newBusinesses7d: orgs.filter((o) => since(o.createdAt, 7)).length,
+      reviewsWaiting: live.filter((o) => o.review?.status === "submitted").length,
+      daily: [...days].map(([day, n]) => ({ day, ...n })),
+    };
   }
 
   /** Pauses or lifts a person's access. Pausing ends every session at once; the reason is kept for the record. */

@@ -4,7 +4,7 @@
  *
  *   pnpm recievr projects add --name "Senfive" --domain senfive.com \
  *     --webhook https://senfive.com/api/recievr --origin https://senfive.com \
- *     --settle arbitrum:USDC:0xYourWallet [--settle-xpub xpub... | --single-address]
+ *     --settle arbitrum:USDC:0xYourWallet [--settle-xpub xpub... (optional)]
  *   pnpm recievr projects list
  *   pnpm recievr projects rotate-key <project id>
  *   pnpm recievr data-key new
@@ -34,7 +34,7 @@ import { addOwner, newEnrollLink, resetBackup } from "./owner.js";
 const USAGE = `usage:
   recievr doctor                               checks every production setting against the database and chains
   recievr projects add --name <name> --domain <domain> --webhook <https url> --origin <https origin> [--origin ...]
-                       --settle <chain>:<USDC|USDT>:<address> [--settle-xpub <xpub> | --single-address]
+                       --settle <chain>:<USDC|USDT>:<address> [--settle-xpub <xpub>]  (optional; the address alone is enough)
   recievr projects list
   recievr projects rotate-key <project id>
   recievr data-key new [--id k2]

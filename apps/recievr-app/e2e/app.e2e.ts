@@ -35,11 +35,6 @@ const app = buildAppServer({ engine: h.engine, payouts: h.payouts, accounts, shi
 await app.listen({ port: PORT, host: "127.0.0.1" });
 // The live dashboard: its own server, engine, database and accounts. Nothing is shared with test.
 const lh = await harness({ livemode: true, freshPayouts: true });
-// A real extended public key (BIP32 test vector 1), for the Advanced payout option.
-// It is the account key, as most wallets export it; payouts use its receiving branch, whose first address is XPUB_ADDR.
-const XPUB = "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8";
-const XPUB_RECEIVING = "xpub68Gmy5EVb2BdFbj2LpWrk1M7obNuaPTpT5oh9QCCo5sRfqSHVYWex97WpDZzszdzHzxXDAzPLVSwybe4uPYkSk4G3gnrPqqkV9RyNzAcNJ1";
-const XPUB_ADDR = "0x4B7115aD9623A528f1845eaf85D166dE1E869BFB";
 const liveStore = new AccountStore(pgliteClient(new PGlite()), new AesGcmSealer([["k1", Buffer.alloc(32, 9)]]), "e2e-live-pepper-".repeat(3));
 await liveStore.migrate();
 const liveAccounts = new Accounts(liveStore, { origin: LIVE, rpID: "localhost", rpName: "Recievr" }, { send: async (to, subject, text) => void inbox.push({ to, subject, text }) }, Date.now, undefined, "live");
@@ -509,12 +504,10 @@ try {
     await d.getByLabel("Name").fill("Northwind");
     await d.getByLabel("Website").fill("northwind.example");
     await d.getByRole("button", { name: "Continue" }).click();
-    // One payout address is all a live project needs: no xpub field, nothing to choose.
+    // A wallet address is all a live project needs: no extended public key anywhere, nothing to choose.
     await d.getByLabel("Your wallet address").fill(ADDR);
-    assert.equal(await d.getByLabel("Extended public key").count(), 0, "no xpub field by default");
-    const advanced = d.getByRole("checkbox", { name: /Advanced/ });
-    assert.equal(await advanced.isChecked(), false, "the Advanced option starts off");
-    assert.equal(await d.getByText(/recommended/i).count(), 0);
+    assert.equal(await d.getByText(/extended public key|xpub/i).count(), 0, "no xpub field");
+    assert.equal(await d.getByRole("checkbox").count(), 0, "no option to switch one on");
     await shot(page, "9d-live-paid");
     await d.getByRole("button", { name: "Continue" }).click();
     await d.getByRole("button", { name: "Create project" }).click();
@@ -528,55 +521,6 @@ try {
     await page.getByRole("button", { name: "I've saved them" }).click();
     await page.locator(".badge", { hasText: "Live" }).first().waitFor();
     await shot(page, "9e-live-projects");
-    // Advanced, opted into: a new address of the merchant's for every payment, from their xpub.
-    await page.getByRole("button", { name: "New live project" }).click();
-    const d2 = page.getByRole("dialog");
-    await d2.getByText("Online store").click();
-    await d2.getByRole("button", { name: "Continue" }).click();
-    await d2.getByLabel("Name").fill("Northwind Studio");
-    await d2.getByLabel("Website").fill("studio.northwind.example");
-    await d2.getByRole("button", { name: "Continue" }).click();
-    await d2.getByLabel("Your wallet address").fill(ADDR);
-    const adv = d2.getByRole("checkbox", { name: /Advanced/ });
-    await adv.check();
-    const xpubField = d2.getByLabel("Extended public key");
-    await xpubField.waitFor();
-    assert.equal(await adv.getAttribute("aria-controls"), await xpubField.evaluate((el) => el.closest(".opt-in-panel")?.id ?? null), "the checkbox names what it opens");
-    assert.match((await xpubField.getAttribute("aria-describedby")) ?? "", /.+/, "the xpub field has its hint");
-    // Required once switched on: Continue stays on this step until it's given.
-    assert.equal(await xpubField.evaluate((el) => (el as HTMLInputElement).validity.valid), false, "the key is required once Advanced is on");
-    await d2.getByRole("button", { name: "Continue" }).click();
-    await xpubField.waitFor();
-    await xpubField.fill(XPUB);
-    await shot(page, "9d2-live-paid-advanced");
-    // On a phone, the long address and key stay inside the dialog.
-    const desk = page.viewportSize();
-    await page.setViewportSize({ width: 375, height: 812 });
-    assert.ok((await page.evaluate(() => document.documentElement.scrollWidth)) <= 375, "nothing wider than the phone");
-    for (const input of [d2.getByLabel("Your wallet address"), xpubField]) {
-      const box = await input.boundingBox();
-      assert.ok(box && box.x >= 0 && box.x + box.width <= 375, "inputs fit the screen");
-    }
-    await shot(page, "9d3-live-paid-advanced-phone");
-    if (desk) await page.setViewportSize(desk);
-    await d2.getByRole("button", { name: "Continue" }).click();
-    await d2.getByText("A new address from this wallet").waitFor();
-    // ADDR isn't from this key's wallet: refused in plain words, so no payment goes where the merchant can't see it.
-    expected400 = 1;
-    await d2.getByRole("button", { name: "Create project" }).click();
-    await confirmByEmail(page, ME);
-    await d2.getByRole("alert").getByText(/doesn't belong to the wallet address you gave/).waitFor();
-    assert.equal((await lh.engine.merchants()).some((m) => m.name === "Northwind Studio"), false, "nothing is created");
-    assert.equal(expected400, 0, "the refusal was the one 400");
-    await d2.getByRole("button", { name: "Back" }).click();
-    await d2.getByLabel("Your wallet address").fill(XPUB_ADDR);
-    await d2.getByRole("button", { name: "Continue" }).click();
-    await d2.getByRole("button", { name: "Create project" }).click();
-    await confirmByEmail(page, ME);
-    await page.getByRole("heading", { name: "Northwind Studio is ready" }).waitFor();
-    const fresh = (await lh.engine.merchants()).find((m) => m.name === "Northwind Studio");
-    assert.equal(fresh?.settlementXpub, XPUB_RECEIVING, "the wallet's receiving branch is kept, so each payout lands at an address the wallet shows");
-    await page.getByRole("button", { name: "I've saved them" }).click();
     // no account limits: nothing to count down, nothing to ask for, and the details are optional
     assert.equal(await page.getByText("Raise your limits").count(), 0);
     await side("Business");

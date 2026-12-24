@@ -137,7 +137,7 @@ export type PaymentRecord = {
   webhooks: { id: string; type: string; createdAt: string; status: "pending" | "delivered" | "dead" | "skipped"; attempts: number }[];
 };
 export type Member = { id: string; email: string; role: Role; addedAt: string };
-export type NewProject = { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: string; symbol: string; address: string; referralCode?: string; useCase?: UseCase; settlementXpub?: string; singleAddress?: boolean };
+export type NewProject = { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: string; symbol: string; address: string; referralCode?: string; useCase?: UseCase };
 
 export type SignInStep = { flow: string; next: "email" | "authenticator" | "passkey"; sent?: string; options?: PublicKeyCredentialRequestOptionsJSON };
 export type StepUpMethod = "passkey" | "authenticator" | "email";

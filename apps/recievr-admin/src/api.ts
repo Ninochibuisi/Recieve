@@ -46,7 +46,23 @@ export type Detail = {
   approvalKeySet: boolean;
   deliveries: Delivery[];
 };
+export type PeopleStats = {
+  businesses: number;
+  liveBusinesses: number;
+  withProjects: number;
+  people: number;
+  withPasskey: number;
+  suspended: number;
+  newPeople7d: number;
+  newBusinesses7d: number;
+  reviewsWaiting: number;
+  daily: { day: string; people: number; businesses: number }[];
+};
+export type Checks = { held: number; failed: number; payoutsWaiting: number; webhooksFailing: number; reports: number; pausedProjects: number };
 export type Overview = {
+  checks: Checks;
+  /** Only on the live server, where businesses and people are kept. */
+  people: PeopleStats | null;
   projects: number;
   paused: number;
   payments24h: number;
@@ -78,7 +94,7 @@ export type CustomerReport = {
   earlier: { at: string; outcome: string; resolved: string | null }[];
 };
 export type Activity = { at: string; action: string; by?: string; project?: string; detail?: string; ip: string };
-export type NewProject = { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: string; symbol: string; address: string; settlementXpub?: string; singleAddress?: boolean };
+export type NewProject = { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: string; symbol: string; address: string };
 
 let onSignedOut: () => void = () => {};
 export const whenSignedOut = (fn: () => void) => (onSignedOut = fn);
