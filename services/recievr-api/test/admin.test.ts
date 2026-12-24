@@ -577,7 +577,7 @@ test("business reviews: owners see what was sent and decide with a passkey touch
   assert.equal(ov.people.reviewsWaiting, 1, "drafts aren't counted");
   assert.equal(ov.people.daily.length, 14);
   assert.equal(ov.people.daily.at(-1)?.people, 1, "today's sign-up");
-  assert.deepEqual(Object.keys(ov.checks).sort(), ["failed", "held", "pausedProjects", "payoutsWaiting", "reports", "webhooksFailing"]);
+  assert.deepEqual(Object.keys(ov.checks).sort(), ["failed", "held", "pausedProjects", "payoutsWaiting", "reports", "unconfirmed", "webhooksFailing"]);
   assert.ok(ov.attention.some((a) => a.kind === "review"));
   assert.doesNotMatch(JSON.stringify(ov.people), /northwind|bea@/i, "counts only");
   assert.equal((await t.get("/admin/api/reviews")).statusCode, 401, "owners only");
@@ -648,4 +648,24 @@ test("the signer client's Bitcoin payout: amounts read exactly, nothing malforme
   await assert.rejects(s.sweep(req), (e: unknown) => isSignerPending(e));
   answer = [400, { error: "output isn't what the request says" }];
   await assert.rejects(s.sweep(req), /isn't what the request says/);
+});
+
+test("checks: a payment seen on the network but still not confirmed a day later is flagged, never counted as paid", async () => {
+  const t = await setup();
+  const { cookie } = await t.enroll();
+  const m = await t.h.merchant();
+  // The overview reads the wall clock: this checkout was opened 25 hours ago.
+  t.h.advance(-25 * 3600_000);
+  const s = await t.h.session(m.api_key);
+  const usdc = "0xaf88d065e77c8cC2239327C5EDb3A432268e5831";
+  const q = await t.h.app.inject({ method: "POST", url: "/v1/checkout/quote", headers: { "x-checkout-token": s.client_token }, payload: { option_id: `arbitrum:${usdc}`, mode: "deposit" } });
+  assert.equal(q.statusCode, 200, q.body);
+  await t.h.engine.ingestDeposit("arbitrum", q.json().depositAddress, { txHash: "0x" + "77".repeat(32), logIndex: 0, token: usdc, amount: 25_000_000n, senders: ["0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC"], depth: 1, canonical: true, succeeded: true, seenAt: new Date(Date.now() - 25 * 3600_000) });
+  await t.h.engine.tick();
+  t.h.advance(25 * 3600_000);
+  const checks = async () => (await t.get("/admin/api/overview", cookie)).json() as { checks: { unconfirmed: number }; attention: { note: string }[] };
+  const later = await checks();
+  assert.equal(later.checks.unconfirmed, 1);
+  assert.ok(later.attention.some((a) => a.note === "Payment seen but not confirmed after a day"));
+  assert.equal((await t.h.engine.recentSessions((await t.h.engine.merchants())[0]!.id, 5))[0]!.state, "confirming", "still not paid");
 });
