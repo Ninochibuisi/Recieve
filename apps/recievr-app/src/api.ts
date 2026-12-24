@@ -50,7 +50,33 @@ export type Project = {
 export type AlertPrefs = { paid: boolean; attention: boolean; webhooks: boolean };
 export type ApiRequest = { id: string; at: string; method: string; path: string; status: number; ms: number; key: { kind: "secret" | "restricted"; keyId: string }; requestId: string };
 export type Delivery = { id: string; type: string; sessionId: string | null; createdAt: string; status: "pending" | "delivered" | "dead" | "skipped"; attempts: number; sample: boolean; nextAt: string | null; problem: string | null };
-export type PayLink = { id: string; url: string; amountCents: number; label: string; reference: string; once: boolean; active: boolean; createdAt: string; opened: number };
+export type PayLink = {
+  id: string;
+  url: string;
+  amountCents: number;
+  custom?: { minCents: number; maxCents: number };
+  items?: { label: string; quantity: number; unitCents: number }[];
+  expiresAt?: string;
+  maxPayments?: number;
+  paid?: number;
+  label: string;
+  reference: string;
+  once: boolean;
+  active: boolean;
+  createdAt: string;
+  opened: number;
+};
+export type NewLink = {
+  label: string;
+  once?: boolean;
+  amountCents?: number;
+  reference?: string;
+  custom?: { minCents: number; maxCents: number };
+  items?: { label: string; quantity: number; unitCents: number }[];
+  expiresAt?: string;
+  maxPayments?: number;
+  sendTo?: string;
+};
 export type UseCase = "store" | "invoices" | "subscriptions" | "donations" | "platform" | "custom";
 export type ProjectDetail = {
   project: Project;
@@ -232,7 +258,7 @@ export const api = {
   webhooks: (org: string, id: string) => call<{ deliveries: Delivery[] }>("GET", `/orgs/${org}/projects/${id}/webhooks`),
   resendWebhook: (org: string, id: string, event: string) => call<{ ok: true }>("POST", `/orgs/${org}/projects/${id}/webhooks/${event}/resend`),
   links: (org: string, id: string) => call<{ links: PayLink[] }>("GET", `/orgs/${org}/projects/${id}/links`),
-  makeLink: (org: string, id: string, l: { amountCents: number; label: string; reference?: string; once?: boolean }) => call<{ link: PayLink }>("POST", `/orgs/${org}/projects/${id}/links`, l),
+  makeLink: (org: string, id: string, l: NewLink) => call<{ link: PayLink; emailed?: { sent: boolean; error?: string } }>("POST", `/orgs/${org}/projects/${id}/links`, l),
   setLinkActive: (org: string, id: string, link: string, active: boolean) => call<{ link: PayLink }>("POST", `/orgs/${org}/projects/${id}/links/${link}/active`, { active }),
   saveSettings: (org: string, id: string, s: { networks?: string[]; checkoutMinutes?: number; color?: string; customerPaysFee?: boolean }) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/settings`, s),
 

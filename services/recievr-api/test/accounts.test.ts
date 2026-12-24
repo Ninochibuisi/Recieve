@@ -1043,6 +1043,57 @@ test("payment links: made from the dashboard, opened from the public address, tu
   assert.equal((await t.get(`/app/api/orgs/${other.org}/projects/${p.project.id}/links`, other.cookie)).statusCode, 404);
 });
 
+test("a link where the customer chooses asks for the amount on a page with no script, and refuses one out of range", async () => {
+  const t = await setup();
+  const owner = await t.signup("ada@northwind.example");
+  const p = await t.newProject(owner);
+  const url = `/app/api/orgs/${owner.org}/projects/${p.project.id}/links`;
+  const made = await t.post(url, { label: "Support <the> studio", custom: { minCents: 300, maxCents: 50_000 } }, owner.cookie);
+  assert.equal(made.statusCode, 201, made.body);
+  const id = made.json().link.id as string;
+  const form = await t.h.app.inject({ method: "GET", url: `/l/${id}`, remoteAddress: "10.1.1.1" });
+  assert.equal(form.statusCode, 200);
+  assert.match(form.body, /Choose an amount from \$3 to \$500/);
+  assert.match(form.body, /Support &#60;the&#62; studio/, "the name is escaped");
+  assert.doesNotMatch(form.body, /<script/i);
+  const csp = String(form.headers["content-security-policy"]);
+  assert.match(csp, /default-src 'none'/);
+  assert.match(csp, /form-action 'self'/);
+  assert.doesNotMatch(csp, /script-src/);
+  const low = await t.h.app.inject({ method: "GET", url: `/l/${id}?amount=2.99`, remoteAddress: "10.1.1.1" });
+  assert.equal(low.statusCode, 400);
+  assert.match(low.body, /Enter an amount from \$3 to \$500/);
+  for (const bad of ["abc", "1e5", "-5", "12.345"]) assert.equal((await t.h.app.inject({ method: "GET", url: `/l/${id}?amount=${encodeURIComponent(bad)}`, remoteAddress: "10.1.1.1" })).statusCode, 400, bad);
+  const go = await t.h.app.inject({ method: "GET", url: `/l/${id}?amount=${encodeURIComponent("$25.50")}`, remoteAddress: "10.1.1.1" });
+  assert.equal(go.statusCode, 303);
+  assert.match(String(go.headers.location), /\?session=sess_/);
+});
+
+test("an invoice with lines can be emailed to a customer, at most 3 a day to one address", async () => {
+  const t = await setup();
+  const owner = await t.signup("ada@northwind.example");
+  const p = await t.newProject(owner);
+  const url = `/app/api/orgs/${owner.org}/projects/${p.project.id}/links`;
+  assert.equal((await t.post(url, { label: "Tote", amountCents: 2_500, sendTo: "sam@customer.example" }, owner.cookie)).statusCode, 400, "only an invoice is emailed");
+  const before = t.mail.length;
+  const made = await t.post(url, { label: "Order 77", once: true, reference: "inv-77", items: [{ label: "Headphones", quantity: 2, unitCents: 12_000 }, { label: "Cable", quantity: 1, unitCents: 450 }], sendTo: "sam@customer.example" }, owner.cookie);
+  assert.equal(made.statusCode, 201, made.body);
+  assert.deepEqual(made.json().emailed, { sent: true });
+  assert.equal(made.json().link.amountCents, 24_450);
+  await new Promise((r) => setTimeout(r, 10));
+  const mail = t.mail.slice(before).find((m) => m.to.includes("sam@customer.example"));
+  assert.ok(mail, "the customer gets the invoice");
+  assert.match(mail.subject, /^Invoice from .+: \$244\.50$/);
+  assert.match(mail.text, /Headphones x 2: \$240\.00/);
+  assert.match(mail.text, new RegExp(`/l/${made.json().link.id}`));
+  assert.match(mail.text, /never asks for your password or recovery words/);
+  for (let i = 0; i < 2; i++) assert.equal((await t.post(url, { label: `Order ${80 + i}`, once: true, amountCents: 1_000, sendTo: "sam@customer.example" }, owner.cookie)).json().emailed.sent, true);
+  const fourth = await t.post(url, { label: "Order 90", once: true, amountCents: 1_000, sendTo: "SAM@customer.example" }, owner.cookie);
+  assert.equal(fourth.statusCode, 201, "the invoice is still made");
+  assert.equal(fourth.json().emailed.sent, false);
+  assert.match(fourth.json().emailed.error, /3 invoices today/);
+});
+
 test("a person Recievr pauses can't sign in or act, and their sessions end at once", async () => {
   const t = await setup();
   const owner = await t.signup("ada@northwind.example");

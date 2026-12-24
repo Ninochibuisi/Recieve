@@ -236,6 +236,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
       // The checkout page sets its own policy (frame-ancestors per merchant) and caching.
       if (isPage(req.url) && (k === "x-frame-options" || (["content-security-policy", "cache-control", "cross-origin-resource-policy"].includes(k) && reply.getHeader(k)))) continue;
+      // A payment link's own page sets a policy that allows its inline style and nothing else.
+      if (req.url.startsWith("/l/") && k === "content-security-policy" && reply.getHeader(k)) continue;
       reply.header(k, v);
     }
     return payload;
@@ -348,14 +350,54 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     return cached.options;
   };
 
-  // A payment link or invoice: straight to its checkout. Anything wrong is a short page in plain words.
-  app.get("/l/:id", { schema: { params: S.obj({ id: { type: "string", maxLength: 80 } }, ["id"]) } }, async (req, reply) => {
+  // A payment link or invoice: straight to its checkout. A link where the customer chooses the amount asks for it
+  // first, on a small page with no script. Anything wrong is a short page in plain words.
+  const usd = (c: number) => `$${(c / 100).toLocaleString("en-US", { minimumFractionDigits: c % 100 ? 2 : 0, maximumFractionDigits: 2 })}`;
+  const esc = (x: string) => x.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const page = (title: string, body: string) =>
+    `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>` +
+    `<style>body{font:16px/1.5 system-ui,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;background:#f6f5f2;color:#151515}main{width:min(360px,100% - 32px);background:#fff;border-radius:16px;padding:24px;box-shadow:0 1px 3px #0001}h1{font-size:20px;margin:0 0 4px}p{margin:0 0 16px;color:#555}label{display:block;font-weight:600;margin-bottom:6px}input{box-sizing:border-box;width:100%;font:inherit;padding:12px;border:1px solid #ccc;border-radius:10px}button{margin-top:16px;width:100%;font:inherit;font-weight:600;padding:12px;border:0;border-radius:999px;background:#151515;color:#fff;cursor:pointer}.err{color:#a1261b}</style>` +
+    `<main>${body}</main></html>`;
+  const sendPage = (reply: FastifyReply, code: number, title: string, body: string) =>
+    reply
+      .code(code)
+      .header("cache-control", "no-store")
+      .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+      .type("text/html; charset=utf-8")
+      .send(page(title, body));
+  const linkProblem = (e: unknown) =>
+    e instanceof EngineError && e.code === "SESSION_CLOSED"
+      ? /limit/.test(e.message) ? "This link has sold out." : "This invoice is already paid."
+      : e instanceof EngineError && e.code === "RATE_LIMITED"
+        ? /being paid for/.test(e.message) ? "Every place is being paid for right now. Try again in a few minutes." : "Too many tries. Wait a little and open the link again."
+        : e instanceof EngineError && /ended/.test(e.message) ? "This payment link has ended. Ask the shop for a new one." : "This payment link isn't active. Ask the shop for a new one.";
+  const toCents = (x: string) => (/^\s*\$?\s*\d{1,9}(\.\d{1,2})?\s*$/.test(x) ? Math.round(Number(x.replace(/[$\s]/g, "")) * 100) : NaN);
+  app.get("/l/:id", { schema: { params: S.obj({ id: { type: "string", maxLength: 80 } }, ["id"]), querystring: S.obj({ amount: { type: "string", maxLength: 20 } }, []) } }, async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const asked = (req.query as { amount?: string }).amount;
     try {
-      const r = await deps.engine.openLink((req.params as { id: string }).id, req.ip);
+      const info = await deps.engine.linkInfo(id);
+      if (info.custom) {
+        const cents = asked === undefined ? undefined : toCents(asked);
+        const form = (problem?: string) =>
+          sendPage(
+            reply,
+            problem ? 400 : 200,
+            info.label,
+            `<h1>${esc(info.label)}</h1><p>To ${esc(info.merchantName)}. Choose an amount from ${usd(info.custom!.minCents)} to ${usd(info.custom!.maxCents)}.</p>` +
+              `<form method="get" action="/l/${esc(id)}"><label for="amount">Amount, dollars</label><input id="amount" name="amount" inputmode="decimal" autocomplete="off" required value="${esc(asked ?? (info.amountCents ? (info.amountCents / 100).toFixed(2) : ""))}"${problem ? ' aria-invalid="true" aria-describedby="err"' : ""}>` +
+              (problem ? `<p id="err" class="err">${esc(problem)}</p>` : "") +
+              `<button type="submit">Continue to payment</button></form>`,
+          );
+        if (cents === undefined) return form();
+        if (!Number.isSafeInteger(cents) || cents < info.custom.minCents || cents > info.custom.maxCents) return form(`Enter an amount from ${usd(info.custom.minCents)} to ${usd(info.custom.maxCents)}.`);
+        const r = await deps.engine.openLink(id, req.ip, cents);
+        return reply.code(303).header("cache-control", "no-store").redirect(r.checkout_url, 303);
+      }
+      const r = await deps.engine.openLink(id, req.ip);
       return reply.code(303).header("cache-control", "no-store").redirect(r.checkout_url, 303);
     } catch (e) {
-      const msg = e instanceof EngineError && e.code === "SESSION_CLOSED" ? "This invoice is already paid." : e instanceof EngineError && e.code === "RATE_LIMITED" ? "Too many tries. Wait a little and open the link again." : "This payment link isn't active. Ask the shop for a new one.";
-      return reply.code(e instanceof EngineError && e.code === "RATE_LIMITED" ? 429 : 404).header("cache-control", "no-store").type("text/html; charset=utf-8").send(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Payment link</title><p>${msg}</p>`);
+      return sendPage(reply, e instanceof EngineError && e.code === "RATE_LIMITED" ? 429 : e instanceof EngineError && e.code === "SESSION_CLOSED" ? 410 : 404, "Payment link", `<p>${linkProblem(e)}</p>`);
     }
   });
 

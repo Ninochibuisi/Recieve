@@ -20,7 +20,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { API_SCOPES, BoundedMap, CHAINS, RECEIVING_CHAINS, SETTLEMENT_ASSETS, TX_EXPLORERS, findVerified, isCheckoutChain, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
 import { alertsOf, type AlertPrefs } from "./merchant-alerts.js";
-import { EngineError, SUBSCRIBABLE_EVENTS, USE_CASES, refundedCents, type Refund, type Merchant, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
+import { EngineError, SUBSCRIBABLE_EVENTS, USE_CASES, refundedCents, type Refund, type Merchant, type PaymentLink, type LinkItem, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { LIMITS, ROLES, VOLUMES, isNo, levelLimits, type Accounts, type Action, type No, type Review } from "./accounts.js";
 import { SHIELD, type Shield, type ShieldVerdict } from "./shield.js";
@@ -771,23 +771,58 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
   });
 
   /* ----- payment links and invoices ----- */
-  const linkView = (l: { id: string; amountCents: number; label: string; reference: string; once: boolean; active: boolean; createdAt: Date; opened: number }) => ({
+  const linkView = (l: PaymentLink) => ({
     ...l,
-    url: `${(deps.publicUrl ?? "").replace(/\/+$/, "")}/l/${l.id}`,
+    url: `${(deps.publicUrl ?? "").replace(/[/]+$/, "")}/l/${l.id}`,
   });
   app.get("/app/api/orgs/:org/projects/:id/links", { schema: projParams }, async (req) => {
     const g = await project(req, "view");
     return { links: (await deps.engine.links(g.merchant.id)).map(linkView) };
   });
+  const CENTS = { type: "integer", minimum: 1, maximum: 100_000_000 };
   app.post(
     "/app/api/orgs/:org/projects/:id/links",
-    { schema: { ...projParams, body: obj({ amountCents: { type: "integer", minimum: 100, maximum: 100_000_000 }, label: { type: "string", minLength: 1, maxLength: 120 }, reference: { type: "string", maxLength: 100 }, once: { type: "boolean" } }, ["amountCents", "label"]) } },
+    {
+      schema: {
+        ...projParams,
+        body: obj(
+          {
+            amountCents: { type: "integer", minimum: 0, maximum: 100_000_000 },
+            label: { type: "string", minLength: 1, maxLength: 120 },
+            reference: { type: "string", maxLength: 100 },
+            once: { type: "boolean" },
+            custom: obj({ minCents: CENTS, maxCents: CENTS }, ["minCents", "maxCents"]),
+            items: { type: "array", maxItems: 20, items: obj({ label: { type: "string", minLength: 1, maxLength: 120 }, quantity: { type: "integer", minimum: 1, maximum: 10_000 }, unitCents: CENTS }, ["label", "quantity", "unitCents"]) },
+            expiresAt: { type: "string", format: "date-time", maxLength: 40 },
+            maxPayments: { type: "integer", minimum: 1, maximum: 500 },
+            sendTo: EMAIL,
+          },
+          ["label"],
+        ),
+      },
+    },
     async (req, reply) => {
       const g = await project(req, "projects.develop");
-      const b = req.body as { amountCents: number; label: string; reference?: string; once?: boolean };
-      const l = await deps.engine.createLink(g.merchant.id, { amountCents: b.amountCents, label: b.label, ...(b.reference ? { reference: b.reference } : {}), ...(b.once ? { once: true } : {}) });
+      const b = req.body as { amountCents?: number; label: string; reference?: string; once?: boolean; custom?: { minCents: number; maxCents: number }; items?: LinkItem[]; expiresAt?: string; maxPayments?: number; sendTo?: string };
+      if (b.sendTo && !b.once) return reply.code(400).send({ error: { code: "INVALID_REQUEST", message: "Only an invoice can be emailed." } });
+      const l = await deps.engine.createLink(g.merchant.id, {
+        label: b.label,
+        ...(b.amountCents ? { amountCents: b.amountCents } : {}),
+        ...(b.reference ? { reference: b.reference } : {}),
+        ...(b.once ? { once: true } : {}),
+        ...(b.custom ? { custom: b.custom } : {}),
+        ...(b.items?.length ? { items: b.items } : {}),
+        ...(b.expiresAt ? { expiresAt: new Date(b.expiresAt) } : {}),
+        ...(b.maxPayments ? { maxPayments: b.maxPayments } : {}),
+      });
       await audit(req, g.account.id, g.org.id, b.once ? "invoice made" : "payment link made", `${g.merchant.id} ${l.id}`);
-      return reply.code(201).send({ link: linkView(l) });
+      const view = linkView(l);
+      let emailed: { sent: boolean; error?: string } | undefined;
+      if (b.sendTo) {
+        emailed = await A.mailInvoice(g.org.id, { to: b.sendTo, merchantName: g.merchant.name, domain: g.merchant.domain, label: l.label, reference: l.reference, totalCents: l.amountCents, ...(l.items ? { items: l.items } : {}), url: view.url, ...(l.expiresAt ? { expiresAt: l.expiresAt } : {}) });
+        if (emailed.sent) await audit(req, g.account.id, g.org.id, "invoice emailed", `${g.merchant.id} ${l.id}`);
+      }
+      return reply.code(201).send({ link: view, ...(emailed ? { emailed } : {}) });
     },
   );
   app.post("/app/api/orgs/:org/projects/:id/links/:link/active", { schema: { params: obj({ org: ID, id: ID, link: { type: "string", maxLength: 80 } }, ["org", "id", "link"]), body: obj({ active: { type: "boolean" } }, ["active"]) } }, async (req) => {

@@ -222,8 +222,40 @@ try {
     await page.getByLabel("Invoice number").fill("inv-2026-014");
     await page.getByRole("button", { name: "Make invoice" }).click();
     await page.getByText("Mixing, March").waitFor();
+    // a donation link: the customer chooses, between a lowest and highest, and it stops after 50 payments
+    await page.getByRole("button", { name: "New link" }).click();
+    await page.getByLabel("What they're paying for").fill("Support the studio");
+    await page.getByRole("checkbox", { name: /Customer chooses the amount/ }).check();
+    await page.getByLabel("Lowest, dollars").fill("3");
+    await page.getByLabel("Highest, dollars").fill("500");
+    await page.getByLabel("Stop after this many payments").fill("50");
+    await page.getByRole("button", { name: "Make link" }).click();
+    await page.getByText("$3.00 to $500.00, customer chooses").waitFor();
+    // an itemised invoice, emailed to the customer
+    await page.getByRole("button", { name: "New link" }).click();
+    await page.getByRole("radio", { name: "Invoice" }).click();
+    await page.getByLabel("What it's for").fill("Order 77");
+    await page.getByRole("checkbox", { name: /List what's on the invoice/ }).check();
+    await page.getByLabel("Description", { exact: true }).fill("Headphones");
+    await page.getByLabel("Quantity", { exact: true }).fill("2");
+    await page.getByLabel("Price each, dollars").fill("120");
+    await page.getByText("Total $240.00").waitFor();
+    await page.getByLabel("Email it to").fill("sam@customer.example");
+    await shot(page, "8e2-invoice-lines");
+    await page.getByRole("button", { name: "Make and email invoice" }).click();
+    await page.getByText("Invoice made and emailed to sam@customer.example.").waitFor();
     const made = await h.engine.links((await h.engine.merchants())[0]!.id);
-    assert.deepEqual(made.map((l) => [l.label, l.amountCents, l.once]), [["Mixing, March", 120_000, true], ["Studio tote bag", 2_500, false]]);
+    assert.deepEqual(
+      made.map((l) => [l.label, l.amountCents, l.once]),
+      [["Order 77", 24_000, true], ["Support the studio", 0, false], ["Mixing, March", 120_000, true], ["Studio tote bag", 2_500, false]],
+    );
+    const donate = made.find((l) => l.label === "Support the studio")!;
+    assert.deepEqual([donate.custom, donate.maxPayments], [{ minCents: 300, maxCents: 50_000 }, 50]);
+    // every live link has a code to print or show on a screen
+    await page.locator(".rows li").filter({ hasText: "Studio tote bag" }).getByRole("button", { name: "QR code" }).click();
+    await page.getByRole("img", { name: "Code to scan to pay for Studio tote bag" }).waitFor();
+    await shot(page, "8e3-link-qr");
+    await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
     await shot(page, "8e-payment-links");
     await page.setViewportSize({ width: 320, height: 800 });
     await noSideScroll(page, "project page");

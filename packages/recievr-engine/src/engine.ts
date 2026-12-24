@@ -356,7 +356,20 @@ export type Merchant = {
 
 export type PaymentLink = {
   id: string;
+  /** The price. For a link where the customer chooses, the suggested amount (0 for none). */
   amountCents: number;
+  /** The customer chooses how much, between these (donations, tips, top-ups). */
+  custom?: { minCents: number; maxCents: number };
+  /** An invoice's lines. The amount is their total. */
+  items?: LinkItem[];
+  /** After this, the link no longer opens. */
+  expiresAt?: Date;
+  /** Stops opening after this many payments (limited stock, tickets). */
+  maxPayments?: number;
+  /** Payments counted so far, for a link with a limit. Updated as it's opened. */
+  paid?: number;
+  /** A limited link's recent checkouts, so it never sells more than it has. Sealed, never shown. */
+  tracked?: string[];
   /** What the customer is paying for, shown on the checkout. */
   label: string;
   /** Comes back on every checkout and webhook from this link. */
@@ -370,7 +383,24 @@ export type PaymentLink = {
   /** An invoice's current checkout, so a second visit reopens it. Stored sealed with the project, never shown. */
   open?: { sessionId: string; token: string };
 };
-export const LINK_LIMITS = { perProject: 100, kept: 500, perLink: { burst: 30, perSecond: 30 / 3600 }, perVisitor: { burst: 10, perSecond: 10 / 3600 } };
+export type LinkItem = { label: string; quantity: number; unitCents: number };
+
+export type LinkInput = {
+  amountCents?: number;
+  label: string;
+  reference?: string;
+  once?: boolean;
+  custom?: { minCents: number; maxCents: number };
+  items?: LinkItem[];
+  expiresAt?: Date;
+  maxPayments?: number;
+};
+
+const MIN_CENTS = 100;
+const MAX_CENTS = 100_000_000;
+const PAID_STATES = new Set(["paid", "converting", "forwarding", "settled", "held"]);
+
+export const LINK_LIMITS = { perProject: 100, kept: 500, items: 20, maxPayments: 500, perLink: { burst: 30, perSecond: 30 / 3600 }, perVisitor: { burst: 10, perSecond: 10 / 3600 } };
 const cleanLabel = (x: unknown) => (typeof x === "string" ? x.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) : "");
 
 /**
@@ -1181,23 +1211,86 @@ export class RecievrEngine {
    * link for one payment: every visit opens the same checkout until it is paid or runs out, then a fresh one
    * until one is paid.
    */
-  async createLink(merchantId: string, input: { amountCents: number; label: string; reference?: string; once?: boolean }): Promise<PaymentLink> {
+  async createLink(merchantId: string, input: LinkInput): Promise<PaymentLink> {
     const m = await this.merchant(merchantId);
-    if (!Number.isSafeInteger(input.amountCents) || input.amountCents < 100 || input.amountCents > 100_000_000) throw new EngineError("INVALID_REQUEST", "the amount is whole cents, from 100 to 100000000");
+    const cents = (x: unknown, what: string) => {
+      if (!Number.isSafeInteger(x) || (x as number) < MIN_CENTS || (x as number) > MAX_CENTS) throw new EngineError("INVALID_REQUEST", `${what} is whole cents, from ${MIN_CENTS} to ${MAX_CENTS}`);
+      return x as number;
+    };
     const label = cleanLabel(input.label);
     if (!label) throw new EngineError("INVALID_REQUEST", "give the link a name customers will recognise");
-    const reference = input.reference?.trim() || label.slice(0, 100);
+    const once = !!input.once;
+    let amountCents: number;
+    let items: LinkItem[] | undefined;
+    let custom: PaymentLink["custom"];
+    if (input.items?.length) {
+      if (!once) throw new EngineError("INVALID_REQUEST", "only an invoice has lines");
+      if (input.items.length > LINK_LIMITS.items) throw new EngineError("INVALID_REQUEST", `an invoice can have up to ${LINK_LIMITS.items} lines`);
+      items = input.items.map((it) => {
+        const l = cleanLabel(it.label);
+        if (!l) throw new EngineError("INVALID_REQUEST", "every line needs a description");
+        if (!Number.isSafeInteger(it.quantity) || it.quantity < 1 || it.quantity > 10_000) throw new EngineError("INVALID_REQUEST", "a line's quantity is a whole number from 1 to 10000");
+        if (!Number.isSafeInteger(it.unitCents) || it.unitCents < 1 || it.unitCents > MAX_CENTS) throw new EngineError("INVALID_REQUEST", "a line's price is whole cents");
+        return { label: l, quantity: it.quantity, unitCents: it.unitCents };
+      });
+      amountCents = cents(items.reduce((t, it) => t + it.quantity * it.unitCents, 0), "the invoice total");
+    } else if (input.custom) {
+      if (once) throw new EngineError("INVALID_REQUEST", "an invoice has a set amount");
+      const minCents = cents(input.custom.minCents, "the lowest amount");
+      const maxCents = cents(input.custom.maxCents, "the highest amount");
+      if (maxCents < minCents) throw new EngineError("INVALID_REQUEST", "the highest amount must be at least the lowest");
+      custom = { minCents, maxCents };
+      amountCents = input.amountCents ? cents(input.amountCents, "the suggested amount") : 0;
+      if (amountCents && (amountCents < minCents || amountCents > maxCents)) throw new EngineError("INVALID_REQUEST", "the suggested amount must be between the lowest and highest");
+    } else {
+      amountCents = cents(input.amountCents, "the amount");
+    }
+    const now = this.ports.clock.now();
+    if (input.expiresAt !== undefined && (!(input.expiresAt instanceof Date) || Number.isNaN(input.expiresAt.getTime()) || input.expiresAt <= now || input.expiresAt.getTime() - now.getTime() > 366 * 86_400_000)) throw new EngineError("INVALID_REQUEST", "the end date must be in the next year");
+    if (input.maxPayments !== undefined && (once || !Number.isSafeInteger(input.maxPayments) || input.maxPayments < 1 || input.maxPayments > LINK_LIMITS.maxPayments)) throw new EngineError("INVALID_REQUEST", `a payment limit is for a reusable link, from 1 to ${LINK_LIMITS.maxPayments}`);
+    // Without one, the name stands in, less any character a reference can't hold.
+    const reference = input.reference?.trim() || label.normalize("NFKD").replace(/[^A-Za-z0-9 _.:#/@+=,()-]/g, "").replace(/\s+/g, " ").trim().slice(0, 100) || "Payment link";
     checkReference(reference);
     const live = (m.links ?? []).filter((l) => l.active);
     if (live.length >= LINK_LIMITS.perProject) throw new EngineError("INVALID_REQUEST", `a project can have up to ${LINK_LIMITS.perProject} active links`);
-    const link: PaymentLink = { id: this.ports.random.id(this.cfg.livemode ? "plink" : "plinkt"), amountCents: input.amountCents, label, reference, once: !!input.once, active: true, createdAt: this.ports.clock.now(), opened: 0 };
+    const link: PaymentLink = {
+      id: this.ports.random.id(this.cfg.livemode ? "plink" : "plinkt"),
+      amountCents,
+      ...(custom ? { custom } : {}),
+      ...(items ? { items } : {}),
+      ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}),
+      ...(input.maxPayments ? { maxPayments: input.maxPayments, paid: 0, tracked: [] } : {}),
+      label,
+      reference,
+      once,
+      active: true,
+      createdAt: now,
+      opened: 0,
+    };
     await this.store.putMerchant({ ...m, links: [link, ...(m.links ?? [])].slice(0, LINK_LIMITS.kept) });
     await this.store.putIdempotency(`link:${link.id}`, { fingerprint: m.id, response: null });
     return link;
   }
 
+  /** What a visitor sees before paying: enough to choose an amount, nothing about the business's other links. */
+  async linkInfo(linkId: string): Promise<{ label: string; merchantName: string; amountCents: number; custom?: { minCents: number; maxCents: number } }> {
+    const { m, link } = await this.openableLink(linkId);
+    return { label: link.label, merchantName: m.name, amountCents: link.amountCents, ...(link.custom ? { custom: link.custom } : {}) };
+  }
+
+  private async openableLink(linkId: string): Promise<{ m: Merchant; link: PaymentLink }> {
+    if (typeof linkId !== "string" || !/^plinkt?_[A-Za-z0-9_-]{6,64}$/.test(linkId)) throw new EngineError("NOT_FOUND", "this link doesn't exist");
+    const owner = await this.store.getIdempotency(`link:${linkId}`);
+    if (!owner) throw new EngineError("NOT_FOUND", "this link doesn't exist");
+    const m = await this.merchant(owner.fingerprint);
+    const link = (m.links ?? []).find((l) => l.id === linkId);
+    if (!link || !link.active || m.pausedAt) throw new EngineError("NOT_FOUND", "this link is no longer active");
+    if (link.expiresAt && this.ports.clock.now() >= link.expiresAt) throw new EngineError("NOT_FOUND", "this link has ended");
+    return { m, link };
+  }
+
   async links(merchantId: string): Promise<PaymentLink[]> {
-    return ((await this.merchant(merchantId)).links ?? []).map(({ open: _open, ...l }) => l);
+    return ((await this.merchant(merchantId)).links ?? []).map(({ open: _open, tracked: _tracked, ...l }) => l);
   }
 
   async setLinkActive(merchantId: string, linkId: string, active: boolean): Promise<PaymentLink> {
@@ -1206,31 +1299,62 @@ export class RecievrEngine {
     if (!link) throw new EngineError("NOT_FOUND", "no such link");
     const next = { ...link, active };
     await this.store.putMerchant({ ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? next : l)) });
-    const { open: _open, ...shown } = next;
+    const { open: _open, tracked: _tracked, ...shown } = next;
     return shown;
   }
 
-  /** Someone opened a link: the checkout to send them to. `visitor` is the address they came from, for pacing. */
-  async openLink(linkId: string, visitor: string): Promise<{ checkout_url: string }> {
-    if (typeof linkId !== "string" || !/^plinkt?_[A-Za-z0-9_-]{6,64}$/.test(linkId)) throw new EngineError("NOT_FOUND", "this link doesn't exist");
-    const owner = await this.store.getIdempotency(`link:${linkId}`);
-    if (!owner) throw new EngineError("NOT_FOUND", "this link doesn't exist");
+  /**
+   * Someone opened a link: the checkout to send them to. `visitor` is the address they came from, for pacing.
+   * `chosenCents` is the amount a customer picked on a link that lets them choose.
+   */
+  async openLink(linkId: string, visitor: string, chosenCents?: number): Promise<{ checkout_url: string }> {
+    const first = await this.openableLink(linkId);
     this.limit(`link-visitor:${visitor}`, LINK_LIMITS.perVisitor);
-    let m = await this.merchant(owner.fingerprint);
-    const link = (m.links ?? []).find((l) => l.id === linkId);
-    if (!link || !link.active || m.pausedAt) throw new EngineError("NOT_FOUND", "this link is no longer active");
+    let amount = first.link.amountCents;
+    if (first.link.custom) {
+      const { minCents, maxCents } = first.link.custom;
+      if (chosenCents === undefined) throw new EngineError("INVALID_REQUEST", "choose an amount");
+      if (!Number.isSafeInteger(chosenCents) || chosenCents < minCents || chosenCents > maxCents) throw new EngineError("INVALID_REQUEST", `choose an amount from ${dollars(minCents)} to ${dollars(maxCents)}`);
+      amount = chosenCents;
+    }
     return this.oneAtATime(`link:${linkId}`, async () => {
-      m = await this.merchant(m.id);
-      const cur = (m.links ?? []).find((l) => l.id === linkId) as PaymentLink;
+      const { m, link: cur } = await this.openableLink(linkId);
       // An invoice reopens the checkout already made for it while that one can still be paid.
       if (cur.once && cur.open) {
         const prev = await this.store.getSession(cur.open.sessionId);
-        if (prev && ["paid", "converting", "forwarding", "settled", "held"].includes(prev.value.state)) throw new EngineError("SESSION_CLOSED", "this invoice is already paid");
+        if (prev && PAID_STATES.has(prev.value.state)) throw new EngineError("SESSION_CLOSED", "this invoice is already paid");
         if (prev && prev.value.state !== "expired" && prev.value.expiresAt > this.ports.clock.now()) return { checkout_url: this.sessionReply(prev.value, cur.open.token).checkout_url };
       }
+      // A limited link counts what's paid and what's still being paid, so it can never sell more than it has.
+      let tracked = cur.tracked;
+      let paid = cur.paid;
+      if (cur.maxPayments) {
+        const now = this.ports.clock.now();
+        const keep: string[] = [];
+        let done = 0;
+        for (const id of cur.tracked ?? []) {
+          const st = (await this.store.getSession(id))?.value;
+          if (!st) continue;
+          if (PAID_STATES.has(st.state)) done++;
+          if (PAID_STATES.has(st.state) || (st.state !== "expired" && st.expiresAt > now) || st.state === "confirming" || st.state === "underpaid") keep.push(id);
+        }
+        paid = done;
+        if (done >= cur.maxPayments) {
+          // Keep the count the dashboard shows, then say no.
+          if (cur.paid !== done) await this.store.putMerchant({ ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? { ...cur, paid: done, tracked: keep } : l)) });
+          throw new EngineError("SESSION_CLOSED", "this link has reached its limit");
+        }
+        if (keep.length >= cur.maxPayments) throw new EngineError("RATE_LIMITED", "every place is being paid for right now");
+        tracked = keep;
+      }
       this.limit(`link:${linkId}`, LINK_LIMITS.perLink);
-      const { s, tok } = await this.startSession(m, cur.amountCents, cur.reference, { linkId });
-      const next: PaymentLink = { ...cur, opened: cur.opened + 1, ...(cur.once ? { open: { sessionId: s.id, token: tok.token } } : {}) };
+      const { s, tok } = await this.startSession(m, amount, cur.reference, { linkId });
+      const next: PaymentLink = {
+        ...cur,
+        opened: cur.opened + 1,
+        ...(cur.once ? { open: { sessionId: s.id, token: tok.token } } : {}),
+        ...(cur.maxPayments ? { tracked: [...(tracked ?? []), s.id], paid } : {}),
+      };
       await this.store.putMerchant({ ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? next : l)) });
       return { checkout_url: this.sessionReply(s, tok.token).checkout_url };
     });

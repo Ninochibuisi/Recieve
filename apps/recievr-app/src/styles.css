@@ -422,3 +422,7 @@ a.link { color: inherit; text-decoration: underline; text-underline-offset: 3px;
 @media (prefers-reduced-motion: reduce) {
   .opt-in-panel { animation: none; }
 }
+
+/* payment link QR sheet */
+.qr-sheet { align-items: center; text-align: center; }
+.qr-sheet .mono { word-break: break-all; }

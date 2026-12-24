@@ -2,10 +2,9 @@
  * Sign-in your way: password, emailed code or link, authenticator app or
  * passkey. Extra protection is recommended, never forced.
  */
-import qrcode from "qrcode-generator";
 import { useEffect, useMemo, useState } from "react";
 import { api, ApiError, cancelled, whenCodeNeeded, type Me, type SignInStep } from "./api";
-import { Button, CopyButton, Dialog, Field, Problem } from "./ui";
+import { Button, CopyButton, Dialog, Field, Problem, Qr } from "./ui";
 
 const message = (e: unknown, fallback: string) => (cancelled(e) ? null : e instanceof ApiError ? e.message : fallback);
 
@@ -210,23 +209,6 @@ export function ResetPassword({ email: start, onDone }: { email: string; onDone:
 
 /* ---------- Security page: password and authenticator ---------- */
 
-function Qr({ text }: { text: string }) {
-  const { d, n } = useMemo(() => {
-    const qr = qrcode(0, "M");
-    qr.addData(text);
-    qr.make();
-    const n = qr.getModuleCount();
-    let d = "";
-    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) d += `M${c} ${r}h1v1h-1z`;
-    return { d, n };
-  }, [text]);
-  return (
-    <svg className="qr" width="180" height="180" viewBox={`-2 -2 ${n + 4} ${n + 4}`} role="img" aria-label="Code to scan with your authenticator app" shapeRendering="crispEdges">
-      <rect x="-2" y="-2" width={n + 4} height={n + 4} fill="#fff" />
-      <path d={d} fill="#111" />
-    </svg>
-  );
-}
 
 export function PasswordCard({ me, refresh, Card }: { me: Me; refresh: () => void; Card: (p: { title: string; note: string; children: React.ReactNode }) => React.ReactElement }) {
   const [open, setOpen] = useState(false);
@@ -309,7 +291,7 @@ export function AuthenticatorCard({ me, refresh, Card }: { me: Me; refresh: () =
       {setup ? (
         <form className="stack" onSubmit={(e) => (e.preventDefault(), void run(async () => (await api.totpFinish(code.trim()), setSetup(null), setCode(""), refresh()), "Couldn't check the code."))}>
           <p className="muted small">Scan, then enter the code shown.</p>
-          <Qr text={setup.otpauth} />
+          <Qr text={setup.otpauth} label="Code to scan with your authenticator app" />
           <div className="secret">
             <div className="row between">
               <span className="label">Or type this key</span>
