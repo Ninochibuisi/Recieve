@@ -167,10 +167,11 @@ export const MAX_TRANSFERS_PER_CHECKOUT = 50;
 export const CHECKOUT_CHAINS: readonly ChainId[] = Object.freeze(["ethereum", "arbitrum", "base", "optimism", "polygon", "bsc", "avalanche", "tron", "solana", "bitcoin", "litecoin"] as ChainId[]);
 
 /**
- * The checkout networks this software can watch for deposits today: tokens on EVM networks, read from their
- * Transfer logs. Tron, Solana, Bitcoin and Litecoin have no deposit watcher yet, and neither does any network's
- * own coin (ETH, BNB and so on send no token log), so none of those is ever given an address. A server still
- * only receives on the networks it has nodes and keys for; this is the most it may claim.
+ * The EVM checkout networks this software can watch for deposits: tokens from their Transfer logs, and each
+ * network's own coin by balance where a server turns that on. Bitcoin is received separately, as a same-coin
+ * network (SAME_COIN_CHAINS), when a server has its data services. Tron, Solana and Litecoin have no deposit
+ * watcher yet, so they are never given an address or offered at checkout. A server still only receives on the
+ * networks it has nodes and keys for; this is the most it may claim.
  */
 export const RECEIVING_CHAINS: readonly ChainId[] = Object.freeze(CHECKOUT_CHAINS.filter((c) => CHAINS[c].family === "evm"));
 

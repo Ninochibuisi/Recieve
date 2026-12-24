@@ -70,6 +70,12 @@ const pick = async (p, sym, net) => {
   await p.getByRole("button", { name: new RegExp(`^${sym},`) }).click();
   await p.getByRole("button", { name: new RegExp(`^${net}(,|$)`) }).click();
 };
+// To a fresh address: Tron and the other address-only networks aren't offered until Recievr receives on them,
+// so these use a token on Ethereum and switch from the wallet to an address.
+const pickAddress = async (p, sym, net) => {
+  await pick(p, sym, net);
+  await p.getByRole("button", { name: "Send to an address instead" }).click();
+};
 const moreCoins = async (p) => {
   await p.getByRole("button", { name: /More coins/ }).click();
   await p.locator(".coin-sheet").waitFor();
@@ -146,7 +152,7 @@ try {
   await step("address: QR, copy confirms itself, paste check catches a swapped address", async () => {
     const p = await newPage();
     await open(p);
-    await pick(p, "USDT", "Tron");
+    await pickAddress(p, "USDT", "Ethereum");
     await p.locator(".qr").waitFor();
     await p.getByRole("button", { name: /^Copy address/ }).click();
     await toast(p, "Address copied");
@@ -163,9 +169,17 @@ try {
   await step("coins that need an address switch the method automatically", async () => {
     const p = await newPage();
     await open(p);
+    // Networks Recievr can't receive on yet aren't offered at all.
     await moreCoins(p);
-    await p.getByPlaceholder(/Search, or paste/).fill("trx");
-    await p.locator(".token").first().click();
+    for (const q of ["trx", "sol", "ltc", "doge"]) {
+      await p.getByPlaceholder(/Search, or paste/).fill(q);
+      await p.getByText(/^Nothing matches/).waitFor();
+    }
+    await p.keyboard.press("Escape");
+    await moreCoins(p);
+    // Bitcoin is paid to an address only.
+    await p.getByPlaceholder(/Search, or paste/).fill("btc");
+    await p.locator(".token").filter({ has: p.locator(".token-symbol", { hasText: /^BTC$/ }) }).click();
     await p.locator(".qr").waitFor();
     await p.getByText("Waiting for your payment").waitFor();
   });
@@ -272,7 +286,7 @@ try {
   await step("the address is for this payment only and shows when it expires", async () => {
     const p = await newPage();
     await open(p);
-    await pick(p, "USDT", "Tron");
+    await pickAddress(p, "USDT", "Ethereum");
     await p.getByText(/For this payment only\. Expires in 5\d:\d\d/).waitFor();
   });
 
@@ -290,7 +304,7 @@ try {
   await step("journey: waiting, seen, confirming, confirmed, then the receipt asks one question", async () => {
     const p = await newPage();
     await open(p);
-    await pick(p, "USDT", "Tron");
+    await pickAddress(p, "USDT", "Ethereum");
     await p.locator(".listening", { hasText: "Waiting for your payment" }).waitFor();
     await p.locator(".orb-confirming").waitFor({ timeout: 15000 });
     await p.locator(".tl-now", { hasText: "Confirming" }).waitFor();
@@ -308,7 +322,7 @@ try {
   await step("report: plain choices, a transaction check, and a person when asked", async () => {
     const p = await newPage();
     await open(p);
-    await pick(p, "USDT", "Tron");
+    await pickAddress(p, "USDT", "Ethereum");
     await p.getByRole("button", { name: /Already sent it/ }).click();
     const sheet = p.getByRole("dialog", { name: "Tell us what happened" });
     await sheet.waitFor();
