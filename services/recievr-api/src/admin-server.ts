@@ -93,6 +93,8 @@ const HEADERS: Record<string, string> = {
   "strict-transport-security": "max-age=63072000; includeSubDomains",
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
+  // No business, payment link or checkout is ever listed by a search engine.
+  "x-robots-tag": "noindex, nofollow, noarchive",
   "referrer-policy": "no-referrer",
   "cross-origin-opener-policy": "same-origin",
   "cross-origin-resource-policy": "same-origin",
@@ -342,6 +344,8 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     let settled7dCents = 0;
     let open = 0;
     const attention: { project: string; projectName: string; kind: string; id: string; note: string; at: string }[] = [];
+    // The general checks, as counts, so an owner can see at a glance what's waiting.
+    const checks = { held: 0, failed: 0, payoutsWaiting: 0, webhooksFailing: 0, reports: 0, pausedProjects: projects.filter((m) => m.pausedAt).length };
     const daily = new Map<string, number>();
     const ratings: number[] = [];
     for (let i = 13; i >= 0; i--) daily.set(new Date(now - i * 86_400_000).toISOString().slice(0, 10), 0);
@@ -355,19 +359,27 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
         if (done && daily.has(day)) daily.set(day, (daily.get(day) ?? 0) + s.amountCents);
         if (["awaiting_payment", "confirming", "converting", "forwarding"].includes(s.state)) open++;
         if (s.feedback && age < 30 * 86_400_000) ratings.push(s.feedback.rating);
+        if (s.state === "held") checks.held++;
+        if (s.state === "failed") checks.failed++;
         if (s.state === "held") attention.push({ project: m.id, projectName: m.name, kind: "payment", id: s.id, note: "Payment held for review: funds came from a flagged address", at: s.createdAt.toISOString() });
         if (s.state === "failed") attention.push({ project: m.id, projectName: m.name, kind: "payment", id: s.id, note: "Conversion or forwarding couldn't complete", at: s.createdAt.toISOString() });
       }
       const money = await deps.payouts.overviewFor(m.id);
+      checks.payoutsWaiting += money.payouts.filter((p) => p.status === "pending_approval").length;
       for (const p of money.payouts) if (p.status === "pending_approval") attention.push({ project: m.id, projectName: m.name, kind: "payout", id: p.id, note: `Payout of ${(p.amountCents / 100).toFixed(2)} waiting for approval`, at: p.createdAt.toISOString() });
       const failing = (await deps.engine.webhookDeliveries(m.id)).filter((o) => o.status === "dead" || (o.status === "pending" && o.attempts >= 3));
+      if (failing.length) checks.webhooksFailing++;
       if (failing.length) attention.push({ project: m.id, projectName: m.name, kind: "webhook", id: failing[0]!.id, note: `${failing.length} webhook ${failing.length === 1 ? "delivery is" : "deliveries are"} failing`, at: new Date((failing[0]!.event.created ?? 0) * 1000).toISOString() });
     }
     const reports = await deps.engine.openReports(200);
+    checks.reports = reports.length;
     if (reports.length) attention.push({ project: reports[0]!.session.merchantId, projectName: reports[0]!.merchantName, kind: "report", id: reports[0]!.report.id, note: `${reports.length} customer ${reports.length === 1 ? "report needs" : "reports need"} a person`, at: new Date(reports[0]!.report.at).toISOString() });
     // Satisfaction over the last 30 days: the share of 4 and 5 ratings, and how many answered.
     const satisfaction = ratings.length ? { score: Math.round((ratings.filter((r) => r >= 4).length / ratings.length) * 100), average: Math.round((ratings.reduce((a, b) => a + b, 0) / ratings.length) * 10) / 10, answers: ratings.length } : null;
-    return { projects: projects.length, paused: projects.filter((m) => m.pausedAt).length, payments24h, settled7dCents, open, attention, satisfaction, daily: [...daily].map(([day, cents]) => ({ day, cents })) };
+    // Businesses and people live on the live server only.
+    const people = deps.accounts ? await deps.accounts.stats(now) : null;
+    if (people?.reviewsWaiting) attention.push({ project: "", projectName: "Businesses", kind: "review", id: "reviews", note: `${people.reviewsWaiting} business ${people.reviewsWaiting === 1 ? "review is" : "reviews are"} waiting for a decision`, at: new Date(now).toISOString() });
+    return { projects: projects.length, paused: checks.pausedProjects, payments24h, settled7dCents, open, attention, satisfaction, checks, people, daily: [...daily].map(([day, cents]) => ({ day, cents })) };
   });
 
   /* ----- projects ----- */

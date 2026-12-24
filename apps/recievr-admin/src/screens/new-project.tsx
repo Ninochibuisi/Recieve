@@ -3,7 +3,7 @@ import { api, type NewProject as Input } from "../api";
 import { go } from "../App";
 import { Address, Button, Field, SecretReveal, useLoad, useStepUp, useToast } from "../ui";
 
-type Draft = { name: string; domain: string; webhookUrl: string; origins: string; asset: string; address: string; xpub: string; single: boolean };
+type Draft = { name: string; domain: string; webhookUrl: string; origins: string; asset: string; address: string };
 
 const isHttps = (u: string) => {
   try {
@@ -14,6 +14,13 @@ const isHttps = (u: string) => {
   }
 };
 
+/** What a payout address looks like on each kind of network, so the form can catch a pasted address for the wrong one. */
+export function addressShape(chain: string): { test: RegExp; holder: string; hint: string } {
+  if (chain === "tron") return { test: /^T[1-9A-HJ-NP-Za-km-z]{33}$/, holder: "T…", hint: "A Tron address, starting with T." };
+  if (chain === "solana") return { test: /^[1-9A-HJ-NP-Za-km-z]{32,44}$/, holder: "", hint: "A Solana address." };
+  return { test: /^0x[0-9a-fA-F]{40}$/, holder: "0x…", hint: "An address starting with 0x." };
+}
+
 function check(d: Draft) {
   const e: Partial<Record<keyof Draft, string>> = {};
   if (!d.name.trim()) e.name = "Give it a name you'll recognise.";
@@ -22,9 +29,7 @@ function check(d: Draft) {
   const origins = d.origins.split(/[\s,]+/).filter(Boolean);
   if (origins.length === 0 || origins.some((o) => !isHttps(o) || new URL(o).origin !== o.replace(/\/$/, ""))) e.origins = "Full https origins, like https://shop.example.com, one per line.";
   if (!d.asset) e.asset = "Choose what you want to receive.";
-  if (!/^0x[0-9a-fA-F]{40}$/.test(d.address.trim()) && !/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(d.address.trim())) e.address = "That doesn't look like a wallet address for this network.";
-  if (!d.single && !d.xpub.trim()) e.xpub = "Add your wallet's extended public key, or choose one address for every payment below.";
-  else if (!d.single && !/^xpub[1-9A-HJ-NP-Za-km-z]{100,115}$/.test(d.xpub.trim())) e.xpub = "An extended public key starts with xpub. Never paste a private key.";
+  if (!addressShape(d.asset.split(":")[0] ?? "").test.test(d.address.trim())) e.address = "That doesn't look like a wallet address for this network.";
   return e;
 }
 
@@ -32,7 +37,7 @@ export function NewProject() {
   const opts = useLoad(() => api.options());
   const stepUp = useStepUp();
   const toast = useToast();
-  const [d, setD] = useState<Draft>({ name: "", domain: "", webhookUrl: "", origins: "", asset: "arbitrum:USDC", address: "", xpub: "", single: false });
+  const [d, setD] = useState<Draft>({ name: "", domain: "", webhookUrl: "", origins: "", asset: "arbitrum:USDC", address: "" });
   const [step, setStep] = useState<"form" | "review">("form");
   const [tried, setTried] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
@@ -51,7 +56,6 @@ export function NewProject() {
     chain,
     symbol,
     address: d.address.trim(),
-    ...(d.single ? { singleAddress: true } : { settlementXpub: d.xpub.trim() }),
   };
 
   if (created)
@@ -128,19 +132,9 @@ export function NewProject() {
               </select>
             )}
           </Field>
-          <Field label={`Your wallet address on ${chainName}`} hint="Paste it from your wallet. Don't type it, and don't copy it from a past transaction." error={show("address")}>
-            {(id, dd) => <input id={id} aria-describedby={dd} className="input mono" value={d.address} onChange={set("address")} placeholder="0x…" autoCapitalize="off" autoComplete="off" spellCheck={false} />}
+          <Field label={`Your wallet address on ${chainName}`} hint={`${addressShape(chain).hint} Paste it from your wallet. Don't type it, and don't copy it from a past transaction. Every payment is sent here. For the most privacy, use a deposit address from an exchange account, so nobody can add up the sales.`} error={show("address")}>
+            {(id, dd) => <input id={id} aria-describedby={dd} className="input mono" value={d.address} onChange={set("address")} placeholder={addressShape(chain).holder} autoCapitalize="off" autoComplete="off" spellCheck={false} />}
           </Field>
-          {!d.single ? (
-            <Field label="Wallet extended public key" hint="Each payment lands at a new address of yours, so nobody who pays you can see your other payments or add up your income. Public key only; a private key is refused." error={show("xpub")}>
-              {(id, dd) => <input id={id} aria-describedby={dd} className="input mono" value={d.xpub} onChange={set("xpub")} placeholder="xpub…" autoCapitalize="off" autoComplete="off" spellCheck={false} />}
-            </Field>
-          ) : null}
-          <label className="row small">
-            <input type="checkbox" checked={d.single} onChange={(e) => setD({ ...d, single: e.target.checked })} />
-            Send every payment to the address above instead
-          </label>
-          {d.single ? <p className="muted small">Anyone who pays this project once can look up that address and see every other payment to it.</p> : null}
           <div className="row end">
             <Button type="button" onClick={() => go("/projects")}>
               Cancel
@@ -163,8 +157,6 @@ export function NewProject() {
             <dd>
               {symbol} on {chainName}
             </dd>
-            <dt>Privacy</dt>
-            <dd>{input.settlementXpub ? "A fresh address for every payment" : "Every payment to the address below"}</dd>
           </dl>
           <div className="addr-check">
             <span className="label">Settlement address</span>

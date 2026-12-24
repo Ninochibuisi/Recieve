@@ -15,7 +15,8 @@ A single transfer: the amount, the token, the time, the sending and receiving ad
 | **Which addresses are yours, from the nodes we read** | Private watching: nodes are asked for every transfer of a token in a block range, and our addresses are matched on our own server. Receipts are fetched per block. The node operator never learns which addresses or transactions we care about. | `RECIEVR_PRIVATE_WATCH=1` (default); `ChainWatcher` |
 | **Native coins (ETH, BNB, POL, AVAX)** | A coin sent straight to an address leaves no token record, so it can only be found by reading the address's balance, which names the address to the node. Native coins are therefore off in private mode. With `RECIEVR_PRIVATE_WATCH=0` they are read from Recievr's own nodes, which is where they should be read. | `RECIEVR_NATIVE_COINS`; `NativeWatcher` |
 | **Bitcoin** | A Bitcoin payment is found by asking a data service about the checkout's address, which names it. Bitcoin is therefore off in private mode. With `RECIEVR_PRIVATE_WATCH=0` it is read from the two services in `RECIEVR_BITCOIN_ESPLORA`, which should be your own (electrs or mempool). Every checkout has its own address, so one payment's address says nothing about another's. | `RECIEVR_BITCOIN_ESPLORA`; `UtxoWatcher` |
-| **Your revenue total** | Every payment uses a fresh deposit address, and with a settlement xpub every payment also settles to a **fresh address of yours**. There is no single address whose history adds up to your revenue. | `--settle-xpub` |
+| **Your revenue total** | A business gives one wallet address and nothing else. Every payment uses a fresh deposit address, and payouts leave the business's own wallet in batches at random times, so no customer's payment points straight at the business. For the most privacy a business pays out to a deposit address at an exchange (below), whose history isn't theirs alone. | Setup asks only for a wallet address |
+| **Search engines** | Every page and reply from Recievr says `noindex, nofollow, noarchive`, so no business, payment link or checkout is ever listed. | `x-robots-tag` |
 | **Which companies use Recievr, and how they relate** | Each company has its **own wallet**. Its payments are converted into it and paid out from it; no two companies' money ever passes through the same address. | `RECIEVR_VAULT_XPUB_<CHAIN>` |
 | **Which payout belongs to which order** | Payouts wait a **random 30 minutes to 6 hours**, then a company's waiting payments go out **together in one transfer**. The amount on chain is a sum of several orders and the time matches none of them. | `forwardDelayMinSeconds`, `forwardDelayMaxSeconds` |
 | **Who can create projects** | Nobody over the internet. Projects are added on the server with the CLI; HTTP onboarding is off. | `RECIEVR_ALLOW_ONBOARDING=0` (default) |
@@ -59,7 +60,7 @@ This is what most businesses do, and the strongest step on top of the above. Set
 
 - Use the custodian's address for that network and coin exactly. A wrong network can't be recovered.
 - The usual 24-hour wait and first test transfer still apply when the address changes.
-- With a custodian, leave the settlement xpub unset: the custodian address stays the same and that is fine, because its history isn't yours alone.
+- The custodian address stays the same and that is fine, because its history isn't yours alone.
 
 ## What this can't hide, and shouldn't
 

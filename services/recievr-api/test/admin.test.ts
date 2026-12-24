@@ -567,6 +567,19 @@ test("business reviews: owners see what was sent and decide with a passkey touch
   await store.putOrg({ id: "org_draftonly01", name: "Not sent yet", mode: "live", review: { ...review, status: "draft", submittedAt: null }, projects: [], createdAt: new Date().toISOString() });
   const t = await setup({ accounts });
   const { pk, cookie } = await t.enroll();
+  // The overview counts businesses and people, and says a review is waiting; numbers only, no names or emails.
+  await store.insert({ id: "acct_bea0000001", email: "bea@northwind.example", userHandle: "hb", passkeys: [], recoveryCodes: [], recoveryContact: null, recovery: null, networks: [], createdAt: new Date().toISOString() });
+  const ov = (await t.get("/admin/api/overview", cookie)).json() as { people: { businesses: number; liveBusinesses: number; people: number; newPeople7d: number; reviewsWaiting: number; daily: { people: number }[] }; checks: Record<string, number>; attention: { kind: string }[] };
+  assert.equal(ov.people.businesses, 2);
+  assert.equal(ov.people.liveBusinesses, 2);
+  assert.equal(ov.people.people, 1);
+  assert.equal(ov.people.newPeople7d, 1);
+  assert.equal(ov.people.reviewsWaiting, 1, "drafts aren't counted");
+  assert.equal(ov.people.daily.length, 14);
+  assert.equal(ov.people.daily.at(-1)?.people, 1, "today's sign-up");
+  assert.deepEqual(Object.keys(ov.checks).sort(), ["failed", "held", "pausedProjects", "payoutsWaiting", "reports", "webhooksFailing"]);
+  assert.ok(ov.attention.some((a) => a.kind === "review"));
+  assert.doesNotMatch(JSON.stringify(ov.people), /northwind|bea@/i, "counts only");
   assert.equal((await t.get("/admin/api/reviews")).statusCode, 401, "owners only");
   const list = (await t.get("/admin/api/reviews", cookie)).json() as { on: boolean; reviews: { id: string; status: string; business: { legalName: string } }[] };
   assert.equal(list.on, true);

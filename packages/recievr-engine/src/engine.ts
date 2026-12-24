@@ -215,8 +215,6 @@ export type EngineConfig = {
    * minimum out may sit this far under the full amount. The contract's market floor still applies.
    */
   stableSwapToleranceBps: number;
-  /** Live projects must give an xpub for fresh payout addresses, or opt in to a single address explicitly. */
-  privatePayoutsByDefault: boolean;
   /**
    * Checkouts at or above this many cents ask the customer for their name and country before a token can be
    * picked, as money laundering rules expect for one-off payments of $1,000 or more. 0 turns it off.
@@ -292,7 +290,6 @@ export const DEFAULT_CONFIG: Omit<EngineConfig, "pepper" | "checkoutBase" | "rou
   nativeDepositChains: [],
   slippageBps: 50,
   stableSwapToleranceBps: 30,
-  privatePayoutsByDefault: true,
   payerDetailsCents: 100_000,
   blockedCountries: ["CU", "IR", "KP", "SY"],
   maxPriceImpactBps: 100,
@@ -697,11 +694,8 @@ export class RecievrEngine {
     if (origins.some((o) => o === null)) throw new EngineError("INVALID_REQUEST", "allowed origins must be exact https origins");
     const asset = settlementAsset(input.settlement.chain, input.settlement.symbol);
     if (!isValidPayoutAddress(input.settlement.chain, input.settlement.address)) throw new EngineError("INVALID_REQUEST", "settlement address fails validation");
-    // Live projects get a fresh payout address for every payment unless they choose one address knowingly:
-    // with one address, anyone who pays the business once can follow the money and add up all its sales.
-    if (this.cfg.livemode && this.cfg.privatePayoutsByDefault && input.settlementXpub === undefined && input.singleAddress !== true) {
-      throw new EngineError("INVALID_REQUEST", "give an extended public key (settlement xpub) so each payment goes to a fresh address of yours, or choose a single payout address knowing anyone who pays you can see your other payments");
-    }
+    // A wallet address is all a business gives. An extended public key stays an optional extra through the API,
+    // for businesses that want a new address of theirs for every payment; nothing asks for one.
     let settlementXpub: string | undefined;
     if (input.settlementXpub !== undefined) {
       if (!this.ports.payTo || !this.ports.checkXpub) throw new EngineError("INVALID_REQUEST", "fresh settlement addresses aren't available on this server");

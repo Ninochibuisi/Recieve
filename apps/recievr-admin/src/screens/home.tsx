@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, type Outflows } from "../api";
+import { api, type Checks, type Outflows, type PeopleStats } from "../api";
 import { Button, Dialog, Empty, Field, ago, money, useLoad, useStepUp, useToast, when } from "../ui";
 
 export function Overview() {
@@ -47,6 +47,10 @@ export function Overview() {
         </div>
       </section>
 
+      <CheckList checks={data.checks} reviews={data.people?.reviewsWaiting ?? 0} />
+
+      {data.people ? <People p={data.people} /> : null}
+
       <section className="panel">
         <div className="panel-head">
           <h2 className="h2">Received per day</h2>
@@ -78,7 +82,7 @@ export function Overview() {
           <ul className="list">
             {data.attention.map((a) => (
               <li key={`${a.kind}-${a.id}`}>
-                <a className="list-row" href={a.kind === "report" ? "#/reports" : `#/projects/${a.project}/${a.kind === "payout" ? "payouts" : a.kind === "webhook" ? "webhooks" : "payments"}`}>
+                <a className="list-row" href={a.kind === "report" ? "#/reports" : a.kind === "review" ? "#/businesses" : `#/projects/${a.project}/${a.kind === "payout" ? "payouts" : a.kind === "webhook" ? "webhooks" : "payments"}`}>
                   <span className={`dot tone-${a.kind === "payout" ? "warn" : "bad"}`} aria-hidden />
                   <span className="grow">
                     <span className="strong">{a.note}</span>
@@ -92,6 +96,104 @@ export function Overview() {
         )}
       </section>
     </div>
+  );
+}
+
+/** The general checks, each a count that links to where it's handled. Zero shows as all clear. */
+function CheckList({ checks, reviews }: { checks: Checks; reviews: number }) {
+  const rows: { label: string; n: number; href: string; tone: "bad" | "warn" }[] = [
+    { label: "Payments held for review", n: checks.held, href: "#/projects", tone: "bad" },
+    { label: "Payments that couldn't finish", n: checks.failed, href: "#/projects", tone: "bad" },
+    { label: "Payouts waiting for approval", n: checks.payoutsWaiting, href: "#/approvals", tone: "warn" },
+    { label: "Projects with failing webhooks", n: checks.webhooksFailing, href: "#/projects", tone: "warn" },
+    { label: "Customer reports open", n: checks.reports, href: "#/reports", tone: "warn" },
+    { label: "Business reviews waiting", n: reviews, href: "#/businesses", tone: "warn" },
+    { label: "Projects paused", n: checks.pausedProjects, href: "#/projects", tone: "warn" },
+  ];
+  return (
+    <section className="panel" aria-labelledby="checks-h">
+      <div className="panel-head">
+        <h2 className="h2" id="checks-h">
+          Checks
+        </h2>
+        <span className="muted small">{rows.every((r) => r.n === 0) ? "All clear" : `${rows.filter((r) => r.n > 0).length} to look at`}</span>
+      </div>
+      <ul className="list">
+        {rows.map((r) => (
+          <li key={r.label}>
+            <a className="list-row" href={r.href}>
+              <span className={`dot tone-${r.n ? r.tone : "ok"}`} aria-hidden />
+              <span className="grow">{r.label}</span>
+              <span className={`num strong ${r.n ? "" : "muted"}`}>{r.n}</span>
+            </a>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** Businesses and people: totals, the last week, and sign-ups per day. */
+function People({ p }: { p: PeopleStats }) {
+  const max = Math.max(1, ...p.daily.map((d) => d.people));
+  return (
+    <section className="panel" aria-labelledby="people-h">
+      <div className="panel-head">
+        <h2 className="h2" id="people-h">
+          Businesses and people
+        </h2>
+        <a className="muted small" href="#/businesses">
+          See all
+        </a>
+      </div>
+      <div className="stats" aria-label="Businesses and people">
+        <div className="stat">
+          <span className="label">Businesses</span>
+          <span className="stat-value num">
+            {p.businesses}
+            <span className="stat-sub"> · {p.liveBusinesses} live</span>
+          </span>
+        </div>
+        <div className="stat">
+          <span className="label">With a project</span>
+          <span className="stat-value num">{p.withProjects}</span>
+        </div>
+        <div className="stat">
+          <span className="label">People</span>
+          <span className="stat-value num">
+            {p.people}
+            {p.suspended ? <span className="stat-sub"> · {p.suspended} paused</span> : null}
+          </span>
+        </div>
+        <div className="stat">
+          <span className="label">Signed in with a passkey</span>
+          <span className="stat-value num">{p.people ? `${Math.round((p.withPasskey / p.people) * 100)}%` : "None yet"}</span>
+        </div>
+        <div className="stat">
+          <span className="label">Joined, last 7 days</span>
+          <span className="stat-value num">
+            {p.newPeople7d}
+            <span className="stat-sub">
+              {" "}
+              · {p.newBusinesses7d} {p.newBusinesses7d === 1 ? "business" : "businesses"}
+            </span>
+          </span>
+        </div>
+      </div>
+      <h3 className="h3 gap-top">Sign-ups per day</h3>
+      {p.daily.every((d) => d.people === 0) ? (
+        <Empty title="No sign-ups in the last 14 days." />
+      ) : (
+        <div className="bars" role="img" aria-label={`Sign-ups per day, highest ${max}`}>
+          {p.daily.map((d) => (
+            <div key={d.day} className="bar-col" title={`${d.day}: ${d.people} ${d.people === 1 ? "person" : "people"}, ${d.businesses} ${d.businesses === 1 ? "business" : "businesses"}`}>
+              <div className="bar" style={{ height: `${Math.max(2, (d.people / max) * 100)}%` }} />
+              <span className="bar-label">{new Date(`${d.day}T12:00:00Z`).toLocaleDateString("en-US", { day: "numeric" })}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }
 

@@ -162,7 +162,6 @@ try {
     await page.getByLabel("Webhook address").fill("https://senfive.com/api/recievr");
     await page.getByLabel("Sites allowed to show the checkout").fill("https://senfive.com");
     await page.getByLabel(/Your wallet address/).fill(ADDR);
-    await page.getByLabel("Send every payment to the address above instead").check();
     await shot(page, "4-add-project");
     await page.getByRole("button", { name: "Continue" }).click();
     await page.getByRole("heading", { name: "Check before adding" }).waitFor();
@@ -292,6 +291,23 @@ try {
     await page.getByRole("dialog").getByLabel("What happened").fill("Arrived late from the exchange; matched to the order.");
     await page.getByRole("button", { name: "Close report" }).click();
     await page.getByText("Nothing to look at").waitFor();
+  });
+
+  await step("overview: how many businesses and people, sign-ups per day, and the checks, each linking to where it's handled", async () => {
+    await page.getByRole("link", { name: "Overview" }).first().click();
+    const people = page.getByRole("region", { name: "Businesses and people" });
+    await people.waitFor();
+    const n = await accountStore.orgs();
+    assert.equal(await people.locator(".stat").filter({ hasText: /^Businesses/ }).locator(".stat-value").innerText().then((t) => Number(t.split(" ")[0])), n.length, "the business count matches the records");
+    await people.getByRole("heading", { name: "Sign-ups per day" }).waitFor();
+    assert.equal(await people.locator(".bar-col").count(), 14, "two weeks of sign-ups");
+    const checks = page.getByRole("region", { name: "Checks" });
+    const reviews = checks.getByRole("link", { name: /Business reviews waiting/ });
+    assert.equal(Number(await reviews.locator(".num").innerText()), n.filter((o) => o.review?.status === "submitted").length, "reviews waiting match the records");
+    assert.equal(await checks.getByRole("link", { name: /Payments held for review/ }).locator(".num").innerText(), "0");
+    await shot(page, "10d-overview-people");
+    await reviews.click();
+    await page.getByRole("heading", { name: "Businesses" }).first().waitFor();
   });
 
   await step("stop switch: one owner stops all money going out; starting again takes both", async () => {

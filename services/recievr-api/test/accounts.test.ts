@@ -647,10 +647,8 @@ test("live dashboard: live payments at once with no account limits; approval add
   assert.ok(t.mail.some((m) => m.to.includes("ada@northwind.example") && m.subject === "Your business is verified"));
   assert.equal((await t.get("/app/api/me", owner.cookie)).json().orgs[0].review, "approved");
   assert.equal((await t.get(`${url}/limits`, owner.cookie)).json().level, null, "approving adds no limits");
-  // a live project must choose fresh addresses or one address knowingly
-  const noChoice = await t.post(`${url}/projects`, { name: "Northwind", domain: "northwind.example", webhookUrl: "https://northwind.example/hooks", allowedOrigins: ["https://northwind.example"], chain: "arbitrum", symbol: "USDC", address: ADDR, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
-  assert.equal(noChoice.statusCode, 400, noChoice.body);
-  const live = await t.post(`${url}/projects`, { name: "Northwind", domain: "northwind.example", webhookUrl: "https://northwind.example/hooks", allowedOrigins: ["https://northwind.example"], chain: "arbitrum", symbol: "USDC", address: ADDR, singleAddress: true, useCase: "store", proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
+  // a live project needs only the wallet address
+  const live = await t.post(`${url}/projects`, { name: "Northwind", domain: "northwind.example", webhookUrl: "https://northwind.example/hooks", allowedOrigins: ["https://northwind.example"], chain: "arbitrum", symbol: "USDC", address: ADDR, useCase: "store", proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
   assert.equal(live.statusCode, 201, live.body);
   assert.match(live.json().apiKey, /^rcsk_live_/);
 });

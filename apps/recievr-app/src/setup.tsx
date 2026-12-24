@@ -4,7 +4,7 @@
  * test payment. The use case picks the words and the code sample; it changes
  * no rule about money.
  */
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 import { api, ApiError, cancelled, type NewProject, type Project, type UseCase } from "./api";
 import { referral, store } from "./local";
 import { live } from "./site";
@@ -87,8 +87,7 @@ const STEPS = ["What it's for", "About it", "Getting paid", "Your server"] as co
 export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose: () => void; onMade: (r: Awaited<ReturnType<typeof api.createProject>>) => void }) {
   const [step, setStep] = useState(0);
   const [opts, setOpts] = useState<Options | null>(null);
-  const [f, setF] = useState({ useCase: "" as UseCase | "", name: "", domain: "", webhookUrl: "", asset: "", address: "", payTo: "single" as "fresh" | "single", xpub: "" });
-  const advancedId = useId();
+  const [f, setF] = useState({ useCase: "" as UseCase | "", name: "", domain: "", webhookUrl: "", asset: "", address: "" });
   const isLive = live();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -100,7 +99,7 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
       setF((x) => ({ ...x, asset: x.asset || `${first?.chain}:${first?.symbol}` }));
     }, (e) => setError(errText(e, "Couldn't load the networks.")));
   }, []);
-  const set = (k: "name" | "domain" | "webhookUrl" | "asset" | "address" | "xpub") => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setF((x) => ({ ...x, [k]: e.target.value }));
+  const set = (k: "name" | "domain" | "webhookUrl" | "asset" | "address") => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setF((x) => ({ ...x, [k]: e.target.value }));
   const domain = f.domain.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
   const chain = f.asset.split(":")[0] ?? "";
   const shape = chain === "tron" ? { hint: "A Tron address, starting with T.", holder: "T…" } : chain === "solana" ? { hint: "A Solana address.", holder: "" } : { hint: "An address starting with 0x.", holder: "0x…" };
@@ -121,8 +120,6 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
         symbol,
         address: f.address.trim(),
         ...(f.useCase ? { useCase: f.useCase } : {}),
-        ...(isLive && f.payTo === "fresh" ? { settlementXpub: f.xpub.trim() } : {}),
-        ...(isLive && f.payTo === "single" ? { singleAddress: true } : {}),
         ...(ref ? { referralCode: ref } : {}),
       };
       const r = await api.createProject(org, p, await api.proof());
@@ -189,35 +186,9 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
                 </select>
               )}
             </Field>
-            <Field label="Your wallet address" hint={`${shape.hint} Payouts go here, straight to you.${isLive ? ` Check it twice: money sent to a wrong address can't be brought back.${asset ? ` If it's an exchange address, make sure the exchange takes ${asset.symbol} on ${asset.chainName}.` : ""}` : " In test mode nothing real is sent."}`}>
+            <Field label="Your wallet address" hint={`${shape.hint} Payouts go here, straight to you. For the most privacy, use a deposit address from your exchange account: many people's money passes through it, so nobody can add up your sales.${isLive ? ` Check it twice: money sent to a wrong address can't be brought back.${asset ? ` If it's an exchange address, make sure the exchange takes ${asset.symbol} on ${asset.chainName}.` : ""}` : " In test mode nothing real is sent."}`}>
               {(id, d) => <input id={id} aria-describedby={d} className="input mono" required maxLength={100} spellCheck={false} autoComplete="off" value={f.address} onChange={set("address")} placeholder={shape.holder} autoFocus />}
             </Field>
-            {isLive ? (
-              <div className="opt-in">
-                <label className="opt-in-row">
-                  <input
-                    type="checkbox"
-                    checked={f.payTo === "fresh"}
-                    onChange={(e) => setF((x) => ({ ...x, payTo: e.target.checked ? "fresh" : "single" }))}
-                    aria-describedby={`${advancedId}-d`}
-                    aria-controls={`${advancedId}-p`}
-                  />
-                  <span className="opt-in-text">
-                    <span className="opt-in-title">Advanced: a new address of mine for every payment</span>
-                    <span id={`${advancedId}-d`} className="opt-in-hint">
-                      Optional. Keeps your sales private from the people who pay you.
-                    </span>
-                  </span>
-                </label>
-                {f.payTo === "fresh" ? (
-                  <div id={`${advancedId}-p`} className="opt-in-panel">
-                    <Field label="Extended public key" hint="Starts with xpub, in your wallet's account details. It can make addresses but never spend. The address above must come from this same wallet.">
-                      {(id, d) => <input id={id} aria-describedby={d} className="input mono" required minLength={100} maxLength={120} spellCheck={false} autoComplete="off" autoCapitalize="off" value={f.xpub} onChange={set("xpub")} placeholder="xpub…" autoFocus />}
-                    </Field>
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
           </>
         ) : null}
         {step === 3 ? (
@@ -240,12 +211,6 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
                 <dt>To</dt>
                 <dd className="mono break">{f.address.trim()}</dd>
               </div>
-              {isLive && f.payTo === "fresh" ? (
-                <div>
-                  <dt>Each payment</dt>
-                  <dd>A new address from this wallet</dd>
-                </div>
-              ) : null}
             </dl>
           </>
         ) : null}

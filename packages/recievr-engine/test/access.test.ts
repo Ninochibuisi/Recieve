@@ -74,13 +74,13 @@ test("the main secret key still does everything", async () => {
   assert.equal((await w.engine.getSession(w.reg.apiKey, s.id)).id, s.id);
 });
 
-test("live projects get a fresh payout address per payment unless they choose one address knowingly", async () => {
+test("a live project needs only a wallet address: no extended public key", async () => {
   const w = await world();
   const live = new (w.engine.constructor as typeof import("../src/index.js").RecievrEngine)((w.engine as unknown as { ports: never }).ports, { pepper: "p".repeat(40), checkoutBase: "https://checkout.recievr.test", routers: {}, hotWallets: {}, livemode: true });
   const base = { name: "Shop", domain: "shop.example", webhookUrl: "https://shop.example/hooks", allowedOrigins: ["https://shop.example"], settlement: { chain: "arbitrum" as const, symbol: "USDC", address: "0x976EA74026E726554dB657fA54763abd0C3a0aa9" } };
-  await assert.rejects(live.registerMerchant(base), /fresh address/);
-  const one = await live.registerMerchant({ ...base, singleAddress: true });
-  assert.equal(one.merchant.settlementXpub, undefined, "one address, chosen knowingly");
+  const one = await live.registerMerchant(base);
+  assert.equal(one.merchant.settlementXpub, undefined, "paid to the address given");
+  assert.equal(one.merchant.settlement.address, base.settlement.address);
 });
 
 test("the receipt invitation shows with the shop's referral link until the shop turns it off", async () => {
