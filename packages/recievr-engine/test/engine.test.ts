@@ -636,7 +636,7 @@ test("refund links: the customer gives their own address once; a wrong, used, ca
   assert.equal(r.status, "asking");
   assert.equal(r.to, "");
   const token = refundToken(s.id, r) as string;
-  assert.match(token, /^sess_.+\.rfd_.+\.[A-Za-z0-9_-]{32}$/);
+  assert.match(token, /^sess_.+\.rfdt_.+\.[A-Za-z0-9_-]{32}$/);
   // counted against what's left, so the same money can't be asked for twice
   await assert.rejects(w.engine.startRefund(id, s.id, { amountCents: 11_000 }), /up to/);
   const page = await w.engine.refundAsk(token, "1.2.3.4");
