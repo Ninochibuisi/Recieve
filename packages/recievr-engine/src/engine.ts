@@ -624,7 +624,7 @@ export type Refund = {
 
 /** A refund link: the customer gives their own address, so the business never types it. */
 export const REFUND_ASK = { days: 30, perLink: { burst: 10, perSecond: 10 / 3600 } } as const;
-const REFUND_TOKEN = /^(sess_[A-Za-z0-9_-]{6,58})\.(rfd_[A-Za-z0-9_-]{6,58})\.([A-Za-z0-9_-]{32})$/;
+const REFUND_TOKEN = /^(sess_[A-Za-z0-9_-]{6,58})\.(rfdt?_[A-Za-z0-9_-]{6,58})\.([A-Za-z0-9_-]{32})$/;
 export const refundToken = (sessionId: string, r: Pick<Refund, "id" | "ask">) => (r.ask ? `${sessionId}.${r.id}.${r.ask.secret}` : null);
 
 /** A report a person still has to look at. */
@@ -1053,7 +1053,8 @@ export class RecievrEngine {
       if (to && !isValidAddress(tok.chain, to)) throw new EngineError("INVALID_REQUEST", `that isn't a ${CHAINS[tok.chain].name} address`);
       if ((s.refunds ?? []).filter((r) => r.status === "waiting" || r.status === "asking").length >= 5) throw new EngineError("INVALID_REQUEST", "finish or cancel the refunds already waiting first");
       const now = this.ports.clock.now();
-      const base = { id: this.ports.random.id("rfd"), amountCents: input.amountCents, chain: tok.chain, token: tok.address, symbol: tok.symbol, units: centsToUnits(input.amountCents, tok.decimals), createdAt: now };
+      // A test refund says so in its id, so the gateway sends its link to the sandbox.
+      const base = { id: this.ports.random.id(this.cfg.livemode ? "rfd" : "rfdt"), amountCents: input.amountCents, chain: tok.chain, token: tok.address, symbol: tok.symbol, units: centsToUnits(input.amountCents, tok.decimals), createdAt: now };
       made = to
         ? { ...base, to: normalizeKey(tok.chain, to), status: "waiting" }
         : { ...base, to: "", status: "asking", ask: { secret: randomBytes(24).toString("base64url"), expiresAt: new Date(now.getTime() + REFUND_ASK.days * 86_400_000) } };

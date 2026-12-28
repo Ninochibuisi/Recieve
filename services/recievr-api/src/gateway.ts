@@ -10,6 +10,7 @@
  *   x-checkout-token cs_...          -> live
  *   /v1/... with no credential       -> refused
  *   /l/plinkt_... (a test link)      -> sandbox; any other /l/ -> live
+ *   /r/<id>.rfdt_... (a test refund) -> sandbox; any other /r/ -> live
  *   page, assets, preflight          -> live, or the sandbox while live is down
  *
  * The checkout page, its assets and CORS preflights are the same on both
@@ -51,6 +52,8 @@ export function routeFor(method: string, path: string, headers: { authorization?
   if (p === "/healthz" || p === "/readyz") return { to: "live" };
   // Payment links name their stack, and never fall back: a live link must never open a test checkout.
   if (p.startsWith("/l/")) return { to: p.startsWith("/l/plinkt_") ? "sandbox" : "live" };
+  // Refund links too: the other server would only say the link isn't active.
+  if (p.startsWith("/r/")) return { to: /^\/r\/[^./]+\.rfdt_/.test(p) ? "sandbox" : "live" };
   if (method === "GET" || method === "HEAD") return { to: "live", shared: true };
   return { to: "live" };
 }
