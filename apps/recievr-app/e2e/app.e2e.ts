@@ -282,6 +282,18 @@ try {
     await page.getByRole("button", { name: "Charge $0.00" }).waitFor();
     // a Bitcoin payout address: confirmed with a passkey touch, then held for 24 hours before customers see Bitcoin
     await page.locator(".subtabs").getByRole("link", { name: "Payouts" }).click();
+    // more networks: the main address is filled in, and nothing is picked for them
+    await page.getByRole("button", { name: "Add networks" }).click();
+    const nets = page.locator("[data-testid=network-payouts]");
+    assert.ok(await nets.getByRole("button", { name: "Save networks" }).isDisabled(), "nothing picked yet");
+    await nets.getByRole("checkbox", { name: /^Polygon/ }).check();
+    await nets.getByRole("checkbox", { name: /^Optimism|^OP/ }).check();
+    await nets.getByRole("button", { name: "Save networks" }).click();
+    await nets.getByRole("button", { name: "Remove Polygon" }).waitFor();
+    await shot(page, "8e6-networks");
+    await page.setViewportSize({ width: 320, height: 800 });
+    await noSideScroll(page, "payout networks");
+    await page.setViewportSize({ width: 1360, height: 900 });
     await page.getByRole("heading", { name: "Bitcoin payouts" }).waitFor();
     await page.getByRole("button", { name: "Add a Bitcoin address" }).click();
     await page.getByLabel("Your Bitcoin address").fill("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");

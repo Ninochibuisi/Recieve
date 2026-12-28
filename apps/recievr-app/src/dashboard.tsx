@@ -10,6 +10,7 @@ import { PaymentLinks } from "./links";
 import { Till } from "./till";
 import { BillingPlans } from "./plans";
 import { CoinPayout } from "./coin-payout";
+import { NetworkPayouts } from "./network-payouts";
 import { checkoutSample, LANG_NAMES, LANGS, verifySample, type Lang } from "./samples";
 import { AuthenticatorCard, PasswordCard } from "./auth";
 import { live, site } from "./site";
@@ -1085,6 +1086,7 @@ function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: string 
           </>
         ) : on === "payouts" ? (
           <>
+            <NetworkPayouts org={org.id} project={project} canManage={may(org.role, "addresses")} onProject={setProject} />
             <CoinPayout org={org.id} project={project} canManage={may(org.role, "addresses")} onProject={setProject} />
             <div className="panel">
               <h2 className="h2">Held for payouts</h2>
@@ -1233,6 +1235,7 @@ function CheckoutSettings({ org, project, networks, onProject }: { org: string; 
       <h2 className="h2">Checkout</h2>
       <fieldset className="stack-sm">
         <legend className="muted small">Networks customers can pay on</legend>
+        <p className="small muted">A network shows at checkout once you have a payout address on it, in Payouts.</p>
         <div className="checks-inline">
           {networks.map((n) => (
             <label key={n.id} className="check">

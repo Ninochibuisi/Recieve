@@ -16,9 +16,11 @@ function pglite(db: PGlite): SqlClient {
   return wrap(db);
 }
 
+const depositAt = (i: number) => `0x${i.toString(16).padStart(40, "a")}`.replace(/^0xa/, "0x9");
+
 export const ROUTER = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
 
-export async function harness(opts: { wallet?: boolean; siteUrl?: string; sandbox?: boolean; livemode?: boolean; freshPayouts?: boolean } = {}) {
+export async function harness(opts: { wallet?: boolean; siteUrl?: string; sandbox?: boolean; livemode?: boolean; freshPayouts?: boolean; checkoutDist?: string } = {}) {
   const db = new PGlite();
   const store = new SqlStore(pglite(db));
   await store.migrate();
@@ -28,7 +30,7 @@ export async function harness(opts: { wallet?: boolean; siteUrl?: string; sandbo
   let n = 0;
   let idx = 0;
   const HOT = "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65";
-  const sandboxChain = opts.sandbox ? new SandboxChain({ arbitrum: HOT }) : null;
+  const sandboxChain = opts.sandbox ? new SandboxChain({ arbitrum: HOT, base: HOT }) : null;
   const ports: EnginePorts = {
     clock: { now: () => new Date(t) },
     random: { id: (p) => `${p}_${String(++n).padStart(12, "0")}`, float: () => 0 },
@@ -46,7 +48,8 @@ export async function harness(opts: { wallet?: boolean; siteUrl?: string; sandbo
       },
     },
     screening: opts.sandbox ? sandboxScreening() : { isFlagged: async () => false },
-    deposits: { allocate: async () => ({ address: `0x${(++idx).toString(16).padStart(40, "a")}`.replace(/^0xa/, "0x9"), derivationIndex: idx }) },
+    // One key for every EVM network, as on a real server: the same index is the same address on each.
+    deposits: { allocate: async () => ({ address: depositAt(++idx), derivationIndex: idx }), addressAt: (_c, i) => depositAt(i) },
     signer: sandboxChain ? sandboxChain.signer : { convert: async () => ({ txHash: "0x" + "c".repeat(64) }), forward: async () => ({ txHash: "0x" + "f".repeat(64) }) },
     resolver: { resolve: async () => ["93.184.215.14"] },
     webhooks: { post: async () => 200 },
@@ -58,14 +61,15 @@ export async function harness(opts: { wallet?: boolean; siteUrl?: string; sandbo
         }
       : {}),
   };
-  const engine = new RecievrEngine(ports, { pepper: "p".repeat(40), checkoutBase: ORIGIN, routers: opts.wallet ? { arbitrum: ROUTER } : {}, hotWallets: { arbitrum: HOT }, depositChains: ["arbitrum"], ...(opts.siteUrl ? { siteUrl: opts.siteUrl } : {}), ...(opts.livemode ? { livemode: true } : {}), ...(opts.sandbox ? { sandbox: true, forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0 } : {}) }, store);
+  const engine = new RecievrEngine(ports, { pepper: "p".repeat(40), checkoutBase: ORIGIN, routers: opts.wallet ? { arbitrum: ROUTER } : {}, hotWallets: { arbitrum: HOT, base: HOT }, depositChains: ["arbitrum", "base"], ...(opts.siteUrl ? { siteUrl: opts.siteUrl } : {}), ...(opts.livemode ? { livemode: true } : {}), ...(opts.sandbox ? { sandbox: true, forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0 } : {}) }, store);
   const payouts = new PayoutService(engine, ports, store, payoutStore, { pepper: "p".repeat(40), hotWallets: { arbitrum: "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65" } });
   const app = buildServer({
     engine,
     payouts,
     prices: { price: async (s: string) => ({ ok: true as const, microUsd: s === "ARB" ? 120_000n : 1_000_000n, sources: 2, spreadBps: 1, sourceNames: ["test"] }) },
     checkoutOrigin: ORIGIN,
-    depositChains: ["arbitrum"],
+    depositChains: ["arbitrum", "base"],
+    ...(opts.checkoutDist ? { checkoutDist: opts.checkoutDist } : {}),
     walletChains: opts.wallet ? ["arbitrum"] : [],
     // Paying in the settlement token itself needs no route, so no node is asked.
     ...(opts.wallet ? { walletTx: (p: Parameters<typeof buildWalletTx>[1]) => buildWalletTx({} as never, p) } : {}),

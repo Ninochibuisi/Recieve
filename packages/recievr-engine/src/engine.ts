@@ -49,6 +49,8 @@ import {
   parseApiKey,
   parseRestrictedKey,
   settlementUnlocksAt,
+  RECEIVING_CHAINS,
+  SETTLEMENT_ASSETS,
   SETTLEMENT_LOCK_MS,
   verifyRestrictedKey,
   issueRestrictedKey,
@@ -274,9 +276,17 @@ export type EngineConfig = {
    * so a server that forgets to say gives out no addresses rather than ones it can't see.
    */
   depositChains: readonly ChainId[];
+  /**
+   * Whether the signer can move value between networks (a float on each, say). Today's can't: a swap stays on one
+   * chain. So this is off, and a network is offered only where the business has a payout address on it.
+   */
+  crossNetworkPayouts: boolean;
   /** Networks whose native-coin deposits are watched too. Empty (the default): a native coin is never quoted to an address. */
   nativeDepositChains: readonly ChainId[];
 };
+
+/** Only what a deposit record holds, from a transfer our own lookup read. */
+const transferOf = (t: DepositTransfer): DepositTransfer => ({ txHash: t.txHash, logIndex: t.logIndex, token: t.token, amount: t.amount, senders: t.senders, depth: t.depth, canonical: t.canonical, succeeded: t.succeeded, seenAt: t.seenAt });
 
 /** Whole dollars for messages: 500000 cents reads "$5,000". */
 const dollars = (cents: number) => `$${(cents / 100).toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
@@ -288,6 +298,7 @@ export const DEFAULT_CONFIG: Omit<EngineConfig, "pepper" | "checkoutBase" | "rou
   referralMonths: 12,
   depositChains: [],
   nativeDepositChains: [],
+  crossNetworkPayouts: false,
   slippageBps: 50,
   stableSwapToleranceBps: 30,
   payerDetailsCents: 100_000,
@@ -365,6 +376,11 @@ export type Merchant = {
    * after it's set, like the main payout address, and refused if it looks like one the business already uses.
    */
   coinPayouts?: Partial<Record<ChainId, SettlementAddress>>;
+  /**
+   * Where payments on another EVM network are paid out, on that network, in a dollar coin. Each address has the
+   * same checks and 24-hour hold as the main one. A network without one isn't offered to customers.
+   */
+  networkPayouts?: Partial<Record<ChainId, SettlementAddress>>;
   /** Billing plans: an invoice emailed to one customer every week or month. */
   plans?: BillingPlan[];
 };
@@ -484,6 +500,8 @@ export function withFee(baseCents: number, feeBps: number, minCents: number): nu
 export const CHECKOUT_MINUTES = { min: 15, max: 1440 };
 
 export type BusinessLimits = { perCheckoutCents?: number; monthlyCents?: number; group: string[] };
+/** A dollar or more in a dollar coin, or any other listed coin: enough for a person to look at. */
+const worthLooking = (t: Token, amount: bigint) => t.class !== "usd-stable" || amount >= centsToUnits(MIN_CENTS, t.decimals);
 const MONTH_MS = 30 * 86_400_000;
 
 export type SessionQuote = {
@@ -529,6 +547,13 @@ export type Session = {
   ref: string;
   /** Where this payment settles: the merchant's fixed address, or a fresh one from its xpub. */
   payTo?: string;
+  /**
+   * Set while the customer pays on another network than the business's main one: the payout address there, fixed
+   * when the network was picked, and the main terms to go back to if they pick another.
+   */
+  away?: { payout: SettlementAddress; home: { token: Token; payTo?: string } };
+  /** Paid on another network than the one shown, and matched anyway: the network that was asked for. */
+  movedFrom?: ChainId;
   /** The company wallet this payment is converted into and paid out from. */
   vault?: number;
   /** Paid through a one-time forwarder straight to the merchant; Recievr never holds it. */
@@ -607,6 +632,13 @@ export const needsPerson = (s: Pick<Session, "reports">) => (s.reports ?? []).so
 const DONE_STATES = new Set(["paid", "converting", "forwarding", "settled"]);
 
 
+/** The dollar coin paid out on an EVM network: the business's own coin where it exists there, or the other one. */
+export function payoutAssetOn(chain: ChainId, symbol: string): Token | null {
+  if (!RECEIVING_CHAINS.includes(chain)) return null;
+  const there = SETTLEMENT_ASSETS.filter((t) => t.chain === chain);
+  return there.find((t) => t.symbol === symbol) ?? there[0] ?? null;
+}
+
 /** Short payments within this many cents still count as paid: the smaller of a flat amount and a share of the price. */
 export function toleranceFor(amountCents: number, cfg: Pick<EngineConfig, "toleranceCents" | "toleranceBps">): number {
   return Math.min(cfg.toleranceCents, Math.floor((amountCents * cfg.toleranceBps) / 10_000));
@@ -641,6 +673,8 @@ export type CheckoutView = {
   quote?: { mode: PaymentMode; chain: ChainId; token: string; symbol: string; decimals: number; payAmount: string; expiresAt: string; depositAddress?: string; uri?: string | null; addressExpiresAt?: string };
   progress?: { have: number; need: number; etaSeconds: number };
   payment?: { txHash: string; chain: ChainId };
+  /** The customer sent it on another network than the one shown, and it was matched: the network they were asked to use. */
+  movedFrom?: ChainId;
   /** Set while the session is short: what has arrived and what is still missing. */
   short?: { receivedCents: number; missingCents: number };
   /** This server can email a receipt. */
@@ -1717,10 +1751,10 @@ export class RecievrEngine {
       const p = m.coinPayouts?.[c];
       return !!p && (testMode || canForwardTo(p, now)) && s.amountCents >= SAME_COIN_MIN_CENTS && this.cfg.depositChains.includes(c) && this.cfg.nativeDepositChains.includes(c);
     };
-    const offered = SAME_COIN_CHAINS.some((c) => !coinReady(c)) ? (m.settings?.networks ?? CHECKOUT_CHAINS).filter((c) => !SAME_COIN_CHAINS.includes(c) || coinReady(c)) : m.settings?.networks;
+    const offered = this.networksFor(m, now).filter((c) => !SAME_COIN_CHAINS.includes(c) || coinReady(c));
     const view: CheckoutView = {
       id: s.id,
-      merchant: { name: m.name, domain: m.domain, ...(offered ? { networks: [...offered] } : {}), ...(m.settings?.color ? { color: m.settings.color } : {}) },
+      merchant: { name: m.name, domain: m.domain, networks: offered, ...(m.settings?.color ? { color: m.settings.color } : {}) },
       ...(this.cfg.siteUrl ? { poweredBy: `${this.cfg.siteUrl.replace(/\/+$/, "")}/?ref=${this.referralCode(m)}`, ...(m.receiptInvite !== false ? { receiptInvite: true } : {}) } : {}),
       reference: s.reference,
       amountCents: s.amountCents,
@@ -1744,6 +1778,7 @@ export class RecievrEngine {
     }
     if (s.progress && s.quote) view.progress = { ...s.progress, etaSeconds: etaSeconds(s.quote.token.chain, Math.max(0, s.progress.need - s.progress.have)) };
     if (s.payment) view.payment = s.payment;
+    if (s.movedFrom) view.movedFrom = s.movedFrom;
     if (s.state === "underpaid") {
       const received = s.receivedCents ?? 0;
       view.short = { receivedCents: received, missingCents: Math.max(0, s.amountCents - received) };
@@ -1778,11 +1813,14 @@ export class RecievrEngine {
     if (pick.mode === "deposit" && !this.cfg.depositChains.includes(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This network isn't available right now. Try another one.");
     if (pick.mode === "deposit" && pick.token === NATIVE && !this.cfg.nativeDepositChains.includes(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This coin can't be sent to an address on this network yet. Pick a dollar coin such as USDC or USDT instead.");
     const m = (await this.store.getMerchant(s.merchantId)) as Merchant;
-    if (m.settings?.networks && !m.settings.networks.includes(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This shop doesn't take payments on this network. Pick another one.");
+    if (!this.networksFor(m, now).includes(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This shop doesn't take payments on this network. Pick another one.");
+    // Paid out on the network it's paid on: the terms follow the customer's pick, and go back if they change it.
+    this.aim(s, m, pick.chain, now);
+    const payout = s.away?.payout ?? m.settlement;
     if (SAME_COIN_CHAINS.includes(pick.chain)) return this.quoteSameCoin(s, st.version, m, pick, now);
     // A wallet payment goes straight to the payout address in the customer's own transaction, so it waits out
     // a just-changed address exactly like a forwarder does. Paying to an address still works: that money is held.
-    if (pick.mode === "wallet" && !canForwardTo(m.settlement, now)) throw new EngineError("QUOTE_REFUSED", "Paying from a connected wallet isn't available for this checkout right now. Send to an address instead.");
+    if (pick.mode === "wallet" && !canForwardTo(payout, now)) throw new EngineError("QUOTE_REFUSED", "Paying from a connected wallet isn't available for this checkout right now. Send to an address instead.");
     // A forwarder only passes tokens on: a native coin sent to one could never be moved.
     const tunnel = pick.mode === "deposit" && pick.token !== NATIVE ? this.tunnelIntent(s, m, pick.chain, now) : null;
     if (pick.mode === "deposit" && !tunnel && !this.walletFor(pick.chain, s.vault)) throw new EngineError("QUOTE_REFUSED", "This network isn't available right now. Try another one.");
@@ -1924,6 +1962,88 @@ export class RecievrEngine {
     await this.store.putMerchant({ ...m, coinPayouts: { ...(m.coinPayouts ?? {}), [chain]: set } });
     await this.notify(m, "project.payout_address_changed", { chain, ...(current ? { previous_address: current.address } : {}), new_address: set.address, usable_from: settlementUnlocksAt(set).toISOString() });
     return set;
+  }
+
+  /**
+   * Sets where payments on other EVM networks are paid out: one address, on each of these networks. An address in
+   * the business's own wallet works on all of them; one from an exchange works only where the exchange takes the
+   * coin, which is why the business picks the networks. Each gets the main address's checks and 24-hour hold.
+   */
+  async setNetworkPayouts(merchantId: string, chains: readonly ChainId[], address: string): Promise<Merchant> {
+    const m = await this.merchant(merchantId);
+    const list = [...new Set(chains)];
+    if (!list.length) throw new EngineError("INVALID_REQUEST", "pick at least one network");
+    const next = typeof address === "string" ? address.trim() : "";
+    const now = this.ports.clock.now();
+    const known = [m.settlement.address, ...Object.values(m.networkPayouts ?? {}).map((x) => (x as SettlementAddress).address)].filter((a) => /^0x/i.test(a));
+    const payouts = { ...(m.networkPayouts ?? {}) };
+    const changed: { set: SettlementAddress; previous?: string }[] = [];
+    for (const chain of list) {
+      const asset = payoutAssetOn(chain, this.symbolOf(m.settlement));
+      if (!asset) throw new EngineError("INVALID_REQUEST", "payouts aren't available on this network");
+      if (chain === m.settlement.chain) throw new EngineError("INVALID_REQUEST", `${CHAINS[chain].name} is your main payout network; change its address in the main payout settings`);
+      const current = payouts[chain] ?? null;
+      const issues = reviewSettlementChange(current, chain, next, known);
+      if (issues.includes("invalid")) throw new EngineError("INVALID_REQUEST", `that isn't a ${CHAINS[chain].name} address`);
+      if (issues.includes("lookalike_of_known")) throw new EngineError("INVALID_REQUEST", "that address looks like one you already use but isn't the same. Copy it again from your wallet");
+      // Already set to this address: left alone, so saving again never restarts its wait.
+      if (issues.includes("same_as_current")) continue;
+      const set: SettlementAddress = { chain, token: asset.address, address: normalizeAddress(chain, next), confirmedAt: this.confirmedAt(now) };
+      payouts[chain] = set;
+      changed.push({ set, ...(current ? { previous: current.address } : {}) });
+    }
+    if (!changed.length) throw new EngineError("INVALID_REQUEST", "that's already your address there");
+    const saved: Merchant = { ...m, networkPayouts: payouts };
+    await this.store.putMerchant(saved);
+    for (const { set, previous } of changed) {
+      await this.notify(saved, "project.payout_address_changed", { chain: set.chain, ...(previous ? { previous_address: previous } : {}), new_address: set.address, usable_from: settlementUnlocksAt(set).toISOString() });
+    }
+    return saved;
+  }
+
+  /** Stops offering a network. Payments already under way there are still paid out to the address they were given. */
+  async removeNetworkPayout(merchantId: string, chain: ChainId): Promise<Merchant> {
+    const m = await this.merchant(merchantId);
+    if (!m.networkPayouts?.[chain]) throw new EngineError("NOT_FOUND", "there's no payout address on this network");
+    const { [chain]: _gone, ...rest } = m.networkPayouts;
+    const saved: Merchant = { ...m, networkPayouts: rest };
+    await this.store.putMerchant(saved);
+    return saved;
+  }
+
+  /** The business's payout address on another network, once it can be used. */
+  private awayPayout(m: Merchant, chain: ChainId, now: Date): SettlementAddress | null {
+    const p = m.networkPayouts?.[chain];
+    if (!p) return null;
+    return (this.cfg.sandbox && !this.cfg.livemode) || canForwardTo(p, now) ? p : null;
+  }
+
+  /**
+   * The networks a customer may pay this business on. Money is paid out on the network it arrives on, so an EVM
+   * network counts only when it is the main payout network or has a payout address of its own. Same-coin networks
+   * have their own rule (quoteSameCoin). If the business's own choice leaves none, its main network stays.
+   */
+  private networksFor(m: Merchant, now: Date): ChainId[] {
+    const chosen = m.settings?.networks ?? CHECKOUT_CHAINS;
+    if (this.cfg.crossNetworkPayouts) return [...chosen];
+    const payable = chosen.filter((c) => c === m.settlement.chain || SAME_COIN_CHAINS.includes(c) || this.awayPayout(m, c, now) !== null);
+    return payable.length ? payable : [m.settlement.chain];
+  }
+
+  /** Points a checkout's payout at `chain`, or back at the business's main one. */
+  private aim(s: Session, m: Merchant, chain: ChainId, now: Date): void {
+    const home = s.away?.home ?? { token: s.settlementToken, ...(s.payTo !== undefined ? { payTo: s.payTo } : {}) };
+    const payout = chain === home.token.chain ? null : this.awayPayout(m, chain, now);
+    if (payout) {
+      s.away = { payout, home };
+      s.settlementToken = findVerified(chain, payout.token) as Token;
+      s.payTo = payout.address;
+    } else if (s.away) {
+      s.settlementToken = home.token;
+      if (home.payTo !== undefined) s.payTo = home.payTo;
+      else delete s.payTo;
+      delete s.away;
+    }
   }
 
   /** Paid on a same-coin network: one transaction from the deposit address pays the business and Recievr's fee. */
@@ -2091,14 +2211,24 @@ export class RecievrEngine {
       return { outcome: "not_yet_visible" };
     }
     const mine = found.filter((t) => normalizeKey(chain, t.to) === address);
-    if (chain !== q.token.chain) return mine.length ? { outcome: "wrong_network", otherChain: chain } : { outcome: found.length ? "not_to_this_order" : "not_yet_visible" };
+    if (chain !== q.token.chain) {
+      if (!mine.length) return { outcome: found.length ? "not_to_this_order" : "not_yet_visible" };
+      // The right address on the wrong network: matched if it can be, exactly as when the watcher sees it.
+      for (const t of mine) {
+        const r = await this.rescue(chain, t.to, transferOf(t));
+        if (r === "taken") await this.advanceOne(s.id);
+        // "soon": it will be matched once it's confirmed there.
+        if (r !== "no") return { outcome: "found" };
+      }
+      return { outcome: "wrong_network", otherChain: chain };
+    }
     if (!mine.length) return { outcome: found.length ? "not_to_this_order" : "not_yet_visible" };
     const asked = normalizeKey(chain, q.token.address);
     const right = mine.filter((t) => normalizeKey(chain, t.token) === asked);
     if (!right.length) return { outcome: "wrong_coin" };
     const known = right.every((t) => s.deposits.some((d) => d.txHash.toLowerCase() === t.txHash.toLowerCase() && d.logIndex === t.logIndex));
     // Same door as the watcher: the deposit is checked in full when the session is evaluated.
-    for (const t of right) await this.ingestDeposit(chain, t.to, { txHash: t.txHash, logIndex: t.logIndex, token: t.token, amount: t.amount, senders: t.senders, depth: t.depth, canonical: t.canonical, succeeded: t.succeeded, seenAt: t.seenAt });
+    for (const t of right) await this.ingestDeposit(chain, t.to, transferOf(t));
     if (!known) await this.advanceOne(s.id);
     return { outcome: known ? "already_seen" : "found" };
   }
@@ -2316,7 +2446,7 @@ export class RecievrEngine {
     const min = MIN_COUNTED_COIN[chainId];
     if (min !== undefined && t.token === NATIVE && t.amount < min) return false;
     const id = await this.store.sessionIdBy("deposit", `${chainId}:${normalizeKey(chainId, address)}`);
-    if (!id) return false;
+    if (!id) return (await this.rescue(chainId, address, t, true)) === "taken";
     return (
       (await this.mutate(id, (s) => {
         const known = s.deposits.some((x) => x.txHash.toLowerCase() === t.txHash.toLowerCase() && x.logIndex === t.logIndex);
@@ -2324,6 +2454,103 @@ export class RecievrEngine {
         upsert(s.deposits, t);
       })) !== null
     );
+  }
+
+  /**
+   * Money that reached a checkout's address on another EVM network than the one the customer was shown. The address
+   * comes from one key, so it is the same on every EVM network and belongs to this one checkout on all of them.
+   *
+   * It is taken as if the customer had picked that network, and only where they could have: the network is watched,
+   * the signer's key for this address reaches it, the business has a payout address on it, and nothing has arrived
+   * for this checkout yet. Then it goes through every normal check (coin, peg, amount, depth, screening) there.
+   *
+   * One transfer must cover the whole price and already be final. Otherwise anyone who saw the address could send
+   * a cent on another network and move the checkout away from the customer who is about to pay it.
+   *
+   * Anything else goes to a person, once per transaction.
+   */
+  private async rescue(chainId: ChainId, address: string, t: DepositTransfer, flag = false): Promise<"taken" | "soon" | "no"> {
+    if (CHAINS[chainId]?.family !== "evm" || !t.canonical || !t.succeeded) return "no";
+    const key = normalizeKey(chainId, address);
+    let id: string | null = null;
+    for (const c of this.cfg.depositChains) {
+      if (c === chainId || CHAINS[c].family !== "evm") continue;
+      if ((id = await this.store.sessionIdBy("deposit", `${c}:${key}`))) break;
+    }
+    if (!id) return "no";
+    const token = findVerified(chainId, t.token);
+    if (!token) return "no";
+    const m0 = (await this.store.getSession(id))?.value.merchantId;
+    const m = m0 ? await this.store.getMerchant(m0) : null;
+    if (!m) return "no";
+    let result: "taken" | "soon" | "no" = "no";
+    await this.mutate(id, (s) => {
+      result = "no";
+      const q = s.quote;
+      const now = this.ports.clock.now();
+      const from = q?.token.chain;
+      if (!q || q.mode !== "deposit" || !from || from === chainId) return false;
+      const terms = this.termsOn(s, q, token);
+      const main = s.away?.home.token.chain ?? s.settlementToken.chain;
+      const possible =
+        (s.state === "awaiting_payment" || s.state === "expired") &&
+        s.deposits.length === 0 &&
+        !s.tunnel &&
+        s.depositIndex !== undefined &&
+        this.cfg.depositChains.includes(chainId) &&
+        (token.address !== NATIVE || this.cfg.nativeDepositChains.includes(chainId)) &&
+        this.sameKeyOn(chainId, s.depositIndex, key) &&
+        this.walletFor(chainId, s.vault) !== undefined &&
+        (chainId === main || this.awayPayout(m, chainId, now) !== null) &&
+        terms !== null &&
+        t.amount >= terms - (terms * BigInt(toleranceFor(s.amountCents, this.cfg))) / BigInt(s.amountCents);
+      if (possible && t.depth < confirmationsFor(chainId, s.amountCents)) {
+        result = "soon";
+        return false;
+      }
+      if (!possible) {
+        if (!flag || !worthLooking(token, t.amount)) return false;
+        return this.flagStray(s, chainId, t);
+      }
+      this.aim(s, m, chainId, now);
+      const required = requiredSettlement(s.amountCents, s.settlementToken);
+      const same = isSameToken(token, s.settlementToken);
+      const minOut = same || token.class !== "usd-stable" ? required : (required * BigInt(10_000 - this.cfg.stableSwapToleranceBps)) / 10_000n;
+      s.quote = { mode: "deposit", token, payAmount: terms as bigint, minOut, expiresAt: q.expiresAt, depositAddress: normalizeAddress(chainId, address), uri: null };
+      s.depositKey = `${chainId}:${key}`;
+      s.movedFrom = from;
+      s.notes.push(`sent on ${CHAINS[chainId].name} instead of ${CHAINS[from].name}: matched to this checkout`);
+      upsert(s.deposits, t);
+      result = "taken";
+    });
+    return result;
+  }
+
+  /** What this coin on another network has to amount to, or null when the price shown says nothing about it. */
+  private termsOn(s: Session, q: SessionQuote, token: Token): bigint | null {
+    if (token.class === "usd-stable") return centsToUnits(s.amountCents, token.decimals);
+    // The same coin at the same locked price. Any other coin was never priced for this customer.
+    return token.symbol === q.token.symbol && token.decimals === q.token.decimals && q.token.class === token.class ? q.payAmount : null;
+  }
+
+  /** Does the key the signer would use on this network own this very address? Never assumed. */
+  private sameKeyOn(chain: ChainId, index: number, key: string): boolean {
+    const own = this.ports.deposits.addressAt?.(chain, index);
+    return !!own && normalizeKey(chain, own) === key;
+  }
+
+  /** Puts money that arrived on another network, and can't be matched on its own, in front of a person. */
+  private flagStray(s: Session, chain: ChainId, t: DepositTransfer): boolean {
+    const tx = normalizeTx(chain, t.txHash);
+    const seen = s.reports ?? [];
+    if (seen.some((r) => r.txHash === tx && r.chain === chain && r.outcome === "wrong_network")) return false;
+    if (t.depth < confirmationsFor(chain, s.amountCents)) return false;
+    if (seen.filter((r) => r.escalated).length >= REPORT_LIMITS.escalations) return false;
+    const report: Report = { id: this.ports.random.id("rpt"), at: this.ports.clock.now(), category: "wrong_coin", txHash: tx, chain, outcome: "wrong_network", escalated: true };
+    (s.reports ??= []).push(report);
+    noteOnce(s, `money reached this address on ${CHAINS[chain].name} and needs a person: ${tx}`);
+    this.emit(s, "checkout.session.issue_reported", { report_id: report.id, category: report.category, outcome: report.outcome });
+    return true;
   }
 
   /** A watcher saw a `Paid` log. Matched to a session by its reference; checked in full at evaluation. */
@@ -2537,7 +2764,7 @@ export class RecievrEngine {
           const txHash = firstCountedTx(s.deposits) ?? "";
           if (this.apply(s, "payment_confirmed")) {
             s.payment = { txHash, chain: chainId };
-            this.emit(s, "checkout.session.completed", { mode: "deposit", tx_hash: txHash, received_cents: r.valuedCents, overpaid_cents: r.overpaidCents });
+            this.emit(s, "checkout.session.completed", { mode: "deposit", tx_hash: txHash, received_cents: r.valuedCents, overpaid_cents: r.overpaidCents, ...(s.movedFrom ? { paid_on: chainId, asked_on: s.movedFrom } : {}) });
           }
         }
         break;
@@ -2571,7 +2798,16 @@ export class RecievrEngine {
   /** Addresses to watch now: open checkouts, plus closed ones still inside the late-payment window. */
   async watchedDepositKeys(): Promise<string[]> {
     const retireBefore = new Date(this.ports.clock.now().getTime() - this.cfg.lateWindowSeconds * 1000);
-    return this.store.watchedDepositKeys(retireBefore);
+    const keys = await this.store.watchedDepositKeys(retireBefore);
+    // An EVM address is the same on every EVM network, so each is watched on all of them: money sent on the wrong
+    // one is seen (see rescue).
+    const evm = this.cfg.depositChains.filter((c) => CHAINS[c].family === "evm");
+    const all = new Set(keys);
+    for (const k of keys) {
+      const at = k.indexOf(":");
+      if (CHAINS[k.slice(0, at) as ChainId]?.family === "evm") for (const c of evm) all.add(`${c}:${k.slice(at + 1)}`);
+    }
+    return [...all];
   }
 
   /**
@@ -2583,7 +2819,7 @@ export class RecievrEngine {
   private tunnelIntent(s: Session, m: Merchant, chain: ChainId, now: Date): TunnelIntent | null {
     if (!this.ports.tunnel || !this.ports.signer.flush) return null;
     if (s.settlementToken.chain !== chain) return null;
-    if (!canForwardTo(m.settlement, now)) return null;
+    if (!canForwardTo(s.away?.payout ?? m.settlement, now)) return null;
     const intent = { ref: s.ref, merchant: s.payTo ?? m.settlement.address, token: s.settlementToken.address };
     return this.ports.tunnel.address(chain, intent) ? intent : null;
   }
@@ -2757,7 +2993,7 @@ export class RecievrEngine {
       const m = merchants.get(s.merchantId);
       if (!m) continue;
       // Fresh addresses: any of them will do. A fixed address: only payments meant for the same one go together.
-      const dest = m.settlementXpub ? "fresh" : (s.payTo ?? m.settlement.address);
+      const dest = m.settlementXpub && !s.away ? "fresh" : (s.payTo ?? m.settlement.address);
       const key = `${s.merchantId}|${s.vault ?? "-"}|${s.settlementToken.chain}|${s.settlementToken.address}|${dest}`;
       fresh.set(key, [...(fresh.get(key) ?? []), s]);
     }
@@ -2793,7 +3029,7 @@ export class RecievrEngine {
     try {
       // Test mode never waits on a new payout address, whichever way the project was added and whenever.
       const unheld = this.cfg.sandbox && !this.cfg.livemode ? { confirmedAt: new Date(0) } : {};
-      plan = planForward(id, { ...m.settlement, address: first.payTo ?? m.settlement.address, ...unheld }, total, this.cfg.feeBps, now);
+      plan = planForward(id, { ...(first.away?.payout ?? m.settlement), address: first.payTo ?? m.settlement.address, ...unheld }, total, this.cfg.feeBps, now);
     } catch (err) {
       const note = err instanceof SettlementError && (err.code === "ADDRESS_LOCKED" || err.code === "TEST_TRANSFER_NEEDED") ? `forward waiting: ${err.code}` : `forward not planned: ${err instanceof Error ? err.message : String(err)}`;
       for (const s of group) await this.mutate(s.id, (x) => noteOnce(x, note));

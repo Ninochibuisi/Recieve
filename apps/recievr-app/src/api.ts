@@ -39,6 +39,7 @@ export type Project = {
   keyId: string;
   restrictedKeys: { keyId: string; label: string; scopes: string[]; revoked: boolean }[];
   settlement: { chain: string; chainName: string; symbol: string; address: string };
+  networkPayouts?: { chain: string; chainName: string; symbol: string; address: string | null; usableFrom: string | null }[];
   coinPayouts?: Record<string, { address: string; usableFrom: string } | null>;
   paused: boolean;
   useCase: UseCase | null;
@@ -302,6 +303,8 @@ export const api = {
   setUseCase: (org: string, id: string, useCase: UseCase) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/use-case`, { useCase }),
   setWebhook: (org: string, id: string, webhookUrl: string, proof: string) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/webhook`, { webhookUrl, proof }),
   testWebhook: (org: string, id: string) => call<{ delivered: boolean; status: number; problem: string | null; eventId: string; ms: number }>("POST", `/orgs/${org}/projects/${id}/webhook/test`),
+  setNetworkPayouts: (org: string, id: string, chains: string[], address: string, proof: string) => call<Project>("POST", `/orgs/${org}/projects/${id}/network-payouts`, { chains, address, proof }),
+  removeNetworkPayout: (org: string, id: string, chain: string, proof: string) => call<Project>("POST", `/orgs/${org}/projects/${id}/network-payouts/remove`, { chain, proof }),
   setCoinPayout: (org: string, id: string, chain: string, address: string, proof: string) => call<Project>("POST", `/orgs/${org}/projects/${id}/coin-payout`, { chain, address, proof }),
   rotateKey: (org: string, id: string, proof: string) => call<{ apiKey: string }>("POST", `/orgs/${org}/projects/${id}/rotate-key`, { proof }),
   newRestrictedKey: (org: string, id: string, label: string, scopes: string[], proof: string) => call<{ key: string; key_id: string; scopes: string[] }>("POST", `/orgs/${org}/projects/${id}/restricted-keys`, { label, scopes, proof }),

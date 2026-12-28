@@ -20,7 +20,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { API_SCOPES, BoundedMap, CHAINS, RECEIVING_CHAINS, SAME_COIN_CHAINS, SETTLEMENT_ASSETS, settlementUnlocksAt, TX_EXPLORERS, findVerified, isCheckoutChain, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
 import { alertsOf, type AlertPrefs } from "./merchant-alerts.js";
-import { EngineError, SUBSCRIBABLE_EVENTS, USE_CASES, refundedCents, refundToken, type Refund, type Merchant, type PaymentLink, type LinkItem, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
+import { EngineError, SUBSCRIBABLE_EVENTS, payoutAssetOn, USE_CASES, refundedCents, refundToken, type Refund, type Merchant, type PaymentLink, type LinkItem, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { LIMITS, ROLES, VOLUMES, isNo, levelLimits, type Accounts, type Action, type No, type Review } from "./accounts.js";
 import { SHIELD, type Shield, type ShieldVerdict } from "./shield.js";
@@ -104,6 +104,12 @@ function projectView(m: Merchant) {
       const a = m.coinPayouts?.[c];
       return [c, a ? { address: a.address, usableFrom: settlementUnlocksAt(a).toISOString() } : null];
     })),
+    // Every other EVM network payments can be received on: the payout address there, or null when it isn't offered.
+    networkPayouts: RECEIVING_CHAINS.filter((c) => c !== m.settlement.chain).flatMap((c) => {
+      const coin = payoutAssetOn(c, symbolOf(m.settlement.chain, m.settlement.token));
+      const a = m.networkPayouts?.[c];
+      return coin ? [{ chain: c, chainName: CHAINS[c].name, symbol: coin.symbol, address: a?.address ?? null, usableFrom: a ? settlementUnlocksAt(a).toISOString() : null }] : [];
+    }),
     paused: !!m.pausedAt,
     useCase: m.useCase ?? null,
     webhookCheckedAt: m.webhookCheckedAt ?? null,
@@ -1028,6 +1034,22 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     const set = await deps.engine.setCoinPayout(g.merchant.id, b.chain, b.address);
     await audit(req, g.account.id, g.org.id, "coin payout address changed", `${g.merchant.id}: ${b.chain} ${set.address}`);
     return projectView(await deps.engine.merchant(g.merchant.id));
+  });
+
+  // Where payments on other EVM networks are paid out, on those networks. Same checks and hold as the main address.
+  app.post("/app/api/orgs/:org/projects/:id/network-payouts", { schema: { ...projParams, body: obj({ chains: { type: "array", minItems: 1, maxItems: 10, uniqueItems: true, items: { type: "string", enum: [...RECEIVING_CHAINS] } }, address: { type: "string", minLength: 42, maxLength: 42 }, proof: PROOF }, ["chains", "address", "proof"]) } }, async (req) => {
+    const g = await project(req, "addresses.manage");
+    const b = req.body as { chains: ChainId[]; address: string };
+    const m = await deps.engine.setNetworkPayouts(g.merchant.id, b.chains, b.address);
+    await audit(req, g.account.id, g.org.id, "network payout address changed", `${g.merchant.id}: ${b.chains.join(", ")} ${b.address}`);
+    return projectView(m);
+  });
+  app.post("/app/api/orgs/:org/projects/:id/network-payouts/remove", { schema: { ...projParams, body: obj({ chain: { type: "string", enum: [...RECEIVING_CHAINS] }, proof: PROOF }, ["chain", "proof"]) } }, async (req) => {
+    const g = await project(req, "addresses.manage");
+    const b = req.body as { chain: ChainId };
+    const m = await deps.engine.removeNetworkPayout(g.merchant.id, b.chain);
+    await audit(req, g.account.id, g.org.id, "network payout address removed", `${g.merchant.id}: ${b.chain}`);
+    return projectView(m);
   });
 
   app.post("/app/api/orgs/:org/projects/:id/destinations", { schema: { ...projParams, body: obj({ chain: { type: "string", enum: Object.keys(CHAINS) }, symbol: { type: "string", enum: ["USDC", "USDT"] }, address: { type: "string", maxLength: 100 }, label: { type: "string", maxLength: 60 }, proof: PROOF }, ["chain", "symbol", "address", "proof"]) } }, async (req) => {

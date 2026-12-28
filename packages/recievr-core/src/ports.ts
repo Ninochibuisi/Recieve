@@ -36,6 +36,8 @@ export interface VaultPort {
 export interface DepositAddressPort {
   /** Next unused deposit address, derived from an xpub. Never reused. */
   allocate(chain: ChainId, sessionId: string): Promise<{ address: string; derivationIndex: number }>;
+  /** The address at this index on `chain`, or null when the server has no key for it. */
+  addressAt?(chain: ChainId, index: number): string | null;
 }
 
 /**

@@ -76,6 +76,10 @@ export class XpubAddresses implements DepositAddressPort {
     return addressFor(chain, child.publicKey);
   }
 
+  addressAt(chain: ChainId, index: number): string | null {
+    return this.keys.has(chain) ? this.derive(chain, index) : null;
+  }
+
   async allocate(chain: ChainId): Promise<{ address: string; derivationIndex: number }> {
     const index = await this.nextIndex(this.counterKey.get(chain) as string);
     return { address: this.derive(chain, index), derivationIndex: index };

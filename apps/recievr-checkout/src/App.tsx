@@ -266,7 +266,7 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
           )}
           {session && screen.name === "progress" && screen.progress.step === "completed" && receiptReady && (
             <div className="swap-in receipt-in">
-              <Receipt session={session} quote={screen.quote} txHash={screen.progress.txHash} paidAt={screen.progress.paidAt} embedded={embedded} onDone={close} api={api} onReport={() => setReporting(true)} />
+              <Receipt session={session} quote={screen.quote} txHash={screen.progress.txHash} paidAt={screen.progress.paidAt} {...(screen.progress.paidOn ? { paidOn: screen.progress.paidOn } : {})} embedded={embedded} onDone={close} api={api} onReport={() => setReporting(true)} />
             </div>
           )}
           {session && screen.name === "progress" && (screen.progress.step === "expired" || screen.progress.step === "underpaid") && (

@@ -251,6 +251,8 @@ test("PEN: a viewer can't create keys, change addresses or move money", async ()
     [`/app/api/orgs/${owner.org}/projects/${id}/restricted-keys`, { label: "shop", scopes: ["sessions:write"] }],
     [`/app/api/orgs/${owner.org}/projects/${id}/rotate-key`, {}],
     [`/app/api/orgs/${owner.org}/projects/${id}/settlement`, { address: ADDR }],
+    [`/app/api/orgs/${owner.org}/projects/${id}/network-payouts`, { chains: ["base"], address: ADDR }],
+    [`/app/api/orgs/${owner.org}/projects/${id}/network-payouts/remove`, { chain: "base" }],
     [`/app/api/orgs/${owner.org}/projects/${id}/coin-payout`, { chain: "bitcoin", address: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4" }],
     [`/app/api/orgs/${owner.org}/projects`, { name: "Mine", domain: "x.example", webhookUrl: "https://x.example/h", allowedOrigins: ["https://x.example"], chain: "arbitrum", symbol: "USDC", address: ADDR }],
     [`/app/api/orgs/${owner.org}/invites`, { email: "friend@northwind.example", role: "owner" }],
@@ -1392,6 +1394,28 @@ test("billing plans: made from the dashboard, the job emails each invoice once, 
   assert.equal((await t.post(url, { label: "X", amountCents: 500, every: "week", customer: "pat@client.example" }, viewer.cookie)).statusCode, 403);
   const other = await t.signup("eve@other.example");
   assert.equal((await t.get(`/app/api/orgs/${other.org}/projects/${p.project.id}/plans`, other.cookie)).statusCode, 404);
+});
+
+test("payout networks: added after confirming it's them, listed with when they start, and taken off again", async () => {
+  const t = await setup();
+  const owner = await t.signup("ne@northwind.example");
+  const p = await t.newProject(owner);
+  const url = `/app/api/orgs/${owner.org}/projects/${p.project.id}/network-payouts`;
+  const main = (p.project as unknown as { settlement: { chain: string } }).settlement.chain;
+  const other = main === "base" ? "arbitrum" : "base";
+  assert.equal((await t.post(url, { chains: [other], address: ADDR, proof: "x".repeat(20) }, owner.cookie)).statusCode, 403);
+  assert.equal((await t.post(url, { chains: ["tron"], address: ADDR, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie)).statusCode, 400);
+  assert.equal((await t.post(url, { chains: [main], address: ADDR, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie)).statusCode, 400);
+  const ok = await t.post(url, { chains: [other, "polygon"], address: ADDR, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
+  assert.equal(ok.statusCode, 200, ok.body);
+  const list = ok.json().networkPayouts as { chain: string; address: string | null; usableFrom: string | null }[];
+  assert.ok(!list.some((n) => n.chain === main));
+  assert.deepEqual(list.filter((n) => n.address).map((n) => n.chain).sort(), [other, "polygon"].sort());
+  assert.ok(list.filter((n) => n.address).every((n) => n.usableFrom));
+  const off = await t.post(`${url}/remove`, { chain: "polygon", proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
+  assert.deepEqual(off.json().networkPayouts.filter((n: { address: string | null }) => n.address).map((n: { chain: string }) => n.chain), [other]);
+  const stranger = await t.signup("eve2@elsewhere.example", "10.9.0.1");
+  assert.equal((await t.post(url, { chains: [other], address: ADDR, proof: await t.proof(stranger.cookie, stranger.pk) }, stranger.cookie)).statusCode, 404);
 });
 
 test("a Bitcoin payout address: owners set it after confirming it's them, it's checked, and it waits 24 hours", async () => {

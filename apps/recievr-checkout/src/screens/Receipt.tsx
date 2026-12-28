@@ -1,6 +1,6 @@
 import { formatUsd } from "@recievr/core/amounts";
 import { useState } from "react";
-import type { CheckoutApi, QuoteView, SessionView } from "../api";
+import type { CheckoutApi, Progress, QuoteView, SessionView } from "../api";
 import { BRAND } from "../brand";
 import { useToast } from "../ui/feedback";
 import { CheckIcon, CopyChip, PayButton, ReportLink, TokenGlyph, useCopy } from "../ui/primitives";
@@ -12,7 +12,7 @@ const day = (ms: number) => new Date(ms).toLocaleDateString("en-GB", { day: "num
 const time = (ms: number) => new Date(ms).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 /** A ticket the customer can keep. */
-export function Receipt({ session, quote, txHash, paidAt, embedded, onDone, api, onReport }: { session: SessionView; quote: QuoteView; txHash: string; paidAt: number; embedded: boolean; onDone: () => void; api: CheckoutApi; onReport: () => void }) {
+export function Receipt({ session, quote, txHash, paidAt, paidOn, embedded, onDone, api, onReport }: { session: SessionView; quote: QuoteView; paidOn?: Progress["paidOn"]; txHash: string; paidAt: number; embedded: boolean; onDone: () => void; api: CheckoutApi; onReport: () => void }) {
   const { copied, copy } = useCopy();
   const receiptId = session.id.replace(/^sess_/, "").toUpperCase();
   return (
@@ -51,13 +51,13 @@ export function Receipt({ session, quote, txHash, paidAt, embedded, onDone, api,
           </div>
 
           <div className="paid-with">
-            <TokenGlyph symbol={quote.option.symbol} chain={quote.option.chain} size={36} />
+            <TokenGlyph symbol={paidOn?.symbol ?? quote.option.symbol} chain={paidOn?.chain ?? quote.option.chain} size={36} />
             <span className="grow">
               <span className="pw-amount num">
-                {displayPay(quote)} {quote.option.symbol}
+                {paidOn && paidOn.symbol !== quote.option.symbol ? paidOn.symbol : `${displayPay(quote)} ${quote.option.symbol}`}
               </span>
               <span className="pw-sub">
-                on {quote.option.chainName}
+                on {paidOn?.chainName ?? quote.option.chainName}
                 {!quote.direct && <> · {rateLine(quote)}</>}
               </span>
             </span>

@@ -17,6 +17,7 @@ export function ProgressView({ session, quote, progress, onReport, api }: { sess
   const frac = confirming ? progress.have / progress.need : progress.step === "detected" ? 0.04 : 0;
   const phase: OrbPhase = confirmed ? "confirmed" : confirming ? "confirming" : progress.step === "detected" ? "seen" : "listening";
 
+  const on = progress.paidOn?.chainName ?? quote.option.chainName;
   const title = confirmed ? "Payment confirmed" : signing ? "Approve in your wallet" : review ? "Your payment is being checked" : progress.step === "detected" ? "Payment received" : "Confirming your payment";
   const sub = confirmed
     ? `${session.merchantName} has been told. Getting your receipt ready.`
@@ -26,11 +27,11 @@ export function ProgressView({ session, quote, progress, onReport, api }: { sess
         ? "Your wallet shows the exact amount. Nothing moves until you approve."
         : confirming
           ? `The network is confirming it. ${capitalize(humanEta(progress.etaSeconds))} left.`
-          : `We see it on ${quote.option.chainName}. Confirmations start now.`;
+          : `We see it on ${on}. Confirmations start now.`;
 
   const stages: Stage[] = [
     { label: signing ? "Approve in your wallet" : "Sent", state: signing ? "now" : "done" },
-    { label: `Seen on ${quote.option.chainName}`, state: signing ? "next" : "done" },
+    { label: `Seen on ${on}`, state: signing ? "next" : "done" },
     {
       label: "Confirming",
       state: confirmed ? "done" : confirming || progress.step === "detected" || review ? "now" : "next",
@@ -56,13 +57,18 @@ export function ProgressView({ session, quote, progress, onReport, api }: { sess
           {title}
         </h1>
         <p className="hero-sub wide">{sub}</p>
+        {progress.paidOn && (
+          <p className="hero-sub wide">
+            You sent it on {progress.paidOn.chainName}, not {quote.option.chainName}. We found it and matched it to your order.
+          </p>
+        )}
       </div>
 
       <Timeline stages={stages} />
 
       <Breakdown
         rows={[
-          { label: "You sent", value: <span className="num">{displayPay(quote)} {quote.option.symbol}</span> },
+          { label: "You sent", value: <span className="num">{progress.paidOn && progress.paidOn.symbol !== quote.option.symbol ? progress.paidOn.symbol : `${displayPay(quote)} ${quote.option.symbol}`}</span> },
           { label: "To", value: session.merchantName },
           { label: "Amount", strong: true, value: <span className="num">{formatUsd(session.amountCents)}</span> },
         ]}

@@ -519,7 +519,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   app.get("/v1/checkout/status", async (req) => {
     const token = checkoutToken(req);
     const v = await deps.engine.checkout(token);
-    return { state: v.state, progress: progressOf(v) };
+    // Sent on another network than the one shown, and matched: the page says which, so nobody worries.
+    return { state: v.state, progress: { ...progressOf(v), ...(v.movedFrom && v.quote ? { paidOn: { chain: v.quote.chain, chainName: CHAINS[v.quote.chain].name, symbol: v.quote.symbol } } : {}) } };
   });
 
   /* ----- the customer's voice: reports and a rating ----- */

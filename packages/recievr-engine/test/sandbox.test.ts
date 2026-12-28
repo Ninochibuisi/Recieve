@@ -40,10 +40,12 @@ test("each outcome ends where a real one would", async () => {
     expired: { state: "expired", events: ["checkout.session.expired"] },
     reorged: { state: "awaiting_payment", events: ["checkout.session.payment_detected"] },
     held: { state: "held", events: ["checkout.session.held"] },
+    wrong_network: { state: "settled", events: ["project.payout_address_changed", "checkout.session.completed", "payout.settled"] },
   };
   for (const outcome of SIMULATED_OUTCOMES) {
     const w = await sandboxWorld();
     const p = await w.project();
+    if (outcome === "wrong_network") await w.engine.setNetworkPayouts(p.merchant.id, ["base"], MERCHANT);
     const c = await w.checkout(p.apiKey);
     const s = await w.sim.simulate(p.apiKey, c.id, outcome);
     assert.equal(s.state, expect[outcome].state, outcome);
@@ -130,4 +132,18 @@ test("a project added by a tool whose engine isn't marked as the sandbox still s
   const s = await w.sim.simulate(p.apiKey, c.id, "paid");
   assert.equal(s.state, "settled");
   assert.ok(w.events().includes("payout.settled"));
+});
+
+test("simulated wrong network: the business is paid on the network the money arrived on, and the sandbox refuses what live can't do", async () => {
+  const w = await sandboxWorld();
+  const p = await w.project();
+  const c = await w.checkout(p.apiKey);
+  await assert.rejects(w.sim.simulate(p.apiKey, c.id, "wrong_network"), /second network/);
+  await assert.rejects(w.engine.sandboxQuote(p.apiKey, c.id, { chain: "base", token: settlementAsset("base", "USDC").address, mode: "deposit" }), /doesn't take payments on this network/);
+  await w.engine.setNetworkPayouts(p.merchant.id, ["base"], MERCHANT);
+  const s = await w.sim.simulate(p.apiKey, c.id, "wrong_network");
+  assert.equal(s.state, "settled");
+  assert.equal(s.movedFrom, "arbitrum");
+  assert.equal(w.chain.balanceOf("base", settlementAsset("base", "USDC").address, MERCHANT), 127_710_000n);
+  assert.equal(w.chain.balanceOf("arbitrum", usdc.address, MERCHANT), 0n);
 });

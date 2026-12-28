@@ -80,7 +80,8 @@ export type QuoteView = {
   addressExpiresAt?: number | null;
 };
 
-export type Progress =
+/** `paidOn`: the customer sent it on another network than the one shown, and it was matched there. */
+export type Progress = { paidOn?: { chain: ChainId; chainName: string; symbol: string } } & (
   | { step: "awaiting" }
   | { step: "signing" }
   | { step: "detected"; at: number }
@@ -94,7 +95,7 @@ export type Progress =
       missingCents: number;
       /** Where to send the rest, when the order can still be finished. */
       topUp?: { address: string; symbol: string; chainName: string };
-    };
+    });
 
 export type ReportCategory = "not_showing" | "wrong_amount" | "wrong_coin" | "other";
 export type ReportInput = { category: ReportCategory; txHash?: string; chain?: ChainId; message?: string; contact?: string; askPerson?: boolean };

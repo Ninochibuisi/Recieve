@@ -328,7 +328,7 @@ curl -X POST https://pay.recievr.com/v1/payouts/po_abc12345/approve \
 | `payouts.retrieve(id)` | `GET /v1/payouts/{id}` |
 | `payouts.approve(id, approvalKey)` | `POST /v1/payouts/{id}/approve` |
 | `payouts.cancel(id)` | `POST /v1/payouts/{id}/cancel` |
-| `test.simulate(id, outcome)` | `POST /v1/test/sessions/{id}/simulate` (sandbox only) |
+| `test.simulate(id, outcome)` | `POST /v1/test/sessions/{id}/simulate` (sandbox only). `wrong_network` needs a payout address on a second network |
 | `webhooks.verify(rawBody, header, secrets)` | (local check, no request) |
 
 The SDK returns `camelCase` fields and throws `RecievrError` with `code`, `status` and, for `429`, `retryAfterMs`.

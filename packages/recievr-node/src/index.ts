@@ -83,7 +83,7 @@ export type RecievrOptions = {
 };
 
 /** What `test.simulate` can play out. */
-export const SIMULATED_OUTCOMES = ["paid", "underpaid", "overpaid", "expired", "reorged", "held"] as const;
+export const SIMULATED_OUTCOMES = ["paid", "underpaid", "overpaid", "expired", "reorged", "held", "wrong_network"] as const;
 export type SimulatedOutcome = (typeof SIMULATED_OUTCOMES)[number];
 
 function toSession(r: Record<string, unknown>): Session {
