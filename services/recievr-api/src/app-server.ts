@@ -20,7 +20,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { API_SCOPES, BoundedMap, CHAINS, RECEIVING_CHAINS, SAME_COIN_CHAINS, SETTLEMENT_ASSETS, settlementUnlocksAt, TX_EXPLORERS, findVerified, isCheckoutChain, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
 import { alertsOf, type AlertPrefs } from "./merchant-alerts.js";
-import { EngineError, SUBSCRIBABLE_EVENTS, USE_CASES, refundedCents, type Refund, type Merchant, type PaymentLink, type LinkItem, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
+import { EngineError, SUBSCRIBABLE_EVENTS, USE_CASES, refundedCents, refundToken, type Refund, type Merchant, type PaymentLink, type LinkItem, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { LIMITS, ROLES, VOLUMES, isNo, levelLimits, type Accounts, type Action, type No, type Review } from "./accounts.js";
 import { SHIELD, type Shield, type ShieldVerdict } from "./shield.js";
@@ -725,12 +725,25 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     confirmedAt: r.confirmedAt ?? null,
   });
   const SID = { type: "string", pattern: "^[A-Za-z0-9_-]{8,64}$" };
-  app.post("/app/api/orgs/:org/projects/:id/refunds", { schema: { ...projParams, body: obj({ sessionId: SID, amountCents: { type: "integer", minimum: 1, maximum: 100_000_000 }, to: { type: "string", minLength: 20, maxLength: 100 }, proof: PROOF }, ["sessionId", "amountCents", "to", "proof"]) } }, async (req) => {
+  // The refund link is shown only to people who may send refunds, and only when asked for: whoever opens it chooses
+  // where the refund goes.
+  const askUrl = (sessionId: string, r: Refund) => {
+    const t = refundToken(sessionId, r);
+    return t ? `${(deps.publicUrl ?? "").replace(/[/]+$/, "")}/r/${t}` : null;
+  };
+  app.post("/app/api/orgs/:org/projects/:id/refunds", { schema: { ...projParams, body: obj({ sessionId: SID, amountCents: { type: "integer", minimum: 1, maximum: 100_000_000 }, to: { type: "string", minLength: 20, maxLength: 100 }, proof: PROOF }, ["sessionId", "amountCents", "proof"]) } }, async (req) => {
     const g = await project(req, "payouts.create");
-    const b = req.body as { sessionId: string; amountCents: number; to: string };
-    const r = await deps.engine.startRefund(g.merchant.id, b.sessionId, { amountCents: b.amountCents, to: b.to });
-    await audit(req, g.account.id, g.org.id, "refund started", `${g.merchant.id}: ${b.sessionId} ${r.amountCents}c to ${r.to}`);
-    return { refund: refundView(r) };
+    const b = req.body as { sessionId: string; amountCents: number; to?: string };
+    const r = await deps.engine.startRefund(g.merchant.id, b.sessionId, { amountCents: b.amountCents, ...(b.to ? { to: b.to } : {}) });
+    await audit(req, g.account.id, g.org.id, r.status === "asking" ? "refund link made" : "refund started", `${g.merchant.id}: ${b.sessionId} ${r.amountCents}c${r.to ? ` to ${r.to}` : ""}`);
+    return { refund: refundView(r), askUrl: askUrl(b.sessionId, r) };
+  });
+  app.post("/app/api/orgs/:org/projects/:id/refunds/link", { schema: { ...projParams, body: obj({ sessionId: SID, refundId: SID, proof: PROOF }, ["sessionId", "refundId", "proof"]) } }, async (req, reply) => {
+    const g = await project(req, "payouts.create");
+    const b = req.body as { sessionId: string; refundId: string };
+    const r = (await deps.engine.sessionFor(g.merchant.id, b.sessionId))?.refunds?.find((x) => x.id === b.refundId);
+    if (!r || r.status !== "asking") return reply.code(404).send({ error: { code: "NOT_FOUND", message: "No refund waiting for an address." } });
+    return { askUrl: askUrl(b.sessionId, r) };
   });
   app.post("/app/api/orgs/:org/projects/:id/refunds/confirm", { schema: { ...projParams, body: obj({ sessionId: SID, refundId: SID, txHash: { type: "string", minLength: 10, maxLength: 120 }, proof: PROOF }, ["sessionId", "refundId", "txHash", "proof"]) } }, async (req) => {
     const g = await project(req, "payouts.create");

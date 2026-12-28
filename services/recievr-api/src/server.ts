@@ -244,7 +244,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       // The checkout page sets its own policy (frame-ancestors per merchant) and caching.
       if (isPage(req.url) && (k === "x-frame-options" || (["content-security-policy", "cache-control", "cross-origin-resource-policy"].includes(k) && reply.getHeader(k)))) continue;
       // A payment link's own page sets a policy that allows its inline style and nothing else.
-      if (req.url.startsWith("/l/") && k === "content-security-policy" && reply.getHeader(k)) continue;
+      if ((req.url.startsWith("/l/") || req.url.startsWith("/r/")) && k === "content-security-policy" && reply.getHeader(k)) continue;
       reply.header(k, v);
     }
     return payload;
@@ -379,6 +379,52 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         ? /being paid for/.test(e.message) ? "Every place is being paid for right now. Try again in a few minutes." : "Too many tries. Wait a little and open the link again."
         : e instanceof EngineError && /ended/.test(e.message) ? "This payment link has ended. Ask the shop for a new one." : "This payment link isn't active. Ask the shop for a new one.";
   const toCents = (x: string) => (/^\s*\$?\s*\d{1,9}(\.\d{1,2})?\s*$/.test(x) ? Math.round(Number(x.replace(/[$\s]/g, "")) * 100) : NaN);
+  // A refund link: the customer gives their own address, so the business never types it. A small page with no
+  // script; the address is asked for twice, and nothing about the order is shown beyond the refund itself.
+  app.register(async (r) => {
+    r.addContentTypeParser("application/x-www-form-urlencoded", { parseAs: "string", bodyLimit: 2048 }, (_req, body, done) => done(null, Object.fromEntries(new URLSearchParams(body as string))));
+    const tokenParam = S.obj({ token: { type: "string", maxLength: 200 } }, ["token"]);
+    const params = { schema: { params: tokenParam } };
+    const refundProblem = (e: unknown) =>
+      e instanceof EngineError && e.code === "RATE_LIMITED"
+        ? "Too many tries. Wait a little and open the link again."
+        : e instanceof EngineError && e.code === "SESSION_CLOSED"
+          ? /cancelled/.test(e.message) ? "This refund was cancelled. Ask the shop if you think that's wrong." : /ended/.test(e.message) ? "This refund link has ended. Ask the shop for a new one." : "Your address has already been given for this refund. The shop sends it from here."
+          : "This refund link isn't active. Ask the shop for a new one.";
+    const form = (token: string, a: { merchantName: string; amountCents: number; symbol: string; chainName: string; expiresAt: Date }, problem?: string, given = "") =>
+      `<h1>Refund from ${esc(a.merchantName)}</h1><p>${usd(a.amountCents)} back to you, in ${esc(a.symbol)} on ${esc(a.chainName)}. Give an address of yours on ${esc(a.chainName)} that can take ${esc(a.symbol)}. Money sent to a wrong address can't be brought back.</p>` +
+      `<form method="post" action="/r/${esc(token)}"><label for="address">Your ${esc(a.chainName)} address</label><input id="address" name="address" autocomplete="off" autocapitalize="off" spellcheck="false" required maxlength="100" value="${esc(given)}"${problem ? ' aria-invalid="true" aria-describedby="err"' : ""}>` +
+      `<label for="again" style="margin-top:12px">Paste it again</label><input id="again" name="again" autocomplete="off" autocapitalize="off" spellcheck="false" required maxlength="100">` +
+      (problem ? `<p id="err" class="err">${esc(problem)}</p>` : "") +
+      `<button type="submit">Send my address</button></form><p style="margin:16px 0 0;font-size:14px">Paste it from your wallet. If it's an exchange address, make sure the exchange takes ${esc(a.symbol)} on ${esc(a.chainName)}. This link works until ${esc(a.expiresAt.toISOString().slice(0, 10))}.</p>`;
+    r.get("/r/:token", params, async (req, reply) => {
+      const token = (req.params as { token: string }).token;
+      try {
+        return sendPage(reply, 200, "Refund", form(token, await deps.engine.refundAsk(token, req.ip)));
+      } catch (e) {
+        return sendPage(reply, e instanceof EngineError && e.code === "RATE_LIMITED" ? 429 : e instanceof EngineError && e.code === "SESSION_CLOSED" ? 410 : 404, "Refund", `<p>${refundProblem(e)}</p>`);
+      }
+    });
+    r.post("/r/:token", { schema: { params: tokenParam, body: S.obj({ address: { type: "string", maxLength: 100 }, again: { type: "string", maxLength: 100 } }, ["address", "again"]) } }, async (req, reply) => {
+      const token = (req.params as { token: string }).token;
+      const b = req.body as { address: string; again: string };
+      let ask;
+      try {
+        ask = await deps.engine.refundAsk(token, req.ip);
+      } catch (e) {
+        return sendPage(reply, e instanceof EngineError && e.code === "RATE_LIMITED" ? 429 : e instanceof EngineError && e.code === "SESSION_CLOSED" ? 410 : 404, "Refund", `<p>${refundProblem(e)}</p>`);
+      }
+      if (b.address.trim() !== b.again.trim()) return sendPage(reply, 400, "Refund", form(token, ask, "The two addresses aren't the same. Paste the address from your wallet into both.", b.address));
+      try {
+        const done = await deps.engine.refundAnswer(token, req.ip, b.address);
+        return sendPage(reply, 200, "Refund", `<h1>Thanks</h1><p>${esc(ask.merchantName)} will send ${usd(ask.amountCents)} in ${esc(ask.symbol)} on ${esc(ask.chainName)} to:</p><p style="font-family:ui-monospace,monospace;word-break:break-all;color:#151515">${esc(done.to)}</p><p>Check that the start and the end match your wallet. If they don't, tell the shop now.</p>`);
+      } catch (e) {
+        if (e instanceof EngineError && e.code === "INVALID_REQUEST") return sendPage(reply, 400, "Refund", form(token, ask, `That isn't a ${ask.chainName} address. Copy it again from your wallet.`, b.address));
+        return sendPage(reply, e instanceof EngineError && e.code === "RATE_LIMITED" ? 429 : 410, "Refund", `<p>${refundProblem(e)}</p>`);
+      }
+    });
+  });
+
   app.get("/l/:id", { schema: { params: S.obj({ id: { type: "string", maxLength: 80 } }, ["id"]), querystring: S.obj({ amount: { type: "string", maxLength: 20 } }, []) } }, async (req, reply) => {
     const id = (req.params as { id: string }).id;
     const asked = (req.query as { amount?: string }).amount;

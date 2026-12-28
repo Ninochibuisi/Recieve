@@ -11,7 +11,7 @@
  * set by another component. State lives in memory here; the API service
  * swaps in a database behind the same shape.
  */
-import { createHmac } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   CHAINS,
   CHECKOUT_CHAINS,
@@ -578,18 +578,29 @@ export type SessionCustomer = { id?: string; email?: string; name?: string };
 export type Refund = {
   id: string;
   amountCents: number;
-  /** The customer's address, on the network and in the coin the business was paid in. */
+  /** The customer's address, on the network and in the coin the business was paid in. Empty while asking. */
   to: string;
   chain: ChainId;
   token: string;
   symbol: string;
   /** Exactly what to send, in the coin's smallest unit. */
   units: bigint;
-  status: "waiting" | "confirmed" | "cancelled";
+  /** asking: waiting for the customer to give their address through the refund link. */
+  status: "asking" | "waiting" | "confirmed" | "cancelled";
+  /**
+   * The refund link's secret, while asking. The record is sealed at rest; the link is the only way in, and it is
+   * found by the checkout id inside it, so no lookup column holds anything.
+   */
+  ask?: { secret: string; expiresAt: Date; answeredAt?: Date };
   txHash?: string;
   createdAt: Date;
   confirmedAt?: Date;
 };
+
+/** A refund link: the customer gives their own address, so the business never types it. */
+export const REFUND_ASK = { days: 30, perLink: { burst: 10, perSecond: 10 / 3600 } } as const;
+const REFUND_TOKEN = /^(sess_[A-Za-z0-9_-]{6,58})\.(rfd_[A-Za-z0-9_-]{6,58})\.([A-Za-z0-9_-]{32})$/;
+export const refundToken = (sessionId: string, r: Pick<Refund, "id" | "ask">) => (r.ask ? `${sessionId}.${r.id}.${r.ask.secret}` : null);
 
 /** A report a person still has to look at. */
 export const needsPerson = (s: Pick<Session, "reports">) => (s.reports ?? []).some((r) => r.escalated && !r.resolved);
@@ -994,7 +1005,7 @@ export class RecievrEngine {
    * Starts a refund of a paid checkout. Paid money is in the business's own wallet, so the business
    * sends it; this records how much, to whom and in which coin, so the network check can match it.
    */
-  async startRefund(merchantId: string, sessionId: string, input: { amountCents: number; to: string }): Promise<Refund> {
+  async startRefund(merchantId: string, sessionId: string, input: { amountCents: number; to?: string }): Promise<Refund> {
     const s0 = await this.sessionFor(merchantId, sessionId);
     if (!s0) throw new EngineError("NOT_FOUND", "no such payment");
     let made: Refund | null = null;
@@ -1003,10 +1014,15 @@ export class RecievrEngine {
       const left = s.amountCents - refundedCents(s, true);
       if (!Number.isSafeInteger(input.amountCents) || input.amountCents < 1 || input.amountCents > left) throw new EngineError("INVALID_REQUEST", `refund from $0.01 up to the $${(left / 100).toFixed(2)} not yet refunded`);
       const tok = s.settlementToken;
-      const to = input.to.trim();
-      if (!isValidAddress(tok.chain, to)) throw new EngineError("INVALID_REQUEST", `that isn't a ${CHAINS[tok.chain].name} address`);
-      if ((s.refunds ?? []).filter((r) => r.status === "waiting").length >= 5) throw new EngineError("INVALID_REQUEST", "finish or cancel the refunds already waiting first");
-      made = { id: this.ports.random.id("rfd"), amountCents: input.amountCents, to: normalizeKey(tok.chain, to), chain: tok.chain, token: tok.address, symbol: tok.symbol, units: centsToUnits(input.amountCents, tok.decimals), status: "waiting", createdAt: this.ports.clock.now() };
+      // No address: the customer is asked for it through a refund link, so nobody types it for them.
+      const to = input.to?.trim() ?? "";
+      if (to && !isValidAddress(tok.chain, to)) throw new EngineError("INVALID_REQUEST", `that isn't a ${CHAINS[tok.chain].name} address`);
+      if ((s.refunds ?? []).filter((r) => r.status === "waiting" || r.status === "asking").length >= 5) throw new EngineError("INVALID_REQUEST", "finish or cancel the refunds already waiting first");
+      const now = this.ports.clock.now();
+      const base = { id: this.ports.random.id("rfd"), amountCents: input.amountCents, chain: tok.chain, token: tok.address, symbol: tok.symbol, units: centsToUnits(input.amountCents, tok.decimals), createdAt: now };
+      made = to
+        ? { ...base, to: normalizeKey(tok.chain, to), status: "waiting" }
+        : { ...base, to: "", status: "asking", ask: { secret: randomBytes(24).toString("base64url"), expiresAt: new Date(now.getTime() + REFUND_ASK.days * 86_400_000) } };
       s.refunds = [...(s.refunds ?? []), made];
     });
     return made as unknown as Refund;
@@ -1018,9 +1034,48 @@ export class RecievrEngine {
     await this.mutate(s0.id, (s) => {
       const r = (s.refunds ?? []).find((x) => x.id === refundId);
       if (!r) throw new EngineError("NOT_FOUND", "no such refund");
-      if (r.status !== "waiting") throw new EngineError("INVALID_REQUEST", "only a refund that hasn't been sent can be cancelled");
+      if (r.status !== "waiting" && r.status !== "asking") throw new EngineError("INVALID_REQUEST", "only a refund that hasn't been sent can be cancelled");
       r.status = "cancelled";
     });
+  }
+
+  /** The refund link's page: who is refunding, how much and in which coin. Nothing else about the payment. */
+  async refundAsk(token: string, visitor: string): Promise<{ merchantName: string; amountCents: number; symbol: string; chain: ChainId; chainName: string; expiresAt: Date }> {
+    const { r, m } = await this.refundByToken(token, visitor);
+    return { merchantName: m.name, amountCents: r.amountCents, symbol: r.symbol, chain: r.chain, chainName: CHAINS[r.chain].name, expiresAt: (r.ask as NonNullable<Refund["ask"]>).expiresAt };
+  }
+
+  /** The customer's answer: their address, once. The business then sends exactly what the page showed. */
+  async refundAnswer(token: string, visitor: string, address: string): Promise<{ to: string }> {
+    const { s, r } = await this.refundByToken(token, visitor);
+    const to = address.trim();
+    if (!isValidAddress(r.chain, to)) throw new EngineError("INVALID_REQUEST", `that isn't a ${CHAINS[r.chain].name} address`);
+    const key = normalizeKey(r.chain, to);
+    await this.mutate(s.id, (cur) => {
+      const x = (cur.refunds ?? []).find((y) => y.id === r.id);
+      if (!x || x.status !== "asking" || !x.ask) throw new EngineError("SESSION_CLOSED", "this refund link has already been used");
+      x.to = key;
+      x.status = "waiting";
+      x.ask = { ...x.ask, answeredAt: this.ports.clock.now() };
+    });
+    return { to: key };
+  }
+
+  private async refundByToken(token: string, visitor: string): Promise<{ s: Session; r: Refund; m: Merchant }> {
+    const t = REFUND_TOKEN.exec(token);
+    if (!t) throw new EngineError("NOT_FOUND", "no such refund");
+    this.limit(`refund:${t[2]}`, REFUND_ASK.perLink);
+    this.limit(`refund-visitor:${visitor}`, REFUND_ASK.perLink);
+    const s = (await this.store.getSession(t[1] as string))?.value;
+    const r = s?.refunds?.find((x) => x.id === t[2]);
+    const secret = r?.ask?.secret ?? "";
+    const given = t[3] as string;
+    // Compared in constant time, and the same answer for every wrong link.
+    if (!s || !r || !r.ask || secret.length !== given.length || !timingSafeEqual(Buffer.from(secret), Buffer.from(given))) throw new EngineError("NOT_FOUND", "no such refund");
+    if (r.status !== "asking") throw new EngineError("SESSION_CLOSED", r.status === "cancelled" ? "this refund was cancelled" : "this refund link has already been used");
+    if (this.ports.clock.now() >= r.ask.expiresAt) throw new EngineError("SESSION_CLOSED", "this refund link has ended");
+    const m = (await this.store.getMerchant(s.merchantId)) as Merchant;
+    return { s, r, m };
   }
 
   /**
@@ -3006,7 +3061,7 @@ function countedAmount(s: Session, q: SessionQuote, r: DepositEvaluation): bigin
 
 /** Cents refunded so far; with `waiting`, refunds not yet sent count too. */
 export function refundedCents(s: Pick<Session, "refunds">, waiting: boolean): number {
-  return (s.refunds ?? []).filter((r) => r.status === "confirmed" || (waiting && r.status === "waiting")).reduce((a, r) => a + r.amountCents, 0);
+  return (s.refunds ?? []).filter((r) => r.status === "confirmed" || (waiting && (r.status === "waiting" || r.status === "asking"))).reduce((a, r) => a + r.amountCents, 0);
 }
 
 /** Settlement coins are dollar stablecoins: one cent is 10^(decimals-2) units. */

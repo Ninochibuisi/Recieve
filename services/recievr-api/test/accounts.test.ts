@@ -1239,6 +1239,33 @@ test("refunds and customers: a customer sent with the checkout, a refund started
   assert.equal(one.refundable, 3_900);
   assert.equal(one.refunds[0].status, "confirmed");
   assert.equal(one.customer.name, "Grace");
+  // A refund link: no address typed by the business; the customer gives theirs, twice, on a small page with no script.
+  const asked = await t.post(`${base}/refunds`, { sessionId: sid, amountCents: 500, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
+  assert.equal(asked.statusCode, 200, asked.body);
+  assert.equal(asked.json().refund.status, "asking");
+  const link = new URL(String(asked.json().askUrl), "https://pay.example").pathname;
+  assert.match(link, /^\/r\/sess_/);
+  assert.equal((await t.post(`${base}/refunds/link`, { sessionId: sid, refundId: asked.json().refund.id, proof: await t.proof(other.cookie, other.pk) }, other.cookie)).statusCode, 404, "another business can't get the link");
+  const pageRes = await t.h.app.inject({ method: "GET", url: link });
+  assert.equal(pageRes.statusCode, 200);
+  assert.match(pageRes.body, /Refund from Northwind/);
+  assert.match(pageRes.body, /\$5 back to you, in USDC on Arbitrum/);
+  assert.doesNotMatch(pageRes.body, /order-1|grace@example.com|<script/i, "nothing about the order, and no script");
+  assert.match(String(pageRes.headers["content-security-policy"]), /default-src 'none'/);
+  assert.equal(pageRes.headers["x-robots-tag"], "noindex, nofollow, noarchive");
+  const post = (address: string, again: string) => t.h.app.inject({ method: "POST", url: link, headers: { "content-type": "application/x-www-form-urlencoded" }, payload: new URLSearchParams({ address, again }).toString() });
+  const mismatch = await post(to, to.slice(0, -1) + "0");
+  assert.equal(mismatch.statusCode, 400);
+  assert.match(mismatch.body, /aren&#39;t the same|aren't the same/);
+  const wrong = await post("TJCnKsPa7y5okkXvQAidZBzqx3QyQ6sxMW", "TJCnKsPa7y5okkXvQAidZBzqx3QyQ6sxMW");
+  assert.equal(wrong.statusCode, 400);
+  const given = await post(to, to);
+  assert.equal(given.statusCode, 200, given.body);
+  assert.match(given.body, new RegExp(to.toLowerCase()));
+  assert.equal((await post(to, to)).statusCode, 410, "a link answers once");
+  assert.equal((await t.h.app.inject({ method: "GET", url: link.slice(0, -2) + "zz" })).statusCode, 404, "an altered link gets nowhere");
+  const now = (await t.get(`${base}/payments/${sid}`, owner.cookie)).json().payment.refunds.find((x: { id: string }) => x.id === asked.json().refund.id);
+  assert.deepEqual([now.status, now.to], ["waiting", to.toLowerCase()], "the business now sends it as usual");
 });
 
 test("email alerts: payments and problems reach the people who chose them, each on their own, and a failing webhook mails once an hour", async () => {

@@ -345,7 +345,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     let open = 0;
     const attention: { project: string; projectName: string; kind: string; id: string; note: string; at: string }[] = [];
     // The general checks, as counts, so an owner can see at a glance what's waiting.
-    const checks = { held: 0, failed: 0, payoutsWaiting: 0, webhooksFailing: 0, reports: 0, pausedProjects: projects.filter((m) => m.pausedAt).length };
+    const checks = { held: 0, failed: 0, unconfirmed: 0, payoutsWaiting: 0, webhooksFailing: 0, reports: 0, pausedProjects: projects.filter((m) => m.pausedAt).length };
     const daily = new Map<string, number>();
     const ratings: number[] = [];
     for (let i = 13; i >= 0; i--) daily.set(new Date(now - i * 86_400_000).toISOString().slice(0, 10), 0);
@@ -361,6 +361,12 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
         if (s.feedback && age < 30 * 86_400_000) ratings.push(s.feedback.rating);
         if (s.state === "held") checks.held++;
         if (s.state === "failed") checks.failed++;
+        // Seen on the network but still not confirmed a day later: on Bitcoin, sent with too low a fee or about to be
+        // replaced. It never counts as paid; a person tells the shop and the customer.
+        if (s.state === "confirming" && age > 86_400_000) {
+          checks.unconfirmed++;
+          attention.push({ project: m.id, projectName: m.name, kind: "payment", id: s.id, note: "Payment seen but not confirmed after a day", at: s.createdAt.toISOString() });
+        }
         if (s.state === "held") attention.push({ project: m.id, projectName: m.name, kind: "payment", id: s.id, note: "Payment held for review: funds came from a flagged address", at: s.createdAt.toISOString() });
         if (s.state === "failed") attention.push({ project: m.id, projectName: m.name, kind: "payment", id: s.id, note: "Conversion or forwarding couldn't complete", at: s.createdAt.toISOString() });
       }

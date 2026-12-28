@@ -104,6 +104,7 @@ function CheckList({ checks, reviews }: { checks: Checks; reviews: number }) {
   const rows: { label: string; n: number; href: string; tone: "bad" | "warn" }[] = [
     { label: "Payments held for review", n: checks.held, href: "#/projects", tone: "bad" },
     { label: "Payments that couldn't finish", n: checks.failed, href: "#/projects", tone: "bad" },
+    { label: "Payments seen but not confirmed after a day", n: checks.unconfirmed, href: "#/projects", tone: "warn" },
     { label: "Payouts waiting for approval", n: checks.payoutsWaiting, href: "#/approvals", tone: "warn" },
     { label: "Projects with failing webhooks", n: checks.webhooksFailing, href: "#/projects", tone: "warn" },
     { label: "Customer reports open", n: checks.reports, href: "#/reports", tone: "warn" },

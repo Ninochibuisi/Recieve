@@ -58,7 +58,7 @@ export type PeopleStats = {
   reviewsWaiting: number;
   daily: { day: string; people: number; businesses: number }[];
 };
-export type Checks = { held: number; failed: number; payoutsWaiting: number; webhooksFailing: number; reports: number; pausedProjects: number };
+export type Checks = { held: number; failed: number; unconfirmed: number; payoutsWaiting: number; webhooksFailing: number; reports: number; pausedProjects: number };
 export type Overview = {
   checks: Checks;
   /** Only on the live server, where businesses and people are kept. */
