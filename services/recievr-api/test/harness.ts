@@ -4,6 +4,7 @@ import { findVerified, type Route, type Token, type TokenFacts } from "@recievr/
 import { RecievrEngine, PayoutService, SandboxChain, SandboxSimulator, SqlPayoutStore, SqlStore, sandboxScreening, type EnginePorts, type SqlClient } from "@recievr/engine";
 import { buildWalletTx, settlementXpubFor, XpubAddresses } from "@recievr/chain";
 import { buildServer } from "../src/server.js";
+import type { LocalRates } from "../src/local-prices.js";
 
 export const ORIGIN = "https://checkout.recievr.test";
 export const ADMIN = "admin-token-for-tests-0123456789abcdef";
@@ -20,7 +21,7 @@ const depositAt = (i: number) => `0x${i.toString(16).padStart(40, "a")}`.replace
 
 export const ROUTER = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
 
-export async function harness(opts: { wallet?: boolean; siteUrl?: string; sandbox?: boolean; livemode?: boolean; freshPayouts?: boolean; checkoutDist?: string } = {}) {
+export async function harness(opts: { wallet?: boolean; siteUrl?: string; sandbox?: boolean; livemode?: boolean; freshPayouts?: boolean; checkoutDist?: string; localRates?: () => LocalRates | null } = {}) {
   const db = new PGlite();
   const store = new SqlStore(pglite(db));
   await store.migrate();
@@ -74,6 +75,7 @@ export async function harness(opts: { wallet?: boolean; siteUrl?: string; sandbo
     // Paying in the settlement token itself needs no route, so no node is asked.
     ...(opts.wallet ? { walletTx: (p: Parameters<typeof buildWalletTx>[1]) => buildWalletTx({} as never, p) } : {}),
     slippageBps: 50,
+    ...(opts.localRates ? { localRates: opts.localRates } : {}),
     adminToken: ADMIN,
     production: false,
     ...(sandboxChain ? { sandbox: new SandboxSimulator(engine, sandboxChain, () => new Date(t)) } : {}),

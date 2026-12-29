@@ -3,6 +3,7 @@
  *   every few seconds: advance payments, send payouts, watch the chain for
  *   deposits and top-ups, and confirm our own outgoing transfers by hash.
  */
+import { LocalPrices } from "./local-prices.js";
 import { mkdir } from "node:fs/promises";
 import { parseBackupKeys } from "./backup.js";
 import { newestBackup, runBackup } from "./backup-schedule.js";
@@ -378,6 +379,13 @@ async function main() {
   await refreshPriceable();
   setInterval(() => void refreshPriceable(), 600_000);
 
+  // Approximate local prices on the checkout. A failed read costs nothing: the line just isn't shown.
+  const localPrices = cfg.localPrices ? new LocalPrices() : null;
+  if (localPrices) {
+    void localPrices.refresh();
+    setInterval(() => void localPrices.refresh(), 3 * 60 * 60_000).unref();
+  }
+
   // Onboarding over HTTP is off unless asked for: projects are added with the CLI (pnpm recievr projects add).
   const adminToken = !cfg.allowOnboarding ? null : (process.env.RECIEVR_ADMIN_TOKEN ?? (cfg.production ? null : randomBytes(24).toString("base64url")));
   const app = buildServer({
@@ -393,6 +401,7 @@ async function main() {
     engine,
     payouts,
     prices,
+    ...(localPrices ? { localRates: () => localPrices.current() } : {}),
     checkoutOrigin: cfg.checkoutOrigin,
     depositChains,
     nativeDepositChains: coinDepositChains,

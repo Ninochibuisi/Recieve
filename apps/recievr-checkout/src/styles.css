@@ -661,3 +661,4 @@ p { margin: 0; }
 .receipt-mail-done span { font-size: 13px; color: var(--text-3); }
 .payer .payer-note { margin: 0; font-size: 13px; line-height: 1.45; color: var(--text-2); }
 @media (max-width: 360px) { .rate-faces { gap: 2px; } .face { width: 44px; height: 44px; } }
+.local-price { margin: 4px auto 6px; max-width: 300px; font-size: 13px; line-height: 1.4; color: var(--text-3); text-wrap: balance; }

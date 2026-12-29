@@ -101,6 +101,8 @@ curl https://pay.recievr.com/v1/sessions \
 
 **Language.** The checkout opens in the customer's browser language: English, Spanish, Portuguese or French, and they can switch at the bottom of the page. To ask for one yourself, add `&lang=es` (or `pt`, `fr`, `en`) to `checkout_url` before the `#`. Amounts, addresses and network names stay the same in every language. Emailed receipts are in English for now.
 
+**Local price.** Customers whose browser is set to a supported region also see roughly what the price is in their own currency, with the date and source of the rate. It is an estimate for reading; the dollar amount is what they pay. Covered: the euro, West African CFA franc, and most currencies the European Central Bank publishes. The naira and currencies of countries that restrict pricing or paying in crypto are left out until a lawyer clears them.
+
 ### 3. Receive the webhook
 
 Verify the **raw** body before you parse it. Express:
@@ -552,6 +554,7 @@ All settings start with `RECIEVR_`. The full annotated list is `services/recievr
 | `RECIEVR_RECONCILE_RPC_<CHAIN>` | | Nodes you run, for checking what Recievr's own addresses hold |
 | `RECIEVR_PRIVATE_WATCH` | | `1` (default) keeps Recievr's addresses private from node providers |
 | `RECIEVR_NATIVE_COINS` | | `1` (default) receives each watched network's own coin (ETH, BNB, POL, AVAX) as well, on networks with an xpub and a company wallet whose nodes answer for recent blocks. Needs `RECIEVR_PRIVATE_WATCH=0`: a balance can't be read without naming the address, so run your own nodes for privacy |
+| `RECIEVR_LOCAL_PRICES` | | `1` (default) shows an approximate local price under the dollar price, from the European Central Bank's daily reference rates (one read of a public file every 3 hours; nothing about customers is sent). Display only: it never changes what is charged. Hidden when the rates are more than 6 days old. `0` turns it off |
 | `RECIEVR_BITCOIN_ESPLORA` | Live, to receive Bitcoin | Two Bitcoin data services in the Esplora format, on different hosts, comma separated. A payment counts only when both report it in the same block. Also needs `RECIEVR_XPUB_BITCOIN`, `RECIEVR_HOT_BITCOIN` (Recievr's Bitcoin fee address, the signer's `feeAddress`) and `RECIEVR_PRIVATE_WATCH=0` |
 | `RECIEVR_XPUB_<CHAIN>` | Per chain | Public key for deposit addresses. Printed by the signer; a private key is refused |
 | `RECIEVR_VAULT_XPUB_<CHAIN>` | Production, per chain with a hot wallet | Public key of the company-wallet branch. Printed by the signer |

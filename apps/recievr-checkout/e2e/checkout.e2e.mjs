@@ -90,6 +90,7 @@ try {
     if (!/No real money moves here/.test(await banner.innerText())) throw new Error("test banner copy");
     await open(p);
     if (await p.locator(".test-banner").count()) throw new Error("banner on a real checkout");
+    assert.equal(await p.locator(".local-price").count(), 0, "a dollar customer sees one price");
     await p.close();
   });
 
@@ -361,6 +362,8 @@ try {
       };
       await open(p);
       assert.equal(await p.locator("html").getAttribute("lang"), code);
+      const local = await p.locator(".local-price").innerText();
+      assert.match(local, { es: /2[.,]?575/, pt: /732/, fr: /121/ }[code]);
       await check("1-coins");
       await p.getByRole("button", { name: /^USDC,/ }).click();
       await check("2-networks");

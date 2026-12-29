@@ -86,6 +86,7 @@ export function demoApi(sessionId: string, opts: { testMode?: boolean } = {}): C
     poweredBy: "https://recievr.example/?ref=DEMO2345",
     receiptInvite: true,
     receipts: { consent: "Recievr uses this email only to send you the receipt for this payment. No marketing and no newsletters. It is deleted once the receipt is sent." },
+    localRates: { asOf: new Date().toISOString().slice(0, 10), perUsd: { EUR: 0.93659268, BRL: 5.6777185, MXN: 19.957760 } },
     ...(opts.testMode ? { testMode: true } : {}),
   };
   const quotes = new Map<string, QuoteView>();

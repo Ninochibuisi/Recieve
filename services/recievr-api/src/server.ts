@@ -10,6 +10,7 @@
  * routes, secret keys refused from browsers, errors that never leak
  * internals, credentials redacted from logs.
  */
+import type { LocalRates } from "./local-prices.js";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
@@ -23,6 +24,8 @@ export type ServerDeps = {
   engine: RecievrEngine;
   payouts: PayoutService;
   prices: Pick<LivePrices, "price">;
+  /** Approximate local prices, shown beside the dollar price and used for nothing else. */
+  localRates?: () => LocalRates | null;
   checkoutOrigin: string;
   /** Chains where deposits are watched (receiving works end to end). */
   depositChains: ChainId[];
@@ -532,6 +535,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     const v = await deps.engine.checkout(checkoutToken(req));
     const allowed = v.merchant.networks;
     const options = allowed ? currentOptions().filter((o) => allowed.includes(o.chain)) : currentOptions();
+    const localRates = deps.localRates?.();
     const networks = [...new Set(options.map((o) => o.chain))].map((id) => ({ id, name: CHAINS[id].name, walletMode: deps.walletChains.includes(id), fee: FEE_LEVEL[id], etaSeconds: etaSeconds(id, confirmationsFor(id, v.amountCents)) }));
     return {
       id: v.id,
@@ -551,6 +555,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       // Emailed receipts: offered with the exact promise the customer agrees to.
       ...(v.receipts ? { receipts: { consent: RECEIPT_CONSENT, ...(v.receipt ? { requested: v.receipt } : {}) } } : {}),
       ...(v.payerDetails ? { payerDetails: v.payerDetails } : {}),
+      ...(localRates ? { localRates } : {}),
       ...(v.merchant.color ? { brandColor: v.merchant.color } : {}),
     };
   });

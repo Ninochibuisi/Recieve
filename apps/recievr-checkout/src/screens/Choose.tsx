@@ -6,6 +6,7 @@ import type { CheckoutApi, Network, PayOption, SessionView } from "../api";
 import { useToast } from "../ui/feedback";
 import { BackIcon, Chevron, CloseIcon, SearchIcon, TokenGlyph, humanEta } from "../ui/primitives";
 import { ToPill } from "../ui/sheet";
+import { localPrice } from "../local-price";
 
 /** One coin, on every network it can be paid on. */
 export type Asset = { symbol: string; name: string; options: PayOption[] };
@@ -57,6 +58,7 @@ export function shortList(assets: Asset[], last: string | null, max = 5): Asset[
 
 /** First screen: the amount, who it goes to, and the coin. The network comes next. */
 export function Choose({ session, onChoose, busy, api }: { session: SessionView; onChoose: (o: PayOption) => void; busy: string | null; api: CheckoutApi }) {
+  const local = localPrice(session.amountCents, session.localRates, navigator.languages ?? [navigator.language]);
   const [needsPayer, setNeedsPayer] = useState(session.payerDetails === "needed");
   const assets = useMemo(() => groupAssets(session.options), [session.options]);
   const [sheet, setSheet] = useState<null | { asset: Asset | null }>(null);
@@ -79,6 +81,7 @@ export function Choose({ session, onChoose, busy, api }: { session: SessionView;
         <ToPill session={session} />
         <div className="hero-label">{t("Amount due")}</div>
         <div className="hero-amount num due-amount">{formatUsd(session.amountCents)}</div>
+        {local && <p className="local-price">{t("About {amount} at the rate of {date}. Source: ECB.", local)}</p>}
         <div className="hero-sub">
           {session.reference}
           {session.feeCents ? t(" · includes {feeCents} service fee", { feeCents: formatUsd(session.feeCents) }) : ""}

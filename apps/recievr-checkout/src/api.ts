@@ -54,6 +54,8 @@ export type SessionView = {
   receipts?: { consent: string; requested?: ReceiptStatus };
   /** A payment this size asks for the customer's name and country before a token is picked. */
   payerDetails?: "needed" | "given";
+  /** Reference rates for an approximate local price. For reading only: the dollar amount is what is paid. */
+  localRates?: { asOf: string; perUsd: Record<string, number> };
   /** The shop's accent colour, as #rrggbb. */
   brandColor?: string;
 };

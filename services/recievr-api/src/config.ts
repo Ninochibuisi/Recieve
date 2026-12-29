@@ -118,6 +118,8 @@ export type Config = {
    * RECIEVR_NATIVE_COINS=0.
    */
   nativeCoins: boolean;
+  /** Show an approximate local price beside the dollar price. */
+  localPrices: boolean;
   /**
    * Bitcoin: two independent data services in the Esplora format (RECIEVR_BITCOIN_ESPLORA, comma separated). Every
    * payment must be seen on both. Bitcoin is received only with these, RECIEVR_XPUB_BITCOIN (the signer's Bitcoin
@@ -336,6 +338,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     allowOnboarding: env.RECIEVR_ALLOW_ONBOARDING === "1",
     privateWatch: env.RECIEVR_PRIVATE_WATCH !== "0",
     nativeCoins: env.RECIEVR_NATIVE_COINS !== "0",
+    localPrices: env.RECIEVR_LOCAL_PRICES !== "0",
     bitcoinEsplora: splitList(env.RECIEVR_BITCOIN_ESPLORA),
     admin: (() => {
       const port = Number(env.RECIEVR_ADMIN_PORT ?? 8788);

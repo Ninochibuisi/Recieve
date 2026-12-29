@@ -327,4 +327,5 @@ export const pt: Record<string, string> = {
   "Your wallet doesn't have this network yet. Add it in your wallet, then try again.": "Sua carteira ainda não tem esta rede. Adicione na carteira e tente de novo.",
   "Your wallet already has a request open. Check your wallet.": "Sua carteira já tem uma solicitação aberta. Verifique.",
   "Your wallet didn't respond. Open it and try again.": "Sua carteira não respondeu. Abra e tente de novo.",
+  "About {amount} at the rate of {date}. Source: ECB.": "Cerca de {amount} na cotação de {date}. Fonte: BCE.",
 };
