@@ -28,7 +28,9 @@ export const BTC_FEE = "bc1qm34lsc65zpw79lxes69zkqmk6ee3ewf0j77s3h";
 export const BTC_MERCHANT = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
 export const BTC_MERCHANT_2 = "bc1q8c6fshw2dlwun7ekn9qwf37cu2rn755upcp6el";
 
-export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: number; flagged?: string[]; signerFails?: boolean | "pending"; store?: EngineStore; allocate?: () => string; vaults?: boolean; tunnel?: boolean; forwardFails?: boolean; delay?: [number, number]; float?: () => number; aged?: boolean; site?: string; txs?: Map<string, (DepositTransfer & { to: string })[]>; lookupFails?: boolean; parityBps?: Record<string, number>; limits?: { max?: number; daily?: number }; nativeDeposits?: boolean; payoutsPerNetwork?: { hot?: Partial<Record<ChainId, string>>; addressAt?: (c: ChainId, i: number) => string | null }; bitcoin?: { networkFee?: bigint; sweepFails?: boolean | "pending" } } = {}) {
+export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: number; flagged?: string[]; signerFails?: boolean | "pending"; store?: EngineStore; allocate?: () => string; vaults?: boolean; tunnel?: boolean; forwardFails?: boolean; delay?: [number, number]; float?: () => number; aged?: boolean; site?: string; txs?: Map<string, (DepositTransfer & { to: string })[]>; lookupFails?: boolean; parityBps?: Record<string, number>; limits?: { max?: number; daily?: number }; nativeDeposits?: boolean; payoutsPerNetwork?: { hot?: Partial<Record<ChainId, string>>; addressAt?: (c: ChainId, i: number) => string | null }; bitcoin?: { networkFee?: bigint; sweepFails?: boolean | "pending" }; solana?: { deposits: () => string; hot: string; wallets: Set<string>; pay?: (n: number) => { txHash: string } } } = {}) {
+  const directCalls: Parameters<NonNullable<EnginePorts["signer"]["payDirect"]>>[0][] = [];
+  let solIndex = 40;
   let t = new Date("2026-12-02T12:00:00Z").getTime();
   let n = 0;
   const sent: { url: string; headers: Record<string, string>; body: string }[] = [];
@@ -62,7 +64,7 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
       },
     },
     screening: { isFlagged: async (_c, a) => (opts.flagged ?? []).includes(a) },
-    deposits: { allocate: async (chain: ChainId) => (chain === "bitcoin" ? { address: BTC_DEPOSITS[btcIndex] as string, derivationIndex: btcIndex++ } : { address: opts.allocate ? opts.allocate() : DEPOSIT_TRON, derivationIndex: 1 }), ...(opts.payoutsPerNetwork?.addressAt ? { addressAt: opts.payoutsPerNetwork.addressAt } : {}) },
+    deposits: { allocate: async (chain: ChainId) => (chain === "solana" && opts.solana ? { address: opts.solana.deposits(), derivationIndex: ++solIndex } : chain === "bitcoin" ? { address: BTC_DEPOSITS[btcIndex] as string, derivationIndex: btcIndex++ } : { address: opts.allocate ? opts.allocate() : DEPOSIT_TRON, derivationIndex: 1 }), ...(opts.payoutsPerNetwork?.addressAt ? { addressAt: opts.payoutsPerNetwork.addressAt } : {}) },
     signer: {
       async convert(r) {
         bound(this);
@@ -85,6 +87,16 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
         if (opts.forwardFails) throw new Error("signer refused: only tunnel pushes");
         return { txHash: forwardCalls.length === 1 ? "0xfwd1" : `0xfwd${forwardCalls.length}` };
       },
+      ...(opts.solana
+        ? {
+            async payDirect(this: unknown, r: Parameters<NonNullable<EnginePorts["signer"]["payDirect"]>>[0]) {
+              bound(this);
+              directCalls.push(r);
+              if (opts.signerFails) throw opts.signerFails === "pending" ? new SignerPending("a person must approve this payout first", "approval") : new Error("policy refused");
+              return opts.solana?.pay?.(directCalls.length) ?? { txHash: "SoLPay1" };
+            },
+          }
+        : {}),
       ...(opts.bitcoin
         ? {
             async sweep(this: unknown, r: Parameters<NonNullable<EnginePorts["signer"]["sweep"]>>[0]) {
@@ -126,6 +138,7 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
           },
         }
       : {}),
+    ...(opts.solana ? { walletExists: async (chain: ChainId, a: string) => chain === "solana" && !!opts.solana?.wallets.has(a) } : {}),
     resolver: { resolve: async () => (opts.privateWebhookIp ? ["169.254.169.254"] : ["93.184.215.14"]) },
     webhooks: {
       async post(url, _ip, headers, body) {
@@ -138,12 +151,12 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
     pepper: "p".repeat(40),
     checkoutBase: "https://checkout.recievr.test",
     routers: { arbitrum: ROUTER },
-    hotWallets: { tron: HOT_TRON, arbitrum: HOT_ARB, ...(opts.payoutsPerNetwork?.hot ?? {}), ...(opts.bitcoin ? { bitcoin: BTC_FEE } : {}) },
+    hotWallets: { tron: HOT_TRON, arbitrum: HOT_ARB, ...(opts.payoutsPerNetwork?.hot ?? {}), ...(opts.bitcoin ? { bitcoin: BTC_FEE } : {}), ...(opts.solana ? { solana: opts.solana.hot } : {}) },
     // The engine doesn't care which network it is; these stand for networks a watcher reads.
     // A pretend signer that can move value between networks, so one payout network covers the tests that pay on
     // another. Today's real one can't: payoutsPerNetwork turns that off, as the servers run.
-    crossNetworkPayouts: !opts.payoutsPerNetwork,
-    depositChains: ["tron", "arbitrum", ...(Object.keys(opts.payoutsPerNetwork?.hot ?? {}) as ChainId[]), ...(opts.bitcoin ? (["bitcoin"] as const) : [])],
+    crossNetworkPayouts: !opts.payoutsPerNetwork && !opts.solana,
+    depositChains: ["tron", "arbitrum", ...(Object.keys(opts.payoutsPerNetwork?.hot ?? {}) as ChainId[]), ...(opts.bitcoin ? (["bitcoin"] as const) : []), ...(opts.solana ? (["solana"] as const) : [])],
     ...(opts.nativeDeposits || opts.bitcoin ? { nativeDepositChains: [...(opts.nativeDeposits ? (["arbitrum"] as const) : []), ...(opts.bitcoin ? (["bitcoin"] as const) : [])] } : {}),
     forwardDelayMinSeconds: opts.delay?.[0] ?? 0,
     forwardDelayMaxSeconds: opts.delay?.[1] ?? 0,
@@ -168,6 +181,7 @@ export async function world(opts: { privateWebhookIp?: boolean; webhookStatus?: 
     convertCalls,
     forwardCalls,
     collectCalls,
+    directCalls,
     flushCalls,
     lookups,
     sweepCalls,

@@ -18,7 +18,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { API_SCOPES, BoundedMap, CHAINS, RECEIVING_CHAINS, SAME_COIN_CHAINS, SETTLEMENT_ASSETS, settlementUnlocksAt, TX_EXPLORERS, findVerified, isCheckoutChain, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
+import { API_SCOPES, BoundedMap, CHAINS, SAME_COIN_CHAINS, SETTLEMENT_ASSETS, settlementUnlocksAt, TX_EXPLORERS, findVerified, isCheckoutChain, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
 import { alertsOf, type AlertPrefs } from "./merchant-alerts.js";
 import { EngineError, SUBSCRIBABLE_EVENTS, payoutAssetOn, USE_CASES, refundedCents, refundToken, type Refund, type Merchant, type PaymentLink, type LinkItem, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
@@ -89,7 +89,7 @@ const STATUS: Record<string, number> = { UNAUTHORIZED: 401, FORBIDDEN: 403, NOT_
 
 const symbolOf = (chain: ChainId, token: string) => SETTLEMENT_ASSETS.find((a) => a.chain === chain && a.address.toLowerCase() === token.toLowerCase())?.symbol ?? "token";
 
-function projectView(m: Merchant) {
+function viewOf(m: Merchant, payoutNetworks: readonly ChainId[]) {
   return {
     id: m.id,
     name: m.name,
@@ -105,7 +105,7 @@ function projectView(m: Merchant) {
       return [c, a ? { address: a.address, usableFrom: settlementUnlocksAt(a).toISOString() } : null];
     })),
     // Every other EVM network payments can be received on: the payout address there, or null when it isn't offered.
-    networkPayouts: RECEIVING_CHAINS.filter((c) => c !== m.settlement.chain).flatMap((c) => {
+    networkPayouts: payoutNetworks.filter((c) => c !== m.settlement.chain).flatMap((c) => {
       const coin = payoutAssetOn(c, symbolOf(m.settlement.chain, m.settlement.token));
       const a = m.networkPayouts?.[c];
       return coin ? [{ chain: c, chainName: CHAINS[c].name, symbol: coin.symbol, address: a?.address ?? null, usableFrom: a ? settlementUnlocksAt(a).toISOString() : null }] : [];
@@ -153,6 +153,7 @@ function ok<T>(r: T | No): T {
 }
 
 export function buildAppServer(deps: AppDeps): FastifyInstance {
+  const projectView = (m: Merchant) => viewOf(m, deps.engine.payoutNetworks());
   const app = Fastify({
     bodyLimit: 16_384,
     trustProxy: deps.trustProxy ?? false,
@@ -476,7 +477,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
   });
 
   app.get("/app/api/options", async () => ({ mode: A.mode, otherDashboard: deps.otherDashboard ?? null, testMode: !!deps.testLink?.url, volumes: VOLUMES, publicUrl: deps.publicUrl ?? null, settlement: SETTLEMENT_ASSETS.map((a) => ({ chain: a.chain, chainName: CHAINS[a.chain].name, symbol: a.symbol })), // Only networks payments can be received on: a merchant is never offered one no customer could pay on.
-    networks: RECEIVING_CHAINS.map((c) => ({ id: c, name: CHAINS[c].name })) }));
+    networks: deps.engine.payoutNetworks().map((c) => ({ id: c, name: CHAINS[c].name })) }));
 
   /* ----- an organisation ----- */
 
@@ -1104,14 +1105,14 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     return { ok: true };
   });
   // Where payments on other EVM networks are paid out, on those networks. Same checks and hold as the main address.
-  app.post("/app/api/orgs/:org/projects/:id/network-payouts", { schema: { ...projParams, body: obj({ chains: { type: "array", minItems: 1, maxItems: 10, uniqueItems: true, items: { type: "string", enum: [...RECEIVING_CHAINS] } }, address: { type: "string", minLength: 42, maxLength: 42 }, proof: PROOF }, ["chains", "address", "proof"]) } }, async (req) => {
+  app.post("/app/api/orgs/:org/projects/:id/network-payouts", { schema: { ...projParams, body: obj({ chains: { type: "array", minItems: 1, maxItems: 10, uniqueItems: true, items: { type: "string", enum: deps.engine.payoutNetworks() } }, address: { type: "string", minLength: 32, maxLength: 44 }, proof: PROOF }, ["chains", "address", "proof"]) } }, async (req) => {
     const g = await project(req, "addresses.manage");
     const b = req.body as { chains: ChainId[]; address: string };
     const m = await deps.engine.setNetworkPayouts(g.merchant.id, b.chains, b.address);
     await audit(req, g.account.id, g.org.id, "network payout address changed", `${g.merchant.id}: ${b.chains.join(", ")} ${b.address}`);
     return projectView(m);
   });
-  app.post("/app/api/orgs/:org/projects/:id/network-payouts/remove", { schema: { ...projParams, body: obj({ chain: { type: "string", enum: [...RECEIVING_CHAINS] }, proof: PROOF }, ["chain", "proof"]) } }, async (req) => {
+  app.post("/app/api/orgs/:org/projects/:id/network-payouts/remove", { schema: { ...projParams, body: obj({ chain: { type: "string", enum: [...new Set([...deps.engine.payoutNetworks(), "solana"])] }, proof: PROOF }, ["chain", "proof"]) } }, async (req) => {
     const g = await project(req, "addresses.manage");
     const b = req.body as { chain: ChainId };
     const m = await deps.engine.removeNetworkPayout(g.merchant.id, b.chain);

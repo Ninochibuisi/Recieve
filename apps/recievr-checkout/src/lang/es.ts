@@ -328,4 +328,5 @@ export const es: Record<string, string> = {
   "Your wallet already has a request open. Check your wallet.": "Tu billetera ya tiene una solicitud abierta. Mírala.",
   "Your wallet didn't respond. Open it and try again.": "Tu billetera no respondió. Ábrela e inténtalo de nuevo.",
   "About {amount} at the rate of {date}. Source: ECB.": "Unos {amount} al cambio del {date}. Fuente: BCE.",
+  "On {name}, this shop takes {symbol}. Pick it instead.": "En {name}, esta tienda acepta {symbol}. Elige esa moneda.",
 };

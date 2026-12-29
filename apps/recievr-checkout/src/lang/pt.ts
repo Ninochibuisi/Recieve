@@ -328,4 +328,5 @@ export const pt: Record<string, string> = {
   "Your wallet already has a request open. Check your wallet.": "Sua carteira já tem uma solicitação aberta. Verifique.",
   "Your wallet didn't respond. Open it and try again.": "Sua carteira não respondeu. Abra e tente de novo.",
   "About {amount} at the rate of {date}. Source: ECB.": "Cerca de {amount} na cotação de {date}. Fonte: BCE.",
+  "On {name}, this shop takes {symbol}. Pick it instead.": "Na rede {name}, esta loja aceita {symbol}. Escolha essa moeda.",
 };

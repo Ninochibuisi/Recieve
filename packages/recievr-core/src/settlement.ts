@@ -27,6 +27,11 @@ export type SettlementAddress = {
    * still be a valid address.
    */
   testTransferConfirmed?: boolean;
+  /**
+   * Two independent providers showed this address as a wallet already in use when it was saved. A typo lands on an
+   * unused address, never on somebody's wallet, so this answers the same question as a test transfer.
+   */
+  walletSeen?: boolean;
 };
 
 export class SettlementError extends Error {
@@ -43,7 +48,7 @@ export function settlementUnlocksAt(a: SettlementAddress): Date {
 }
 
 export function needsTestTransfer(a: SettlementAddress): boolean {
-  return !chain(a.chain).checksummedAddresses && !a.testTransferConfirmed;
+  return !chain(a.chain).checksummedAddresses && !a.testTransferConfirmed && !a.walletSeen;
 }
 
 export function canForwardTo(a: SettlementAddress, now: Date): boolean {

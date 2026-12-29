@@ -60,6 +60,7 @@ import {
   paymentUri,
   planForward,
   canForwardTo,
+  needsTestTransfer,
   rejectionMessage,
   requestFingerprint,
   requiredSettlement,
@@ -182,6 +183,11 @@ export type EnginePorts = {
    * the nodes can't be reached.
    */
   txLookup?: (chain: ChainId, txHash: string) => Promise<LookedUp[] | null>;
+  /**
+   * Is this address a wallet that already exists on `chain`? For networks whose addresses have no typo check
+   * (Solana): without it, or when it says no, nothing is ever paid to the address.
+   */
+  walletExists?: (chain: ChainId, address: string) => Promise<boolean>;
   /** Emailed receipts. Without it the checkout doesn't offer them. See receipts.ts. */
   receipts?: ReceiptPort;
 };
@@ -630,7 +636,7 @@ export type Session = {
   progress?: { have: number; need: number };
   /** Confirmed value received so far, for short payments. */
   receivedCents?: number;
-  conversion?: { hashes: string[]; attempts: number; amountIn: bigint; realizedOut?: bigint; minOut?: bigint };
+  conversion?: { hashes: string[]; attempts: number; amountIn: bigint; realizedOut?: bigint; minOut?: bigint; askedAt?: Date };
   forward?: {
     plan?: ForwardPlan;
     hashes: string[];
@@ -701,12 +707,17 @@ const endBill = ({ to: _to, ...bill }: InvoiceBill, ended: NonNullable<InvoiceBi
 const partDue = (l: Pick<PaymentLink, "parts">) => Math.max(0, (l.parts ?? []).filter((p) => p.askedAt).length - 1);
 /** A part's own reference, so a deposit and a balance are never mistaken for each other. */
 export const partReference = (l: Pick<PaymentLink, "parts" | "reference">, i = partDue(l)) => (l.parts ? `${l.reference} part ${i + 1} of ${l.parts.length}` : l.reference);
+/** How long a direct payout may go unseen before the signer is asked again. A Solana transaction expires in about a minute. */
+const DIRECT_RETRY_MS = 5 * 60_000;
 const DONE_STATES = new Set(["paid", "converting", "forwarding", "settled"]);
 
 
+/** Networks paid out straight from the checkout's own address by the signer (payDirect), in the coin that arrived. */
+export const paysDirect = (chain: ChainId): boolean => CHAINS[chain]?.family === "solana";
+
 /** The dollar coin paid out on an EVM network: the business's own coin where it exists there, or the other one. */
 export function payoutAssetOn(chain: ChainId, symbol: string): Token | null {
-  if (!RECEIVING_CHAINS.includes(chain)) return null;
+  if (!RECEIVING_CHAINS.includes(chain) && !paysDirect(chain)) return null;
   const there = SETTLEMENT_ASSETS.filter((t) => t.chain === chain);
   return there.find((t) => t.symbol === symbol) ?? there[0] ?? null;
 }
@@ -730,7 +741,7 @@ export class EngineError extends Error {
 /** What the hosted checkout may see. No merchant secrets, no other sessions. */
 export type CheckoutView = {
   id: string;
-  merchant: { name: string; domain: string; networks?: ChainId[]; color?: string };
+  merchant: { name: string; domain: string; networks?: ChainId[]; /** Networks where only one coin is taken, and which. */ onlyCoin?: Partial<Record<ChainId, string>>; color?: string };
   /** Link to Recievr's site carrying this project's referral code, when the server has a public site. */
   poweredBy?: string;
   /** Show the invitation line on the receipt, after the payment is done. Only with poweredBy. */
@@ -836,7 +847,7 @@ export class RecievrEngine {
       webhookUrl: hook.url.toString(),
       webhookSecrets: [secret],
       allowedOrigins: origins as string[],
-      settlement: { chain: asset.chain, token: asset.address, address: normalizeAddress(asset.chain, input.settlement.address), confirmedAt: this.confirmedAt(now) },
+      settlement: { chain: asset.chain, token: asset.address, address: normalizeAddress(asset.chain, input.settlement.address), confirmedAt: this.confirmedAt(now), ...(await this.seenOnNetwork(asset.chain, input.settlement.address)) },
       apiKey: { keyId: key.keyId, hash: key.hash, revokedAt: null },
       createdAt: now,
     };
@@ -1080,9 +1091,16 @@ export class RecievrEngine {
     const m = await this.merchant(merchantId);
     const issues = reviewSettlementChange(m.settlement, m.settlement.chain, address, []);
     if (issues.includes("invalid")) throw new EngineError("INVALID_REQUEST", "that address isn't valid on this network");
-    if (issues.includes("same_as_current")) throw new EngineError("INVALID_REQUEST", "that's already the settlement address");
+    // Saving the same Solana address again is how one set before this server could check it gets checked.
+    const unchecked = needsTestTransfer(m.settlement);
+    if (issues.includes("same_as_current") && !unchecked) throw new EngineError("INVALID_REQUEST", "that's already the settlement address");
     if (issues.includes("lookalike_of_known")) throw new EngineError("INVALID_REQUEST", "that address looks like the current one but isn't; this is how address poisoning works, so it's refused");
+    const seen = paysDirect(m.settlement.chain) && this.payoutNetworks().includes(m.settlement.chain);
+    if (seen) await this.mustBeWallet(m.settlement.chain, address);
     const next: Merchant = { ...m, settlement: { ...m.settlement, address: normalizeAddress(m.settlement.chain, address), confirmedAt: this.confirmedAt(this.ports.clock.now()) } };
+    delete next.settlement.walletSeen;
+    delete next.settlement.testTransferConfirmed;
+    if (seen) next.settlement.walletSeen = true;
     await this.save(m, next);
     // Told at once, before any money can reach the new address: if this wasn't them, they have a day to act.
     await this.notify(next, "project.payout_address_changed", { chain: next.settlement.chain, previous_address: m.settlement.address, new_address: next.settlement.address, usable_from: settlementUnlocksAt(next.settlement).toISOString() });
@@ -2170,9 +2188,10 @@ export class RecievrEngine {
       return !!p && (testMode || canForwardTo(p, now)) && s.amountCents >= SAME_COIN_MIN_CENTS && this.cfg.depositChains.includes(c) && this.cfg.nativeDepositChains.includes(c);
     };
     const offered = this.networksFor(m, now).filter((c) => !SAME_COIN_CHAINS.includes(c) || coinReady(c));
+    const onlyCoin = offered.filter(paysDirect).map((c) => [c, c === m.settlement.chain ? m.settlement.token : m.networkPayouts?.[c]?.token] as const).filter((x) => x[1]);
     const view: CheckoutView = {
       id: s.id,
-      merchant: { name: m.name, domain: m.domain, networks: offered, ...(m.settings?.color ? { color: m.settings.color } : {}) },
+      merchant: { name: m.name, domain: m.domain, networks: offered, ...(onlyCoin.length ? { onlyCoin: Object.fromEntries(onlyCoin) } : {}), ...(m.settings?.color ? { color: m.settings.color } : {}) },
       ...(this.cfg.siteUrl ? { poweredBy: `${this.cfg.siteUrl.replace(/\/+$/, "")}/?ref=${this.referralCode(m)}`, ...(m.receiptInvite !== false ? { receiptInvite: true } : {}) } : {}),
       reference: s.reference,
       amountCents: s.amountCents,
@@ -2240,7 +2259,9 @@ export class RecievrEngine {
     // a just-changed address exactly like a forwarder does. Paying to an address still works: that money is held.
     if (pick.mode === "wallet" && !canForwardTo(payout, now)) throw new EngineError("QUOTE_REFUSED", "Paying from a connected wallet isn't available for this checkout right now. Send to an address instead.");
     // A forwarder only passes tokens on: a native coin sent to one could never be moved.
-    const tunnel = pick.mode === "deposit" && pick.token !== NATIVE ? this.tunnelIntent(s, m, pick.chain, now) : null;
+    const direct = paysDirect(pick.chain);
+    if (direct) await this.checkDirect(s, pick, payout, now);
+    const tunnel = pick.mode !== "deposit" || pick.token === NATIVE ? null : direct ? { ref: s.ref, merchant: s.payTo ?? payout.address, token: s.settlementToken.address } : this.tunnelIntent(s, m, pick.chain, now);
     if (pick.mode === "deposit" && !tunnel && !this.walletFor(pick.chain, s.vault)) throw new EngineError("QUOTE_REFUSED", "This network isn't available right now. Try another one.");
 
     const facts = await this.ports.tokens.facts(pick.chain, pick.token);
@@ -2286,7 +2307,13 @@ export class RecievrEngine {
       // Through the tunnel the address is the checkout's own forwarder, worked out from the contract.
       let address = existing;
       if (!address) {
-        if (tunnel) {
+        if (tunnel && direct) {
+          // Made and proven by the signer. Everything it will pay is fixed now: this business address, this coin.
+          const fresh = await this.ports.deposits.allocate(pick.chain, s.id);
+          address = fresh.address;
+          s.depositIndex = fresh.derivationIndex;
+          s.tunnel = { chain: pick.chain, intent: tunnel, transfers: [] };
+        } else if (tunnel) {
           address = this.ports.tunnel?.address(pick.chain, tunnel) as string;
           s.tunnel = { chain: pick.chain, intent: tunnel, transfers: [] };
           delete s.depositIndex;
@@ -2393,11 +2420,11 @@ export class RecievrEngine {
     if (!list.length) throw new EngineError("INVALID_REQUEST", "pick at least one network");
     const next = typeof address === "string" ? address.trim() : "";
     const now = this.ports.clock.now();
-    const known = [m.settlement.address, ...Object.values(m.networkPayouts ?? {}).map((x) => (x as SettlementAddress).address)].filter((a) => /^0x/i.test(a));
+    const known = [m.settlement.address, ...Object.values(m.networkPayouts ?? {}).map((x) => (x as SettlementAddress).address)].filter((a) => /^0x/i.test(a) === /^0x/i.test(next));
     const payouts = { ...(m.networkPayouts ?? {}) };
     const changed: { set: SettlementAddress; previous?: string }[] = [];
     for (const chain of list) {
-      const asset = payoutAssetOn(chain, this.symbolOf(m.settlement));
+      const asset = this.payoutNetworks().includes(chain) ? payoutAssetOn(chain, this.symbolOf(m.settlement)) : null;
       if (!asset) throw new EngineError("INVALID_REQUEST", "payouts aren't available on this network");
       if (chain === m.settlement.chain) throw new EngineError("INVALID_REQUEST", `${CHAINS[chain].name} is your main payout network; change its address in the main payout settings`);
       const current = payouts[chain] ?? null;
@@ -2406,7 +2433,8 @@ export class RecievrEngine {
       if (issues.includes("lookalike_of_known")) throw new EngineError("INVALID_REQUEST", "that address looks like one you already use but isn't the same. Copy it again from your wallet");
       // Already set to this address: left alone, so saving again never restarts its wait.
       if (issues.includes("same_as_current")) continue;
-      const set: SettlementAddress = { chain, token: asset.address, address: normalizeAddress(chain, next), confirmedAt: this.confirmedAt(now) };
+      if (paysDirect(chain)) await this.mustBeWallet(chain, next);
+      const set: SettlementAddress = { chain, token: asset.address, address: normalizeAddress(chain, next), confirmedAt: this.confirmedAt(now), ...(paysDirect(chain) ? { walletSeen: true } : {}) };
       payouts[chain] = set;
       changed.push({ set, ...(current ? { previous: current.address } : {}) });
     }
@@ -2427,6 +2455,18 @@ export class RecievrEngine {
     const saved: Merchant = { ...m, networkPayouts: rest };
     await this.save(m, saved);
     return saved;
+  }
+
+  private async seenOnNetwork(chain: ChainId, address: string): Promise<{ walletSeen?: true }> {
+    if (!paysDirect(chain) || !this.payoutNetworks().includes(chain)) return {};
+    await this.mustBeWallet(chain, address);
+    return { walletSeen: true };
+  }
+  /** A Solana address has no built-in typo check, so it must be a wallet both providers can see. */
+  private async mustBeWallet(chain: ChainId, address: string): Promise<void> {
+    if (address === this.cfg.hotWallets[chain]) throw new EngineError("INVALID_REQUEST", "That address belongs to Recievr, not to you.");
+    if (!(await this.payableWallet(chain, address)))
+      throw new EngineError("INVALID_REQUEST", `We can't find a wallet at that ${CHAINS[chain].name} address. Copy it again from your wallet. If the wallet is new, send it a little ${CHAINS[chain].nativeSymbol} first.`);
   }
 
   /** The business's payout address on another network, once it can be used. */
@@ -3081,7 +3121,9 @@ export class RecievrEngine {
       if (s.state === "paid") await this.startSweep(s, q);
       if (s.state === "converting") await this.finishSweep(s);
     } else if (q.mode === "deposit" && s.tunnel) {
-      if (s.state === "paid") await this.startTunnel(s, q);
+      if (paysDirect(s.tunnel.chain)) {
+        if (s.state === "paid" || s.state === "converting") await this.startDirect(s, q, now);
+      } else if (s.state === "paid") await this.startTunnel(s, q);
       if (s.state === "converting") this.finishTunnel(s);
     } else if (q.mode === "deposit") {
       if (s.state === "paid") await this.startConversion(s, q);
@@ -3137,7 +3179,10 @@ export class RecievrEngine {
     const chainId = q.token.chain;
     // A payment whose sender couldn't be found can't be screened: it stands for a flagged sender, so it is held
     // for a person and never paid on. Its money is still counted and kept.
-    const deposits = s.deposits.map((d) => (d.senders.length ? d : { ...d, senders: [UNKNOWN_SENDER] }));
+    // Paid out directly, nothing is swapped: another coin at this address is kept for a person, never counted as this one.
+    const counted = paysDirect(chainId) ? s.deposits.filter((d) => sameAddress(chainId, d.token, q.token.address)) : s.deposits;
+    for (const d of s.deposits) if (!counted.includes(d)) noteOnce(s, `another coin (${d.token}) arrived in ${d.txHash}: set aside for review`);
+    const deposits = counted.map((d) => (d.senders.length ? d : { ...d, senders: [UNKNOWN_SENDER] }));
     const senders = [...new Set(deposits.flatMap((d) => d.senders))].filter((a) => a !== UNKNOWN_SENDER);
     const flagged = new Set<string>(deposits.some((d) => d.senders[0] === UNKNOWN_SENDER) ? [UNKNOWN_SENDER] : []);
     for (const a of senders) {
@@ -3234,6 +3279,66 @@ export class RecievrEngine {
    * forwarder fixes the destination for good, so a just-changed address is
    * never baked into one.
    */
+  /** Everything that must be true before anyone is given an address on a network paid out directly. */
+  private async checkDirect(s: Session, pick: { chain: ChainId; token: string; mode: PaymentMode }, payout: SettlementAddress, now: Date): Promise<void> {
+    const no = (why: string) => new EngineError("QUOTE_REFUSED", why);
+    const tok = s.settlementToken;
+    if (pick.mode !== "deposit") throw no("Paying from a connected wallet isn't available on this network. Send to an address instead.");
+    // Nothing is swapped here, so only the coin the business is paid in.
+    if (pick.token !== tok.address) throw no(`On ${CHAINS[pick.chain].name}, this shop takes ${tok.symbol}. Pick it instead.`);
+    const to = s.payTo ?? payout.address;
+    const ready =
+      !!this.ports.signer.payDirect &&
+      !!this.cfg.hotWallets[pick.chain] &&
+      tok.chain === pick.chain &&
+      to !== this.cfg.hotWallets[pick.chain] &&
+      ((this.cfg.sandbox && !this.cfg.livemode) || canForwardTo(payout, now)) &&
+      (await this.payableWallet(pick.chain, to));
+    if (!ready) throw no("This network isn't available right now. Try another one.");
+  }
+  private async payableWallet(chain: ChainId, address: string): Promise<boolean> {
+    return !!this.ports.walletExists && (await this.ports.walletExists(chain, address).catch(() => false));
+  }
+
+  /** Networks a business can add a payout address for on this server. */
+  payoutNetworks(): ChainId[] {
+    return [...RECEIVING_CHAINS, ...this.cfg.depositChains.filter(paysDirect)];
+  }
+
+  /** What each side gets from `gross`: the same split when it is paid as when it is checked. */
+  private directSplit(s: Session, gross: bigint) {
+    return this.payoutSplit(s, gross);
+  }
+
+  /**
+   * Asks the signer to pay a checkout from its own address. Asked again, with the same key, only when nothing has
+   * been seen for a while: a Solana transaction that doesn't land soon never will, and the signer replaces it.
+   */
+  private async startDirect(s: Session, q: SessionQuote, now: Date): Promise<void> {
+    const conv = s.conversion as NonNullable<Session["conversion"]>;
+    const t = s.tunnel as NonNullable<Session["tunnel"]>;
+    const again = conv.hashes.length > 0;
+    if (again && (now.getTime() - (conv.askedAt?.getTime() ?? 0) < DIRECT_RETRY_MS)) return;
+    const feeTo = this.cfg.hotWallets[t.chain];
+    if (!this.ports.signer.payDirect || !feeTo) return void noteOnce(s, "payout waiting: this signer can't send on this network");
+    if (!q.depositAddress || s.depositIndex === undefined || conv.amountIn <= 0n) return void noteOnce(s, "payout waiting: no deposit address");
+    // Frozen on the first ask, so every ask with this key is for exactly the same payment.
+    conv.minOut ??= conv.amountIn;
+    const split = this.directSplit(s, conv.minOut);
+    if (split.merchant <= 0n) return void noteOnce(s, "payout waiting: less than the fee");
+    conv.askedAt = now;
+    try {
+      const signer = this.ports.signer as SignerPort & { payDirect: NonNullable<SignerPort["payDirect"]> };
+      const { txHash } = await signer.payDirect({ idempotencyKey: `direct:${s.id}`, chain: t.chain, token: s.settlementToken, source: { address: q.depositAddress, index: s.depositIndex }, to: t.intent.merchant, toAmount: split.merchant, feeTo, feeAmount: split.fee });
+      if (!conv.hashes.includes(txHash)) conv.hashes.push(txHash);
+      if (!again) this.apply(s, "conversion_started");
+    } catch (err) {
+      // Already sent once: a failure to ask again says nothing about whether that one landed, so it never fails the payment.
+      if (again) noteOnce(s, `payout not seen yet, and the signer couldn't be asked again: ${(err as Error).message}`);
+      else this.signerFailure(s, conv, err);
+    }
+  }
+
   private tunnelIntent(s: Session, m: Merchant, chain: ChainId, now: Date): TunnelIntent | null {
     if (!this.ports.tunnel || !this.ports.signer.flush) return null;
     if (s.settlementToken.chain !== chain) return null;
@@ -3270,7 +3375,7 @@ export class RecievrEngine {
     const t = s.tunnel as NonNullable<Session["tunnel"]>;
     const forwarder = (s.quote as SessionQuote).depositAddress as string;
     const ours = new Set(conv.hashes.map((h) => h.toLowerCase()));
-    const need = splitFee(conv.minOut ?? 0n, this.cfg.feeBps).merchant;
+    const need = paysDirect(t.chain) ? this.directSplit(s, conv.minOut ?? 0n).merchant : splitFee(conv.minOut ?? 0n, this.cfg.feeBps).merchant;
     const hits = t.transfers.filter(
       (x) => ours.has(x.txHash.toLowerCase()) && x.canonical && x.succeeded && sameAddress(t.chain, x.token, t.intent.token) && sameAddress(t.chain, x.from, forwarder),
     );
@@ -3564,7 +3669,8 @@ export class RecievrEngine {
    */
   forwarderOf(s: Session): { chain: ChainId; address: string | null; factory: string | null; ref: string; payout_address: string; token: string } | null {
     const t = s.tunnel;
-    if (!t) return null;
+    // An address the signer pays from is no contract: there is nothing for the merchant to call.
+    if (!t || paysDirect(t.chain)) return null;
     return { chain: t.chain, address: this.ports.tunnel?.address(t.chain, t.intent) ?? null, factory: this.ports.tunnel?.factory?.(t.chain) ?? null, ref: t.intent.ref, payout_address: t.intent.merchant, token: t.intent.token };
   }
 

@@ -169,8 +169,9 @@ export const CHECKOUT_CHAINS: readonly ChainId[] = Object.freeze(["ethereum", "a
 /**
  * The EVM checkout networks this software can watch for deposits: tokens from their Transfer logs, and each
  * network's own coin by balance where a server turns that on. Bitcoin is received separately, as a same-coin
- * network (SAME_COIN_CHAINS), when a server has its data services. Tron, Solana and Litecoin have no deposit
- * watcher yet, so they are never given an address or offered at checkout. A server still only receives on the
+ * network (SAME_COIN_CHAINS), when a server has its data services. Tron and Litecoin have no deposit
+ * watcher yet, so they are never given an address or offered at checkout. Solana is paid out directly (see the
+ * engine's paysDirect), where a server turns it on. A server still only receives on the
  * networks it has nodes and keys for; this is the most it may claim.
  */
 export const RECEIVING_CHAINS: readonly ChainId[] = Object.freeze(CHECKOUT_CHAINS.filter((c) => CHAINS[c].family === "evm"));

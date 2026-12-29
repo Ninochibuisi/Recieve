@@ -22,7 +22,8 @@ const SHOTS = process.env.SHOTS ?? "";
 const ADDR = "0x90F79bf6EB2c4f870365E785982E1f101E93b906";
 const ME = "ada@northwind.example";
 
-const h = await harness({ sandbox: true });
+const SOLANA_WALLET = "9RgLusFPe3jZRBBK8LG49HngbRyT5XESKmydbP1G9YQR";
+const h = await harness({ sandbox: true, solanaWallets: [SOLANA_WALLET] });
 const store = new AccountStore(pgliteClient(new PGlite()), new AesGcmSealer([["k1", Buffer.alloc(32, 7)]]), "e2e-pepper-".repeat(4));
 await store.migrate();
 const inbox: { to: string[]; subject: string; text: string }[] = [];
@@ -339,6 +340,22 @@ try {
     await shot(page, "8e8-income");
     await page.getByRole("button", { name: "Turn off First Bank loan" }).click();
     await page.getByText("Nothing shared.").waitFor();
+    // Solana: its own address, refused unless a wallet is really there.
+    const sol = page.locator("[data-testid=network-payouts]");
+    await sol.getByRole("button", { name: "Add Solana" }).click();
+    await sol.getByLabel("Your Solana address").fill("0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc");
+    assert.ok(await sol.getByRole("button", { name: "Save Solana address" }).isDisabled(), "not a Solana address");
+    await sol.getByLabel("Your Solana address").fill("9RgLusFPe3jZRBBK8LG49HngbRyT5XESKmydbP1G9YQS");
+    expected400++;
+    await sol.getByRole("button", { name: "Save Solana address" }).click();
+    await sol.getByText(/find a wallet at that Solana address/).waitFor();
+    await shot(page, "8e9-solana-typo");
+    await sol.getByLabel("Your Solana address").fill(SOLANA_WALLET);
+    await sol.getByRole("button", { name: "Save Solana address" }).click();
+    await sol.getByText(SOLANA_WALLET).waitFor();
+    await sol.getByRole("button", { name: "Change Solana address" }).waitFor();
+    await sol.scrollIntoViewIfNeeded();
+    await shot(page, "8e9b-solana-on");
     await page.getByRole("heading", { name: "Bitcoin payouts" }).waitFor();
     await page.getByRole("button", { name: "Add a Bitcoin address" }).click();
     await page.getByLabel("Your Bitcoin address").fill("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");

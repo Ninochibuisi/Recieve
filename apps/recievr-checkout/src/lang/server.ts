@@ -57,6 +57,7 @@ export const FROM_SERVER = [
   "We couldn't get a price for that token right now. Try another one.",
   "We couldn't get a price for that coin right now. Try another one.",
   "On {name}, send {symbol} to the address shown.",
+  "On {name}, this shop takes {symbol}. Pick it instead.",
   "This shop can't take {name} right now. Pick another network.",
   "{name} is for payments of ${amount} or more. Pick another network for this one.",
   "This price has expired. Pick the token again.",

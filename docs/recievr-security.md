@@ -106,7 +106,7 @@ If fees are high, a Bitcoin payout waits. If a second payment arrived in the mea
 - **Built:** the address is shown in groups of four, with the first two and last two groups highlighted. After a copy, the customer is told to check them.
 - **Built:** the paste check. After copying, the customer can paste the address back into the checkout, which confirms an exact match or says plainly not to send. A clipper that swapped the address is caught at the moment it matters (`PasteCheck`, `comparePasted`; browser test: *mismatch*).
 - **Built:** addresses are set in a monospace font with distinct 0/O and 1/l/I, so a manual comparison is reliable.
-- **Built:** addresses typed by people must pass their checksum: EIP-55, base58check, or bech32/bech32m for Bitcoin and Litecoin. Solana addresses carry no checksum, so Solana payouts wait for a confirmed test transfer.
+- **Built:** addresses typed by people must pass their checksum: EIP-55, base58check, or bech32/bech32m for Bitcoin and Litecoin. Solana addresses carry no checksum, so a Solana payout address is refused unless two providers both show a wallet there, and a new one waits 24 hours. That proves the wallet exists, not that it is the business's own.
 
 ### Approval and permit phishing
 **What happened.** Wallet drainers took about $494M in 2024. Signatures of the "Permit" kind made up over half of the phishing signatures in Scam Sniffer's report.

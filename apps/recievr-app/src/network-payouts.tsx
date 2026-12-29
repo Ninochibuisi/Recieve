@@ -15,12 +15,20 @@ export function NetworkPayouts({ org, project, canManage, onProject }: { org: st
   const [busy, setBusy] = useState("");
   const [error, setError] = useState<string | null>(null);
 
+  // Solana has its own kind of address, so it is never mixed with the others.
+  const solana = all.find((n) => n.chain === "solana");
+  const evm = all.filter((n) => n.chain !== "solana");
+  const mainIsEvm = /^0x/i.test(project.settlement.address);
+  const [solOpen, setSolOpen] = useState(false);
+  const [solAddress, setSolAddress] = useState("");
+
   const run = async (what: string, fn: () => Promise<Project>, failed: string) => {
     setBusy(what);
     setError(null);
     try {
       onProject(await fn());
       setEditing(false);
+      setSolOpen(false);
       setPicked([]);
     } catch (e) {
       if (!cancelled(e)) setError(e instanceof ApiError ? e.message : failed);
@@ -35,7 +43,7 @@ export function NetworkPayouts({ org, project, canManage, onProject }: { org: st
     <div className="panel" data-testid="network-payouts">
       <h2 className="h2">Get paid on more networks</h2>
       <p className="muted">
-        You're paid on the network your customer pays on. Your main one is {project.settlement.chainName}. Add others and customers can pick them, and a payment sent on the wrong one of these is matched for you.
+        You're paid on the network your customer pays on. Your main one is {project.settlement.chainName}. Add others and customers can pick them, and a payment sent on the wrong one of these is matched for you{solana ? ", except on Solana" : ""}.
       </p>
       {on.length ? (
         <ul className="rows">
@@ -58,7 +66,35 @@ export function NetworkPayouts({ org, project, canManage, onProject }: { org: st
         <p className="empty-line">Customers can pay on {project.settlement.chainName} only.</p>
       )}
       <Problem error={error} />
-      {canManage ? (
+      <div className="row">
+      {canManage && solana && !editing ? (
+        solOpen ? (
+          <form
+            className="stack-sm"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void run("solana", async () => api.setNetworkPayouts(org, project.id, ["solana"], solAddress.trim(), await api.proof()), "Couldn't save the address.");
+            }}
+          >
+            <Field label="Your Solana address" hint={`From a wallet you already use, like Phantom or Solflare. You're paid in ${solana.symbol}, straight from each payment. We check the wallet exists, but only you can check it's yours: compare every character.`}>
+              {(id, d) => <input id={id} aria-describedby={d} className="input mono" value={solAddress} onChange={(e) => setSolAddress(e.target.value)} autoComplete="off" spellCheck={false} />}
+            </Field>
+            <div className="row">
+              <Button kind="ink" type="submit" busy={busy === "solana"} disabled={!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(solAddress.trim())}>
+                Save Solana address
+              </Button>
+              <Button kind="ghost" onClick={() => (setSolOpen(false), setError(null))}>
+                Cancel
+              </Button>
+            </div>
+          </form>
+        ) : (
+          <Button kind="soft" onClick={() => (setSolAddress(""), setSolOpen(true), setError(null))}>
+            {solana.address ? "Change Solana address" : "Add Solana"}
+          </Button>
+        )
+      ) : null}
+      {canManage && evm.length && !solOpen ? (
         editing ? (
           <form
             className="stack-sm"
@@ -73,7 +109,7 @@ export function NetworkPayouts({ org, project, canManage, onProject }: { org: st
             <fieldset className="stack-sm">
               <legend className="muted small">Networks</legend>
               <div className="checks-inline">
-                {all.map((n) => (
+                {evm.map((n) => (
                   <label key={n.chain} className="check">
                     <input type="checkbox" checked={picked.includes(n.chain)} onChange={() => setPicked((p) => (p.includes(n.chain) ? p.filter((x) => x !== n.chain) : [...p, n.chain]))} />
                     <span>
@@ -93,11 +129,12 @@ export function NetworkPayouts({ org, project, canManage, onProject }: { org: st
             </div>
           </form>
         ) : (
-          <Button kind="soft" onClick={() => (setAddress(project.settlement.address), setEditing(true))}>
-            {on.length ? "Add or change networks" : "Add networks"}
+          <Button kind="soft" onClick={() => (setAddress(mainIsEvm ? project.settlement.address : ""), setEditing(true))}>
+            {on.some((n) => n.chain !== "solana") ? "Add or change networks" : "Add networks"}
           </Button>
         )
       ) : null}
+      </div>
     </div>
   );
 }

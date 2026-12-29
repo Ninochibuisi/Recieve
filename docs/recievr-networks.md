@@ -11,7 +11,8 @@ This is the model for receiving on every network, and for letting a business lin
 | ETH, BNB, POL, AVAX | Built (5.1). On where a server runs its own nodes (`RECIEVR_PRIVATE_WATCH=0`) |
 | Bitcoin | Built (5.3). On where a server has two Bitcoin data services and the signer's `bitcoin` block |
 | USDT, USDC and TRX on Tron | Design. Next |
-| USDC, USDT and SOL on Solana | Design |
+| USDC and USDT on Solana | Recievr's side built and tested, off. Waits for the signer (`docs/recievr-solana-signer.md`) |
+| SOL | Design |
 | Litecoin | Design |
 | Linking a wallet (3) | Design |
 
@@ -217,6 +218,12 @@ agree, the engine's rules for what a payment means, and the signer to send. Only
   private transfer is reported to a person, never credited silently.
 
 ### 5.5 Solana (USDC, USDT, SOL)
+
+**Built for USDC and USDT, and off until the signer can send** (`SolanaWatcher` and `SignerAddresses` in `recievr-chain`,
+`startDirect` in the engine). What was built differs from the first design below in three ways: the customer's wallet makes
+the token account, so nobody can drain Recievr's SOL by opening checkouts; the signer proves each address with a pinned key;
+and the business is paid straight from the deposit address, so customer money is never pooled. The signer's part is in
+[recievr-solana-signer.md](recievr-solana-signer.md).
 
 - **Address:** Solana keys can't be derived from a public key.
   - The signer makes each deposit key from its own seed and gives the API only the address. This still keeps the

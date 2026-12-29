@@ -534,7 +534,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   app.get("/v1/checkout", async (req) => {
     const v = await deps.engine.checkout(checkoutToken(req));
     const allowed = v.merchant.networks;
-    const options = allowed ? currentOptions().filter((o) => allowed.includes(o.chain)) : currentOptions();
+    const only = v.merchant.onlyCoin ?? {};
+    const options = (allowed ? currentOptions().filter((o) => allowed.includes(o.chain)) : currentOptions()).filter((o) => !only[o.chain] || o.address === only[o.chain]);
     const localRates = deps.localRates?.();
     const networks = [...new Set(options.map((o) => o.chain))].map((id) => ({ id, name: CHAINS[id].name, walletMode: deps.walletChains.includes(id), fee: FEE_LEVEL[id], etaSeconds: etaSeconds(id, confirmationsFor(id, v.amountCents)) }));
     return {

@@ -21,7 +21,7 @@ const depositAt = (i: number) => `0x${i.toString(16).padStart(40, "a")}`.replace
 
 export const ROUTER = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
 
-export async function harness(opts: { wallet?: boolean; siteUrl?: string; sandbox?: boolean; livemode?: boolean; freshPayouts?: boolean; checkoutDist?: string; localRates?: () => LocalRates | null } = {}) {
+export async function harness(opts: { wallet?: boolean; siteUrl?: string; sandbox?: boolean; livemode?: boolean; freshPayouts?: boolean; checkoutDist?: string; localRates?: () => LocalRates | null; solanaWallets?: string[] } = {}) {
   const db = new PGlite();
   const store = new SqlStore(pglite(db));
   await store.migrate();
@@ -54,6 +54,7 @@ export async function harness(opts: { wallet?: boolean; siteUrl?: string; sandbo
     signer: sandboxChain ? sandboxChain.signer : { convert: async () => ({ txHash: "0x" + "c".repeat(64) }), forward: async () => ({ txHash: "0x" + "f".repeat(64) }) },
     resolver: { resolve: async () => ["93.184.215.14"] },
     webhooks: { post: async () => 200 },
+    ...(opts.solanaWallets ? { walletExists: async (_c: unknown, a: string) => (opts.solanaWallets as string[]).includes(a) } : {}),
     // A fresh payout address per payment from the project's own xpub, as runtime.ts gives a real server.
     ...(opts.freshPayouts
       ? {
@@ -62,7 +63,7 @@ export async function harness(opts: { wallet?: boolean; siteUrl?: string; sandbo
         }
       : {}),
   };
-  const engine = new RecievrEngine(ports, { pepper: "p".repeat(40), checkoutBase: ORIGIN, routers: opts.wallet ? { arbitrum: ROUTER } : {}, hotWallets: { arbitrum: HOT, base: HOT }, depositChains: ["arbitrum", "base"], ...(opts.siteUrl ? { siteUrl: opts.siteUrl } : {}), ...(opts.livemode ? { livemode: true } : {}), ...(opts.sandbox ? { sandbox: true, forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0 } : {}) }, store);
+  const engine = new RecievrEngine(ports, { pepper: "p".repeat(40), checkoutBase: ORIGIN, routers: opts.wallet ? { arbitrum: ROUTER } : {}, hotWallets: { arbitrum: HOT, base: HOT }, depositChains: ["arbitrum", "base", ...(opts.solanaWallets ? (["solana"] as const) : [])], ...(opts.siteUrl ? { siteUrl: opts.siteUrl } : {}), ...(opts.livemode ? { livemode: true } : {}), ...(opts.sandbox ? { sandbox: true, forwardDelayMinSeconds: 0, forwardDelayMaxSeconds: 0 } : {}) }, store);
   const payouts = new PayoutService(engine, ports, store, payoutStore, { pepper: "p".repeat(40), hotWallets: { arbitrum: "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65" } });
   const app = buildServer({
     engine,
