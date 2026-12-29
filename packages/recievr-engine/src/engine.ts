@@ -1575,6 +1575,16 @@ export class RecievrEngine {
     });
   }
 
+  /**
+   * A part's checkouts worth remembering. Once there are many, ones that ended unpaid and whose address is no longer
+   * watched go, so a link opened over and over can't grow the business's record without end.
+   */
+  private stillMatters(tried: string[], read: Session[]): string[] {
+    if (tried.length < 50) return tried;
+    const gone = this.ports.clock.now().getTime() - (this.cfg.lateWindowSeconds + 86_400) * 1000;
+    const drop = new Set(read.filter((s) => s.deposits.length === 0 && s.state === "expired" && s.expiresAt.getTime() < gone).map((s) => s.id));
+    return tried.filter((id) => !drop.has(id));
+  }
   private async partSessions(p: InvoicePart): Promise<Session[]> {
     return (await Promise.all((p.tried ?? []).map((id) => this.store.getSession(id)))).flatMap((x) => (x ? [x.value] : []));
   }
@@ -2043,11 +2053,20 @@ export class RecievrEngine {
       const partNo = partDue(cur);
       const part = cur.parts?.[partNo];
       // Any of this part's checkouts, not only the last: one that ran out may have been paid since.
-      if (part && RecievrEngine.stateOf(await this.partSessions(part)) === "paid") throw new EngineError("SESSION_CLOSED", cur.parts?.[partNo + 1] ? "this part is already paid" : "this invoice is already paid");
+      const before = part ? await this.partSessions(part) : [];
+      if (part && RecievrEngine.stateOf(before) === "paid") throw new EngineError("SESSION_CLOSED", cur.parts?.[partNo + 1] ? "this part is already paid" : "this invoice is already paid");
       // An invoice reopens the checkout already made for it while that one can still be paid.
       if (cur.once && cur.open) {
         const prev = await this.store.getSession(cur.open.sessionId);
         if (prev && PAID_STATES.has(prev.value.state)) throw new EngineError("SESSION_CLOSED", "this invoice is already paid");
+        // Short: the same checkout asks for only what's missing, for as long as its address is watched. A new one
+        // would ask for the whole price again. After that a person has to settle it.
+        const short = [...before, ...(prev ? [prev.value] : [])].find((s) => s.state === "underpaid");
+        if (short) {
+          const topUpEnds = short.expiresAt.getTime() + (this.cfg.lateWindowSeconds - 86_400) * 1000;
+          if (short.id === cur.open.sessionId && this.ports.clock.now().getTime() < topUpEnds) return { checkout_url: this.sessionReply(short, cur.open.token).checkout_url };
+          throw new EngineError("SESSION_CLOSED", "this has been partly paid");
+        }
         if (prev && (prev.value.state === "confirming" || (prev.value.state !== "expired" && prev.value.expiresAt > this.ports.clock.now()))) return { checkout_url: this.sessionReply(prev.value, cur.open.token).checkout_url };
       }
       // A limited link counts what's paid and what's still being paid, so it can never sell more than it has.
@@ -2078,7 +2097,7 @@ export class RecievrEngine {
         ...cur,
         opened: cur.opened + 1,
         ...(cur.once ? { open: { sessionId: s.id, token: tok.token } } : {}),
-        ...(cur.parts ? { parts: cur.parts.map((p, i) => (i === partNo ? { ...p, tried: [...(p.tried ?? []), s.id].slice(-100) } : p)) } : {}),
+        ...(cur.parts ? { parts: cur.parts.map((p, i) => (i === partNo ? { ...p, tried: [...this.stillMatters(p.tried ?? [], before), s.id] } : p)) } : {}),
         ...(cur.maxPayments ? { tracked: [...(tracked ?? []), s.id], paid } : {}),
       };
       await this.save(m, { ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? next : l)) });

@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { deposit, usdcArb, world } from "./helpers.js";
+import { MemoryStore } from "../src/store.js";
 
 const DAY = 86_400_000;
 type W = Awaited<ReturnType<typeof world>>;
@@ -122,4 +123,43 @@ test("links opened, asked for and changed at the same moment never undo each oth
   assert.deepEqual(await states(w, a.id), ["paid", "due", "later"]);
   assert.equal((await shown(w, c.id)).active, false);
   assert.equal((await w.engine.links(id)).length, 4);
+});
+
+for (const staged of [true, false])
+  test(`${staged ? "a part" : "an invoice"} paid short asks for what's missing, never the whole price again`, async () => {
+    const w = await world(fresh());
+    const l = staged ? await make(w) : await make(w, { parts: undefined, amountCents: 3_000 });
+    const o = await open(w, l.id);
+    await pay(w, { ...o, cents: 2_000 });
+    w.advance(2 * 3_600_000);
+    await w.engine.tick();
+    const again = new URL((await w.engine.openLink(l.id, "9.1.1.1")).checkout_url);
+    assert.equal(again.searchParams.get("session"), o.id);
+    assert.equal((await w.engine.checkout(again.hash.slice(1))).short?.missingCents, 1_000);
+    w.advance(DAY);
+    await pay(w, { ...o, cents: 1_000 });
+    await assert.rejects(w.engine.openLink(l.id, "9.1.1.2"), /already paid/, "the top-up finished it");
+  });
+
+test("paid short and left until its address is no longer watched: a person settles it, the customer isn't charged again", async () => {
+  const w = await world(fresh());
+  const l = await make(w);
+  const o = await open(w, l.id);
+  await pay(w, { ...o, cents: 2_000 });
+  w.advance(10 * DAY);
+  await w.engine.tick();
+  await assert.rejects(w.engine.openLink(l.id, "9.2.1.1"), /partly paid/);
+});
+
+test("a link opened every day for a year doesn't grow the business's record without end", async () => {
+  const store = new MemoryStore();
+  const w = await world({ ...fresh(), store });
+  const l = await make(w);
+  for (let i = 0; i < 365; i++) {
+    await w.engine.openLink(l.id, `d${i}`);
+    w.advance(DAY);
+    await w.engine.tick();
+  }
+  const tried = (await store.getMerchant(w.reg.merchant.id))!.links![0]!.parts![0]!.tried!;
+  assert.ok(tried.length <= 50, `${tried.length} kept`);
 });

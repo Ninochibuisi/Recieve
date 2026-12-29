@@ -38,17 +38,17 @@ const list = (id: string, item: (now: Obj, before: Obj, after: Obj) => Obj = fie
 };
 const map = (now: Obj = {}, before: Obj = {}, after: Obj = {}) => fields(now, before, after);
 
+/** Checkout ids: one added meanwhile is never dropped, and one let go on purpose stays gone. */
+const ids = (now: string[] = [], before: string[] = [], after: string[] = []) => [...now.filter((x) => !before.includes(x) || after.includes(x)), ...after.filter((x) => !before.includes(x) && !now.includes(x))];
 /** Every checkout started for a part is kept, and a part once asked for stays asked for. */
-const parts = (now: InvoicePart[] = [], _before: InvoicePart[], after: InvoicePart[] = []) =>
+const parts = (now: InvoicePart[] = [], before: InvoicePart[] = [], after: InvoicePart[] = []) =>
   after.map((p, i) => {
-    const cur = now[i];
-    const tried = [...new Set([...(cur?.tried ?? []), ...(p.tried ?? [])])];
-    const askedAt = cur?.askedAt ?? p.askedAt;
-    return { ...p, ...(askedAt ? { askedAt } : {}), ...(tried.length ? { tried } : {}) };
+    const tried = ids(now[i]?.tried, before[i]?.tried, p.tried);
+    const askedAt = now[i]?.askedAt ?? p.askedAt;
+    const { tried: _tried, ...rest } = p;
+    return { ...rest, ...(askedAt ? { askedAt } : {}), ...(tried.length ? { tried } : {}) };
   });
-/** Limited links count these to know what's left to sell: one started meanwhile must not be dropped. */
-const tracked = (now: string[] = [], before: string[] = [], after: string[] = []) => [...now.filter((x) => !before.includes(x) || after.includes(x)), ...after.filter((x) => !before.includes(x) && !now.includes(x))];
-const link = (now: Obj, before: Obj, after: Obj) => fields(now, before, after, { parts, tracked, opened: (n: number, b: number, a: number) => n + (a - b) } satisfies Partial<Record<keyof PaymentLink, unknown>> as never);
+const link = (now: Obj, before: Obj, after: Obj) => fields(now, before, after, { parts, tracked: ids, opened: (n: number, b: number, a: number) => n + (a - b) } satisfies Partial<Record<keyof PaymentLink, unknown>> as never);
 
 export function mergeMerchant(now: Merchant, before: Merchant, after: Merchant): Merchant {
   return fields(now as unknown as Obj, before as unknown as Obj, after as unknown as Obj, {
