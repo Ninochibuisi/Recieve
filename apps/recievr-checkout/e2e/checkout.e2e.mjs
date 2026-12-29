@@ -42,7 +42,7 @@ async function step(name, fn) {
     console.log(`ok   ${name}`);
   } catch (err) {
     results.push(["FAIL", name]);
-    console.log(`FAIL ${name}\n     ${String(err.message).split("\n").slice(0, 4).join("\n     ")}`);
+    console.log(`FAIL ${name}\n     ${String(err.message).split("\n").slice(0, 9).join("\n     ")}`);
   }
 }
 
@@ -336,6 +336,77 @@ try {
     await p.getByText(/^Reference /).waitFor();
     await p.getByRole("button", { name: "Done" }).click();
     assert.equal(await p.locator(".report-sheet").count(), 0);
+  });
+
+  // Every text comes from the same lists the page uses, so this can't drift from them.
+  const { es, pt, fr } = await import("./languages.mjs");
+  for (const [code, words, locale] of [["es", es, "es-MX"], ["pt", pt, "pt-BR"], ["fr", fr, "fr-FR"]]) {
+    await step(`language ${code}: follows the browser, no English left, everything fits a 320px phone`, async () => {
+      const p = await newPage({ viewport: { width: 320, height: 640 }, locale });
+      const say = (k, vars = {}) => words[k].replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "");
+      const english = Object.keys(words).filter((k) => k !== words[k] && !k.includes("{") && k.trim().length > 6);
+      const check = async (where) => {
+        if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/${code}-${where}.png`, fullPage: true });
+        const r = await p.evaluate(() => {
+          const lines = [];
+          const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode()) if (walk.currentNode.parentElement.checkVisibility()) lines.push(walk.currentNode.data.trim());
+          for (const e of document.querySelectorAll("[aria-label],[placeholder],[title]")) for (const a of ["aria-label", "placeholder", "title"]) lines.push(e.getAttribute(a) ?? "");
+          const cut = [...document.querySelectorAll("button, h1, h2, p, dt, dd, label, .tag, .fee, a")].filter((e) => !e.classList.contains("sr-only") && e.checkVisibility() && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== "inline").map((e) => e.innerText.slice(0, 60));
+          return { lines, cut, wide: document.documentElement.scrollWidth - innerWidth };
+        });
+        assert.deepEqual(r.lines.filter((l) => english.includes(l)), [], `English on ${where}`);
+        assert.deepEqual(r.cut, [], `cut off on ${where}`);
+        assert.ok(r.wide <= 0, `${where} scrolls sideways by ${r.wide}px`);
+      };
+      await open(p);
+      assert.equal(await p.locator("html").getAttribute("lang"), code);
+      await check("1-coins");
+      await p.getByRole("button", { name: /^USDC,/ }).click();
+      await check("2-networks");
+      await p.getByRole("button", { name: /^Ethereum(,|$)/ }).click();
+      await p.locator(".wallet-row").waitFor();
+      await check("3-wallet");
+      await p.getByRole("button", { name: say("Send to an address instead") }).click();
+      await p.locator(".copy-field.address").waitFor();
+      await p.locator(".copy-field.address .copy-bar").click();
+      await toast(p, say("{label} copied", { label: words.Address }));
+      await p.locator("#paste-check").fill("0x" + "12".repeat(20));
+      await check("4-address");
+      await p.getByRole("button", { name: say("Already sent it and nothing's happening? Tell us") }).click();
+      await p.getByText(say("I sent it, but it isn't showing")).click();
+      await check("5-report");
+      await p.locator(".report-sheet input.mono").fill("0x" + "ab".repeat(32));
+      await p.getByRole("button", { name: say("Check my payment") }).click();
+      await p.getByText(say("We can't see that transaction yet")).waitFor();
+      await check("6-report-answer");
+      await p.keyboard.press("Escape");
+      await p.getByRole("button", { name: say("Pay from a browser wallet instead") }).click();
+      await p.locator(".wallet-row").click();
+      await p.locator(".checks").waitFor();
+      await check("7-connected");
+      const sw = p.locator(".check-btn");
+      if (await sw.count()) await sw.click();
+      await p.locator(".btn-black.btn-lg:enabled").click({ timeout: 8000 });
+      await p.locator(".timeline").waitFor();
+      await check("8-progress");
+      await p.locator(".ticket").waitFor({ timeout: 20000 });
+      await check("9-receipt");
+      await p.locator(".face").nth(4).click();
+      await check("10-rating");
+    });
+  }
+
+  await step("language: a link can ask for one, the customer's own choice wins and is remembered", async () => {
+    const p = await newPage();
+    await open(p, "&lang=pt");
+    await p.getByText(pt["Amount due"]).waitFor();
+    await p.locator(".foot-lang").selectOption("fr");
+    await p.getByText(fr["Amount due"]).waitFor();
+    await open(p, "&lang=pt");
+    await p.getByText(fr["Amount due"]).waitFor();
+    await p.locator(".foot-lang").selectOption("en");
+    await p.getByText("Amount due").waitFor();
   });
 
   await step("no errors, failed requests or dialogs anywhere", async () => {

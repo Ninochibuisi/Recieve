@@ -1,3 +1,4 @@
+import { T, say, t } from "../i18n";
 import { useState } from "react";
 import type { CheckoutApi, ReceiptStatus, SessionView } from "../api";
 import { PayButton } from "../ui/primitives";
@@ -23,11 +24,8 @@ export function EmailReceipt({ session, api }: { session: SessionView; api: Chec
   if (status && status.status !== "failed")
     return (
       <div className="receipt-mail receipt-mail-done" role="status">
-        <b>{status.status === "sent" ? "Receipt sent" : "We'll email your receipt"}</b>
-        <span>
-          To {status.to}
-          {status.status === "sent" ? "." : " once the payment is final."} The address is deleted after that.
-        </span>
+        <b>{status.status === "sent" ? t("Receipt sent") : t("We'll email your receipt")}</b>
+        <span><T k="To {to}{final} The address is deleted after that." v={{ to: status.to, final: status.status === "sent" ? "." : t(" once the payment is final.") }} /></span>
       </div>
     );
 
@@ -41,7 +39,7 @@ export function EmailReceipt({ session, api }: { session: SessionView; api: Chec
       asked.set(session.id, r);
       setStatus(r);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't save that. Try again.");
+      setError(err instanceof Error ? err.message : t("Couldn't save that. Try again."));
     } finally {
       setBusy(false);
     }
@@ -56,21 +54,19 @@ export function EmailReceipt({ session, api }: { session: SessionView; api: Chec
       }}
     >
       <label className="field">
-        <span className="field-label">Email me a receipt (optional)</span>
+        <span className="field-label">{t("Email me a receipt (optional)")}</span>
         <input className="field-input" type="email" inputMode="email" autoComplete="email" maxLength={120} placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
       </label>
       <label className="consent">
         <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />
-        <span>I agree. {offer.consent}</span>
+        <span><T k="I agree. {consent}" v={{ consent: say(offer.consent) }} /></span>
       </label>
       {error && (
         <p className="consent-error" role="alert">
           {error}
         </p>
       )}
-      <PayButton type="submit" variant="soft" state={busy ? "busy" : "idle"} busyLabel="Saving" disabled={!valid || !agreed}>
-        Email my receipt
-      </PayButton>
+      <PayButton type="submit" variant="soft" state={busy ? "busy" : "idle"} busyLabel={t("Saving")} disabled={!valid || !agreed}>{t("Email my receipt")}</PayButton>
     </form>
   );
 }

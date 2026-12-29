@@ -99,6 +99,8 @@ curl https://pay.recievr.com/v1/sessions \
 }
 ```
 
+**Language.** The checkout opens in the customer's browser language: English, Spanish, Portuguese or French, and they can switch at the bottom of the page. To ask for one yourself, add `&lang=es` (or `pt`, `fr`, `en`) to `checkout_url` before the `#`. Amounts, addresses and network names stay the same in every language. Emailed receipts are in English for now.
+
 ### 3. Receive the webhook
 
 Verify the **raw** body before you parse it. Express:

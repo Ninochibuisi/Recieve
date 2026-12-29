@@ -45,6 +45,9 @@ test("a receipt needs the customer's agreement and a real address", async () => 
   await assert.rejects(w.engine.requestReceipt(c.client_token, { email: "alex@example.com", consent: false }), (e) => e instanceof EngineError && e.code === "INVALID_REQUEST");
   await assert.rejects(w.engine.requestReceipt(c.client_token, { email: "not an email", consent: true }), (e) => e instanceof EngineError && e.code === "INVALID_REQUEST");
   assert.match(RECEIPT_CONSENT, /only to send you the receipt/);
+  // The language the promise was read in is kept with its version.
+  await w.engine.requestReceipt(c.client_token, { email: "alex@example.com", consent: true, lang: "es" });
+  assert.match((await w.engine.session(c.id))!.receipt!.consentVersion, /^\d{4}-\d{2}-\d{2}\/es$/);
 });
 
 test("asked before paying: sent once the payment is final, then the address is gone", async () => {

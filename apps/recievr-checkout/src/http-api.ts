@@ -7,6 +7,7 @@
  * screenshots. Every request sends it in a header; nothing else identifies
  * the session.
  */
+import { currentLang, say, t } from "./i18n";
 import type { CheckoutApi, Mode, Progress, QuoteView, ReceiptStatus, ReportAnswer, SessionView } from "./api";
 
 const TOKEN_RE = /^cs_[A-Za-z0-9_-]{43}$/;
@@ -45,7 +46,7 @@ export function httpApi(token: string, base = ""): CheckoutApi {
       redirect: "error",
     });
     const body = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
-    if (!res.ok) throw new ApiError(body?.error?.message ?? "Something went wrong. Try again.");
+    if (!res.ok) throw new ApiError(body?.error?.message ? say(body.error.message) : t("Something went wrong. Try again."));
     return body as T;
   };
 
@@ -64,8 +65,8 @@ export function httpApi(token: string, base = ""): CheckoutApi {
         }),
       }),
     emailReceipt: async (email, consent) => {
-      const r = await call<{ receipt: ReceiptStatus | null }>("/v1/checkout/receipt", { method: "POST", body: JSON.stringify({ email, consent }) });
-      if (!r.receipt) throw new ApiError("Something went wrong. Try again.");
+      const r = await call<{ receipt: ReceiptStatus | null }>("/v1/checkout/receipt", { method: "POST", body: JSON.stringify({ email, consent, lang: currentLang() }) });
+      if (!r.receipt) throw new ApiError(t("Something went wrong. Try again."));
       return r.receipt;
     },
     setPayer: async (name, country) => {
@@ -81,7 +82,7 @@ export function httpApi(token: string, base = ""): CheckoutApi {
       const tx = await call<WalletTx>("/v1/checkout/pay-tx", { method: "POST", body: "{}" });
       const hex = (n: string) => "0x" + BigInt(n).toString(16);
       const chainId = (await wallet.provider.request({ method: "eth_chainId" })) as string;
-      if (BigInt(chainId) !== BigInt(tx.chainId)) throw Object.assign(new Error("Switch your wallet to the right network and try again."), { code: -1 });
+      if (BigInt(chainId) !== BigInt(tx.chainId)) throw Object.assign(new Error(t("Switch your wallet to the right network and try again.")), { code: -1 });
       if (tx.approvals.length) onStage("approving");
       for (const a of tx.approvals) {
         // Approve exactly this payment's amount, and only for the payment contract.
@@ -117,7 +118,7 @@ export function httpApi(token: string, base = ""): CheckoutApi {
       };
     },
     async checkToken() {
-      return { ok: false as const, message: "Only listed tokens can be used right now." };
+      return { ok: false as const, message: t("Only listed tokens can be used right now.") };
     },
   };
 }

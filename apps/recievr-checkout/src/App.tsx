@@ -1,3 +1,4 @@
+import { LANGUAGES, T, currentLang, setLang, t, type Lang } from "./i18n";
 import { EMBED_SOURCE, type EmbedMessage } from "@recievr/core/embed-protocol";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CheckoutApi, Mode, PayOption, Progress, QuoteView, SessionView } from "./api";
@@ -59,6 +60,8 @@ function useParent(sessionId: string | null, embedded: boolean) {
 
 function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
   const notify = useToast();
+  // Kept in state so choosing a language redraws every screen in it.
+  const [lang, showLang] = useState(currentLang);
   const [session, setSession] = useState<SessionView | null>(null);
   const [screen, setScreen] = useState<Screen>({ name: "loading" });
   const [mode, setMode] = useState<Mode>("wallet");
@@ -82,7 +85,7 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
         if (!s.options.some((o) => o.modes.includes("wallet"))) setMode("deposit");
         setScreen({ name: "choose" });
       })
-      .catch(() => setScreen({ name: "error", message: "We couldn't load this checkout. Check the link or ask the store for a new one." }));
+      .catch(() => setScreen({ name: "error", message: t("We couldn't load this checkout. Check the link or ask the store for a new one.") }));
   }, [api]);
 
   useEffect(() => {
@@ -111,7 +114,7 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
       setWalletStage("idle");
       setScreen({ name: "review", quote });
     } catch (e) {
-      notify("error", "No price right now", e instanceof Error ? e.message : "Try another token.");
+      notify("error", t("No price right now"), e instanceof Error ? e.message : t("Try another token."));
     } finally {
       setBusy(null);
     }
@@ -123,10 +126,10 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
         const quote = await api.quote(prev.option.id, prev.mode);
         const before = displayPay(prev);
         const after = displayPay(quote);
-        notify("info", "Price refreshed", before === after ? "Your amount hasn't changed." : `${before} to ${after} ${quote.option.symbol}`);
+        notify("info", t("Price refreshed"), before === after ? t("Your amount hasn't changed.") : t("{before} to {after} {symbol}", { before, after, symbol: quote.option.symbol }));
         setScreen((s) => (s.name === "review" ? { name: "review", quote } : s));
       } catch {
-        notify("error", "Couldn't refresh the price", "Go back and pick the token again.");
+        notify("error", t("Couldn't refresh the price"), t("Go back and pick the token again."));
       }
     },
     [api, notify],
@@ -165,14 +168,14 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
     try {
       await api.payFromWallet(quote.id, { provider: conn.wallet.provider, account: conn.account }, (stage) => {
         setWalletStage(stage);
-        if (stage === "approving") notify("info", `Approve in ${conn.wallet.info.name}`, `Check the amount reads ${displayPay(quote)} ${quote.option.symbol}.`);
+        if (stage === "approving") notify("info", t("Approve in {name}", { name: conn.wallet.info.name }), t("Check the amount reads {amount} {symbol}.", { amount: displayPay(quote), symbol: quote.option.symbol }));
       });
-      notify("success", "Payment sent", "Waiting for the network to confirm.");
+      notify("success", t("Payment sent"), t("Waiting for the network to confirm."));
       setTimeout(() => startWatching(quote), 450);
     } catch (err) {
       setWalletStage("idle");
       const e = walletErrorMessage(err);
-      notify(e.rejected ? "info" : "warn", e.rejected ? "Payment not sent" : "Something went wrong", e.message);
+      notify(e.rejected ? "info" : "warn", e.rejected ? t("Payment not sent") : t("Something went wrong"), e.message);
     }
   };
 
@@ -185,7 +188,7 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
       setWalletStage("idle");
       setScreen({ name: "review", quote: next });
     } catch {
-      notify("error", "No price right now", "Pick the token again.");
+      notify("error", t("No price right now"), t("Pick the token again."));
     }
   };
 
@@ -216,17 +219,15 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
       <main className="card">
         <header className="masthead">
           {canBack ? (
-            <button className="icon-btn" onClick={back} aria-label="Back to coins">
+            <button className="icon-btn" onClick={back} aria-label={t("Back to coins")}>
               <BackIcon />
             </button>
           ) : (
             <span className="icon-spacer" />
           )}
-          <span className="masthead-title">
-            <LockIcon /> Secure checkout
-          </span>
+          <span className="masthead-title"><T k="{lock} Secure checkout" v={{ lock: <LockIcon /> }} /></span>
           {embedded ? (
-            <button className="icon-btn" onClick={close} aria-label="Close checkout">
+            <button className="icon-btn" onClick={close} aria-label={t("Close checkout")}>
               <CloseIcon />
             </button>
           ) : (
@@ -235,9 +236,7 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
         </header>
 
         {session?.testMode && (
-          <p className="test-banner" role="note">
-            <b>Test mode</b> No real money moves here. Don't send coins to this checkout.
-          </p>
+          <p className="test-banner" role="note"><T k="{mode} No real money moves here. Don't send coins to this checkout." v={{ mode: <b>{t("Test mode")}</b> }} /></p>
         )}
         <OfflineBanner />
 
@@ -246,7 +245,7 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
           {screen.name === "error" && (
             <section className="flow">
               <div className="hero center-stack">
-                <h1 className="title">Checkout unavailable</h1>
+                <h1 className="title">{t("Checkout unavailable")}</h1>
                 <p className="hero-sub wide">{screen.message}</p>
               </div>
             </section>
@@ -281,24 +280,28 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
 
         <footer className="foot">
           {session?.poweredBy && /^https:\/\//.test(session.poweredBy) ? (
-            <a className="foot-brand" href={session.poweredBy} target="_blank" rel="noopener noreferrer" title="Take crypto payments like this shop">
-              Secured by <RecievrLogo height={18} label={BRAND.name} />
-            </a>
+            <a className="foot-brand" href={session.poweredBy} target="_blank" rel="noopener noreferrer" title={t("Take crypto payments like this shop")}><T k="Secured by {name}" v={{ name: <RecievrLogo height={18} label={BRAND.name} /> }} /></a>
           ) : (
             <>
-              Secured by <RecievrLogo height={18} label={BRAND.name} />
+              <T k="Secured by {name}" v={{ name: <RecievrLogo height={18} label={BRAND.name} /> }} />
             </>
           )}
           <span className="foot-sep" aria-hidden="true" />
-          We never hold your keys
+          {t("We never hold your keys")}
           {session?.poweredBy && /^https:\/\//.test(session.poweredBy) ? (
             <>
               <span className="foot-sep" aria-hidden="true" />
-              <a className="foot-link" href={new URL("/payer-terms/", session.poweredBy).href} target="_blank" rel="noopener noreferrer">
-                Terms
-              </a>
+              <a className="foot-link" href={new URL("/payer-terms/", session.poweredBy).href} target="_blank" rel="noopener noreferrer">{t("Terms")}</a>
             </>
           ) : null}
+          <span className="foot-sep" aria-hidden="true" />
+          <select className="foot-lang" aria-label={t("Language")} value={lang} onChange={(e) => (setLang(e.target.value as Lang, true), showLang(e.target.value as Lang))}>
+            {Object.entries(LANGUAGES).map(([code, name]) => (
+              <option key={code} value={code} lang={code}>
+                {name}
+              </option>
+            ))}
+          </select>
         </footer>
       </main>
     </div>
@@ -307,7 +310,7 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
 
 function Skeleton() {
   return (
-    <section className="flow" aria-label="Loading checkout">
+    <section className="flow" aria-label={t("Loading checkout")}>
       <div className="hero">
         <div className="sk sk-pill" />
         <div className="sk sk-amount" />

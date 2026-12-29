@@ -6,6 +6,7 @@
  * Nothing here can move funds on its own: every send is shown to the
  * customer in their wallet, with the exact amount, before it happens.
  */
+import { t } from "../i18n";
 import { CHAINS, NATIVE, type ChainId } from "@recievr/core/catalog";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -21,10 +22,10 @@ export type DiscoveredWallet = { info: WalletInfo; provider: Eip1193Provider };
 /** Errors a wallet returns, in words a customer understands. */
 export function walletErrorMessage(err: unknown): { rejected: boolean; message: string } {
   const code = (err as { code?: number })?.code;
-  if (code === 4001) return { rejected: true, message: "You closed the request in your wallet. Nothing was sent." };
-  if (code === 4902) return { rejected: false, message: "Your wallet doesn't have this network yet. Add it in your wallet, then try again." };
-  if (code === -32002) return { rejected: false, message: "Your wallet already has a request open. Check your wallet." };
-  return { rejected: false, message: "Your wallet didn't respond. Open it and try again." };
+  if (code === 4001) return { rejected: true, message: t("You closed the request in your wallet. Nothing was sent.") };
+  if (code === 4902) return { rejected: false, message: t("Your wallet doesn't have this network yet. Add it in your wallet, then try again.") };
+  if (code === -32002) return { rejected: false, message: t("Your wallet already has a request open. Check your wallet.") };
+  return { rejected: false, message: t("Your wallet didn't respond. Open it and try again.") };
 }
 
 const LAST_WALLET = "recievr:last-wallet";

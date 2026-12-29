@@ -15,7 +15,7 @@ import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { CHAINS, FEE_LEVEL, NATIVE, SAME_COIN_CHAINS, TX_EXPLORERS, VERIFIED_TOKENS, confirmationsFor, etaSeconds, isCheckoutChain, isSameToken, settlementAsset, take, BoundedMap, clientKeys, type Bucket, type ChainId, type Token } from "@recievr/core";
 import type { LivePrices } from "@recievr/chain";
-import { EngineError, RECEIPT_CONSENT, REPORT_CATEGORIES, SIMULATED_OUTCOMES, refundedCents, type CheckoutView, type RecievrEngine, type PayoutService, type ReportCategory, type SandboxSimulator, type Session, type SimulatedOutcome } from "@recievr/engine";
+import { CONSENT_LANGUAGES, EngineError, RECEIPT_CONSENT, REPORT_CATEGORIES, SIMULATED_OUTCOMES, refundedCents, type CheckoutView, type ConsentLanguage, type RecievrEngine, type PayoutService, type ReportCategory, type SandboxSimulator, type Session, type SimulatedOutcome } from "@recievr/engine";
 
 export type ServerDeps = {
   /** What stops this process taking traffic right now; empty when ready. */
@@ -627,9 +627,9 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       });
     },
   );
-  app.post("/v1/checkout/receipt", { schema: { body: S.obj({ email: { type: "string", minLength: 3, maxLength: 120 }, consent: { type: "boolean", const: true } }, ["email", "consent"]) } }, async (req) => {
-    const b = req.body as { email: string; consent: boolean };
-    const v = await deps.engine.requestReceipt(checkoutToken(req), { email: b.email, consent: b.consent });
+  app.post("/v1/checkout/receipt", { schema: { body: S.obj({ email: { type: "string", minLength: 3, maxLength: 120 }, consent: { type: "boolean", const: true }, lang: { type: "string", enum: [...CONSENT_LANGUAGES] } }, ["email", "consent"]) } }, async (req) => {
+    const b = req.body as { email: string; consent: boolean; lang?: ConsentLanguage };
+    const v = await deps.engine.requestReceipt(checkoutToken(req), { email: b.email, consent: b.consent, ...(b.lang ? { lang: b.lang } : {}) });
     return { receipt: v.receipt ?? null };
   });
   app.post("/v1/checkout/proof", async (req) => deps.engine.proofLink(checkoutToken(req)));

@@ -157,7 +157,7 @@ p { margin: 0; }
 .pane-title { font-family: var(--display); font-size: 16px; font-weight: 500; margin: 0; }
 
 /* ---------- shell and card ---------- */
-.shell { min-height: 100vh; min-height: 100dvh; display: grid; place-items: start center; padding: clamp(16px, 6vh, 64px) 16px; }
+.shell { min-height: 100vh; min-height: 100dvh; display: grid; grid-template-columns: minmax(0, 1fr); place-items: start center; padding: clamp(16px, 6vh, 64px) 16px; }
 .card { position: relative; width: 100%; max-width: 440px; background: var(--surface); border-radius: var(--r-xl); box-shadow: var(--shadow-card); overflow: clip; display: flex; flex-direction: column; }
 .shell.embedded { min-height: 0; padding: 0; }
 .embedded .card { max-width: none; border-radius: 0; box-shadow: none; }
@@ -314,7 +314,8 @@ p { margin: 0; }
 .btn-black:hover:not(:disabled) { filter: brightness(1.15); }
 .btn-soft { background: var(--g-soft); color: var(--text-1); border: 1px solid var(--border); box-shadow: var(--sh-soft); }
 .btn-soft:hover:not(:disabled) { border-color: var(--border-strong); }
-.btn-lg { height: 56px; padding: 0 26px; font: 500 16px/1 var(--figures); font-variant-numeric: tabular-nums; }
+/* A long label wraps inside the button instead of spilling out of it. */
+.btn-lg { height: auto; min-height: 56px; padding: 8px 26px; font: 500 16px/1.2 var(--figures); font-variant-numeric: tabular-nums; white-space: normal; text-wrap: balance; }
 .btn-block { width: 100%; }
 .btn:disabled { cursor: default; }
 .btn:disabled:not(.is-busy):not(.is-done) { opacity: 0.45; }
@@ -484,11 +485,15 @@ p { margin: 0; }
 .foot b { color: var(--text-1); font-weight: 500; }
 .foot-brand { display: inline-flex; align-items: center; gap: 6px; color: inherit; text-decoration: none; border-radius: 6px; }
 .foot-brand:hover .rc-logo, .foot-brand:focus-visible .rc-logo { opacity: 0.72; }
+@media (max-width: 460px) { .foot { column-gap: 14px; row-gap: 6px; } .foot-sep { display: none; } }
+.foot-lang { font: inherit; color: inherit; background: transparent; border: 0; padding: 4px 0; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.foot-lang option { color: #111; background: #fff; }
+.foot-lang:focus-visible { outline: 2px solid var(--focus, currentColor); outline-offset: 2px; border-radius: 4px; }
 .foot-link { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
 .rc-logo { display: inline-block; color: var(--text-1); transition: opacity 160ms ease; }
 .rc-logo svg { display: block; height: 100%; width: auto; }
 .foot-brand:focus-visible { outline: 2px solid var(--focus, currentColor); outline-offset: 2px; }
-.foot { display: flex; justify-content: center; align-items: center; gap: 8px; padding: 14px var(--pad) 18px; color: var(--text-3); font-size: 12px; border-top: 1px solid var(--border); }
+.foot { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px; padding: 14px var(--pad) 18px; color: var(--text-3); font-size: 12px; border-top: 1px solid var(--border); }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
@@ -655,3 +660,4 @@ p { margin: 0; }
 .receipt-mail-done b { font-family: var(--display); font-size: 15px; color: var(--text-1); }
 .receipt-mail-done span { font-size: 13px; color: var(--text-3); }
 .payer .payer-note { margin: 0; font-size: 13px; line-height: 1.45; color: var(--text-2); }
+@media (max-width: 360px) { .rate-faces { gap: 2px; } .face { width: 44px; height: 44px; } }

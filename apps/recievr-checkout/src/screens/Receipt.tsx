@@ -1,3 +1,4 @@
+import { T, dateLocale, t } from "../i18n";
 import { formatUsd } from "@recievr/core/amounts";
 import { useState } from "react";
 import type { CheckoutApi, Progress, QuoteView, SessionView } from "../api";
@@ -8,8 +9,8 @@ import { EmailReceipt } from "./EmailReceipt";
 import { displayPay, rateLine } from "./Review";
 
 const short = (h: string) => `${h.slice(0, 8)}...${h.slice(-6)}`;
-const day = (ms: number) => new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
-const time = (ms: number) => new Date(ms).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const day = (ms: number) => new Date(ms).toLocaleDateString(dateLocale(), { day: "numeric", month: "short", year: "numeric" });
+const time = (ms: number) => new Date(ms).toLocaleTimeString(dateLocale(), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 /** A ticket the customer can keep. */
 export function Receipt({ session, quote, txHash, paidAt, paidOn, embedded, onDone, api, onReport }: { session: SessionView; quote: QuoteView; paidOn?: Progress["paidOn"]; txHash: string; paidAt: number; embedded: boolean; onDone: () => void; api: CheckoutApi; onReport: () => void }) {
@@ -17,13 +18,13 @@ export function Receipt({ session, quote, txHash, paidAt, paidOn, embedded, onDo
   const receiptId = session.id.replace(/^sess_/, "").toUpperCase();
   return (
     <section className="flow">
-      <article className="ticket" aria-label="Receipt">
+      <article className="ticket" aria-label={t("Receipt")}>
         <div className="ticket-top">
           <span className="state-badge ok-badge" aria-hidden="true">
             <CheckIcon size={30} />
           </span>
-          <h1 className="title">Payment complete</h1>
-          <p className="hero-sub wide">Thank you. {session.merchantName} has your payment and has been told it's done. Keep this receipt for your records.</p>
+          <h1 className="title">{t("Payment complete")}</h1>
+          <p className="hero-sub wide"><T k="Thank you. {merchantName} has your payment and has been told it's done. Keep this receipt for your records." v={{ merchantName: session.merchantName }} /></p>
         </div>
 
         <div className="ticket-cut" aria-hidden="true" />
@@ -31,21 +32,21 @@ export function Receipt({ session, quote, txHash, paidAt, paidOn, embedded, onDo
         <div className="ticket-body">
           <div className="ticket-grid">
             <div>
-              <span className="t-label">Receipt</span>
+              <span className="t-label">{t("Receipt")}</span>
               <span className="t-value mono">{receiptId}</span>
             </div>
             <div className="right">
-              <span className="t-label">Amount</span>
+              <span className="t-label">{t("Amount")}</span>
               <span className="t-value num">{formatUsd(session.amountCents)}</span>
             </div>
             <div>
-              <span className="t-label">Date and time</span>
+              <span className="t-label">{t("Date and time")}</span>
               <span className="t-value num">
                 {day(paidAt)} · {time(paidAt)}
               </span>
             </div>
             <div className="right">
-              <span className="t-label">Order</span>
+              <span className="t-label">{t("Order")}</span>
               <span className="t-value">{session.reference}</span>
             </div>
           </div>
@@ -56,43 +57,32 @@ export function Receipt({ session, quote, txHash, paidAt, paidOn, embedded, onDo
               <span className="pw-amount num">
                 {paidOn && paidOn.symbol !== quote.option.symbol ? paidOn.symbol : `${displayPay(quote)} ${quote.option.symbol}`}
               </span>
-              <span className="pw-sub">
-                on {paidOn?.chainName ?? quote.option.chainName}
-                {!quote.direct && <> · {rateLine(quote)}</>}
-              </span>
+              <span className="pw-sub"><T k="on {chainName}{rateLine}" v={{ chainName: paidOn?.chainName ?? quote.option.chainName, rateLine: !quote.direct && <> · {rateLine(quote)}</> }} /></span>
             </span>
           </div>
         </div>
 
         <div className="ticket-stub">
-          <span className="t-label">Transaction</span>
+          <span className="t-label">{t("Transaction")}</span>
           <span className="stub-row">
             <span className="mono">{short(txHash)}</span>
-            <CopyChip copied={copied === "Transaction"} onClick={() => copy("Transaction", txHash)} label="Transaction" />
+            <CopyChip copied={copied === t("Transaction")} onClick={() => copy(t("Transaction"), txHash)} label={t("Transaction")} />
           </span>
         </div>
       </article>
 
       <div className="actions">
-        {embedded ? <PayButton onClick={onDone}>Done</PayButton> : <PayButton href={session.returnUrl}>Back to {session.merchantName}</PayButton>}
-        <PayButton variant="soft" onClick={() => window.print()}>
-          Save receipt
-        </PayButton>
+        {embedded ? <PayButton onClick={onDone}>{t("Done")}</PayButton> : <PayButton href={session.returnUrl}><T k="Back to {merchantName}" v={{ merchantName: session.merchantName }} /></PayButton>}
+        <PayButton variant="soft" onClick={() => window.print()}>{t("Save receipt")}</PayButton>
         <ShareProof api={api} />
       </div>
 
       <EmailReceipt session={session} api={api} />
       <Rate api={api} />
-      <ReportLink onReport={onReport} label="Something not right with this payment? Tell us" />
+      <ReportLink onReport={onReport} label={t("Something not right with this payment? Tell us")} />
 
       {session.receiptInvite && session.poweredBy && /^https:\/\//.test(session.poweredBy) && (
-        <p className="invite">
-          Paid with {BRAND.name}.{" "}
-          <a href={session.poweredBy} target="_blank" rel="noopener noreferrer">
-            Take crypto payments on your own site
-          </a>
-          .
-        </p>
+        <p className="invite"><T k="Paid with {name}. {site}." v={{ name: BRAND.name, site: <a href={session.poweredBy} target="_blank" rel="noopener noreferrer">{t("Take crypto payments on your own site")}</a> }} /></p>
       )}
     </section>
   );
@@ -106,20 +96,18 @@ function ShareProof({ api }: { api: CheckoutApi }) {
     try {
       const link = url || (await api.proof()).url;
       setUrl(link);
-      if (navigator.share) await navigator.share({ title: "Proof of payment", url: link });
+      if (navigator.share) await navigator.share({ title: t("Proof of payment"), url: link });
       else {
         await navigator.clipboard.writeText(link);
-        notify("success", "Link copied", "Anyone who opens it can check this payment.");
+        notify("success", t("Link copied"), t("Anyone who opens it can check this payment."));
       }
     } catch (e) {
       if ((e as Error).name === "AbortError") return;
-      notify("warn", "Couldn't share that", "Your payment is fine. Try again in a moment.");
+      notify("warn", t("Couldn't share that"), t("Your payment is fine. Try again in a moment."));
     }
   };
   return (
-    <PayButton variant="soft" onClick={() => void share()}>
-      Share proof of payment
-    </PayButton>
+    <PayButton variant="soft" onClick={() => void share()}>{t("Share proof of payment")}</PayButton>
   );
 }
 
@@ -143,22 +131,20 @@ function Rate({ api }: { api: CheckoutApi }) {
       await api.feedback(rating, text?.trim() || undefined);
       setStage("thanks");
     } catch {
-      notify("warn", "Couldn't send that", "Your payment is fine. Try again in a moment.");
+      notify("warn", t("Couldn't send that"), t("Your payment is fine. Try again in a moment."));
       setStage("comment");
     }
   };
   if (stage === "thanks")
     return (
       <div className="rate rate-thanks" role="status">
-        <b>Thanks for telling us</b>
-        <span>It helps us make paying with crypto simpler for everyone.</span>
+        <b>{t("Thanks for telling us")}</b>
+        <span>{t("It helps us make paying with crypto simpler for everyone.")}</span>
       </div>
     );
   return (
     <div className="rate">
-      <p className="rate-q" id="rate-q">
-        Did you enjoy paying with {BRAND.name}?
-      </p>
+      <p className="rate-q" id="rate-q"><T k="Did you enjoy paying with {name}?" v={{ name: BRAND.name }} /></p>
       <div className="rate-faces" role="radiogroup" aria-labelledby="rate-q">
         {FACES.map((f) => (
           <button
@@ -166,8 +152,8 @@ function Rate({ api }: { api: CheckoutApi }) {
             type="button"
             role="radio"
             aria-checked={picked === f.n}
-            aria-label={f.label}
-            title={f.label}
+            aria-label={t(f.label)}
+            title={t(f.label)}
             className={`face ${picked === f.n ? "on" : ""} ${picked !== null && picked !== f.n ? "dim" : ""}`}
             disabled={stage === "sending"}
             onClick={() => {
@@ -192,13 +178,9 @@ function Rate({ api }: { api: CheckoutApi }) {
             void send(picked, comment);
           }}
         >
-          <label className="sr-only" htmlFor="rate-comment">
-            Anything we could do better? (optional)
-          </label>
-          <textarea id="rate-comment" className="field-input" rows={2} maxLength={500} placeholder={picked >= 4 ? "What did you like? (optional)" : "What could we do better? (optional)"} value={comment} onChange={(e) => setComment(e.target.value)} />
-          <PayButton type="submit" variant="soft" state={stage === "sending" ? "busy" : "idle"} busyLabel="Sending">
-            Send
-          </PayButton>
+          <label className="sr-only" htmlFor="rate-comment">{t("Anything we could do better? (optional)")}</label>
+          <textarea id="rate-comment" className="field-input" rows={2} maxLength={500} placeholder={picked >= 4 ? t("What did you like? (optional)") : t("What could we do better? (optional)")} value={comment} onChange={(e) => setComment(e.target.value)} />
+          <PayButton type="submit" variant="soft" state={stage === "sending" ? "busy" : "idle"} busyLabel={t("Sending")}>{t("Send")}</PayButton>
         </form>
       )}
     </div>

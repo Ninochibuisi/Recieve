@@ -102,7 +102,7 @@ import {
   isSignerPending,
 } from "@recievr/core";
 import { ConflictError, MemoryStore, encode, type EngineStore, type Outbox, type ApiRequestEntry } from "./store.js";
-import { RECEIPT_CONSENT_VERSION, RECEIPT_LIMITS, maskEmail, type ReceiptMail, type ReceiptPort, type SessionReceipt } from "./receipts.js";
+import { RECEIPT_CONSENT_VERSION, RECEIPT_LIMITS, maskEmail, type ConsentLanguage, type ReceiptMail, type ReceiptPort, type SessionReceipt } from "./receipts.js";
 import { REPORT_LIMITS, cleanText, isEmail, isTxId, normalizeTx, reportAnswer, type Feedback, type LookedUp, type Report, type ReportCategory, type ReportOutcome } from "./reports.js";
 
 /* ------------------------------------------------------------------ */
@@ -2552,7 +2552,7 @@ export class RecievrEngine {
     return this.view(s);
   }
 
-  async requestReceipt(clientToken: string, input: { email: string; consent: boolean }): Promise<CheckoutView> {
+  async requestReceipt(clientToken: string, input: { email: string; consent: boolean; lang?: ConsentLanguage }): Promise<CheckoutView> {
     const id = await this.sessionIdByToken(clientToken);
     if (!this.ports.receipts) throw new EngineError("INVALID_REQUEST", "Emailed receipts aren't available for this payment.");
     if (input.consent !== true) throw new EngineError("INVALID_REQUEST", "Please agree to how we use your email first.");
@@ -2562,7 +2562,7 @@ export class RecievrEngine {
     const s = await this.mutate(id, (s) => {
       if (s.receipt?.queuedAt) throw new EngineError("SESSION_CLOSED", "Your receipt is already on its way.");
       if (s.state === "refunded" || s.state === "failed" || s.state === "held") throw new EngineError("SESSION_CLOSED", "A receipt isn't available for this payment.");
-      s.receipt = { email, masked: maskEmail(email), consentAt: this.ports.clock.now(), consentVersion: RECEIPT_CONSENT_VERSION };
+      s.receipt = { email, masked: maskEmail(email), consentAt: this.ports.clock.now(), consentVersion: input.lang && input.lang !== "en" ? `${RECEIPT_CONSENT_VERSION}/${input.lang}` : RECEIPT_CONSENT_VERSION };
       if (DONE_STATES.has(s.state)) this.queueReceipt(s);
     });
     if (!s) throw new EngineError("NOT_FOUND", "checkout not found");

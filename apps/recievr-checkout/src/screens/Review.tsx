@@ -1,3 +1,4 @@
+import { T, t } from "../i18n";
 import { formatUnits, formatUsd } from "@recievr/core/amounts";
 import { useEffect, useRef, useState } from "react";
 import type { Mode, QuoteView, SessionView } from "../api";
@@ -39,7 +40,7 @@ export function rateLine(q: QuoteView): string {
 export function routeEnds(session: SessionView, quote: QuoteView) {
   return {
     from: { symbol: quote.option.symbol, chain: quote.option.chain, amount: displayPay(quote), network: quote.option.chainName },
-    to: { initial: session.merchantName.slice(0, 1), label: `${session.merchantName} receives`, amount: formatUsd(session.amountCents), detail: `in ${session.settlement.symbol} on ${session.settlement.chainName}` },
+    to: { initial: session.merchantName.slice(0, 1), label: t("{merchantName} receives", { merchantName: session.merchantName }), amount: formatUsd(session.amountCents), detail: t("in {symbol} on {chainName}", { symbol: session.settlement.symbol, chainName: session.settlement.chainName }) },
   };
 }
 
@@ -92,44 +93,44 @@ export function Review({
   return (
     <section className="flow">
       <div className={`hero ${refreshing ? "is-refreshing" : ""}`}>
-        <div className="hero-label">You're sending</div>
+        <div className="hero-label">{t("You're sending")}</div>
         <div className={`hero-amount num ${pay.length > 11 ? "longer" : pay.length > 8 ? "long" : ""}`}>
           {pay} <span className="hero-unit">{quote.option.symbol}</span>
         </div>
-        <div className="hero-sub">on {quote.option.chainName}</div>
+        <div className="hero-sub"><T k="on {chainName}" v={{ chainName: quote.option.chainName }} /></div>
         <ToPill session={session} />
       </div>
 
       <Breakdown
         rows={[
-          { label: `${session.merchantName} receives`, value: <span className="num">{formatUsd(session.amountCents)}</span> },
+          { label: t("{merchantName} receives", { merchantName: session.merchantName }), value: <span className="num">{formatUsd(session.amountCents)}</span> },
           // A dollar stablecoin at face value needs no rate line.
-          !quote.direct && !(quote.option.stable && quote.unitPriceMicroUsd === "1000000") && { label: "Rate", value: <span className="num">{rateLine(quote)}</span> },
-          { label: "Network fee", value: deposit ? "Paid when you send" : "Shown in your wallet" },
+          !quote.direct && !(quote.option.stable && quote.unitPriceMicroUsd === "1000000") && { label: t("Rate"), value: <span className="num">{rateLine(quote)}</span> },
+          { label: t("Network fee"), value: deposit ? t("Paid when you send") : t("Shown in your wallet") },
           {
-            label: "Price held",
+            label: t("Price held"),
             tone: left <= 10 ? "low" : undefined,
             value: (
               <span className="hold">
                 <CountdownRing total={total.current} left={left} />
-                {refreshing ? "Refreshing..." : <span className="num">{mmss(left)}</span>}
+                {refreshing ? t("Refreshing...") : <span className="num">{mmss(left)}</span>}
               </span>
             ),
           },
-          { label: "Total", strong: true, value: <span className="num">{pay} {quote.option.symbol}</span> },
+          { label: t("Total"), strong: true, value: <span className="num">{pay} {quote.option.symbol}</span> },
         ]}
       />
 
       {quote.bufferBps > 0 && (
         <p className="fine">
-          {deposit ? `Includes a ${quote.bufferBps / 100}% buffer for price moves.` : `Includes a ${quote.bufferBps / 100}% buffer for price moves; any unused part comes back to you.`}
+          {deposit ? t("Includes a {bufferBps}% buffer for price moves.", { bufferBps: quote.bufferBps / 100 }) : t("Includes a {bufferBps}% buffer for price moves; any unused part comes back to you.", { bufferBps: quote.bufferBps / 100 })}
         </p>
       )}
 
       {deposit && quote.depositAddress && addressExpired && (
         <div className="sheet-card expired-card" role="alert">
-          <b>This address has expired</b>
-          <p>Don't send anything to it. Go back and start again for a new one. If you already sent your payment, it is still matched to your order.</p>
+          <b>{t("This address has expired")}</b>
+          <p>{t("Don't send anything to it. Go back and start again for a new one. If you already sent your payment, it is still matched to your order.")}</p>
         </div>
       )}
 
@@ -140,10 +141,10 @@ export function Review({
               <Qr text={quote.uri ?? quote.depositAddress} />
             </div>
             <p className="qr-hint">
-              <b>Scan with your wallet app.</b> {quote.uri ? "The address and amount fill in for you." : "Or copy the details below."}
+              <b>{t("Scan with your wallet app.")}</b> {quote.uri ? t("The address and amount fill in for you.") : t("Or copy the details below.")}
             </p>
             <CopyField
-              label="Address"
+              label={t("Address")}
               kind="address"
               badge={quote.option.chainName}
               value={quote.depositAddress}
@@ -152,7 +153,7 @@ export function Review({
               footer={addressCopied ? <PasteCheck expected={quote.depositAddress} caseInsensitive={evm} /> : null}
             />
             <CopyField
-              label="Exact amount"
+              label={t("Exact amount")}
               kind="amount"
               badge={quote.option.symbol}
               value={exact}
@@ -161,19 +162,15 @@ export function Review({
                   {exact} <span className="unit">{quote.option.symbol}</span>
                 </>
               }
-              footer={<p className="hint">From an exchange? Add its withdrawal fee on top so the full amount arrives.</p>}
+              footer={<p className="hint">{t("From an exchange? Add its withdrawal fee on top so the full amount arrives.")}</p>}
             />
             {addressLeft !== null && (
-              <p className="single-use">
-                <LockIcon /> For this payment only. Expires in <b className="num">{mmss(addressLeft)}</b>, then it can't be used again.
-              </p>
+              <p className="single-use"><T k="{lock} For this payment only. Expires in {time}, then it can't be used again." v={{ lock: <LockIcon />, time: <b className="num">{mmss(addressLeft)}</b> }} /></p>
             )}
-            <p className="caution small">
-              Send only <b>{quote.option.symbol}</b> on <b>{quote.option.chainName}</b>. Anything else can't be recovered.
-            </p>
+            <p className="caution small"><T k="Send only {symbol} on {chainName}. Anything else can't be recovered." v={{ symbol: <b>{quote.option.symbol}</b>, chainName: <b>{quote.option.chainName}</b> }} /></p>
           </div>
           <Listening chainName={quote.option.chainName} since={shownAt} />
-          <ReportLink onReport={onReport} label="Already sent it and nothing's happening? Tell us" />
+          <ReportLink onReport={onReport} label={t("Already sent it and nothing's happening? Tell us")} />
         </>
       )}
 
@@ -181,7 +178,7 @@ export function Review({
 
       {quote.option.modes.includes(other) && !walletBusy && (
         <button className="link-btn switch" onClick={() => onSwitch(other)}>
-          {deposit ? "Pay from a browser wallet instead" : "Send to an address instead"}
+          {deposit ? t("Pay from a browser wallet instead") : t("Send to an address instead")}
         </button>
       )}
     </section>

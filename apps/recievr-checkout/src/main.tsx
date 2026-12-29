@@ -3,12 +3,14 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { demoApi } from "./demo-api";
 import { httpApi, takeCheckoutToken } from "./http-api";
+import { startLang } from "./i18n";
 import { installDemoWallet } from "./wallet/demo-wallet";
 // Fonts are bundled at build time, never fetched from a third party at runtime.
 import "@fontsource-variable/inter/wght.css";
 import "@fontsource-variable/jetbrains-mono/wght.css";
 import "./styles.css";
 
+startLang();
 const params = new URLSearchParams(location.search);
 const sessionId = params.get("session") ?? "";
 const embedded = window.parent !== window;

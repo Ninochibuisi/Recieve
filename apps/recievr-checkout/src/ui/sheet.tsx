@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import type { ReactNode } from "react";
 import type { SessionView } from "../api";
 import { ShieldIcon } from "./primitives";
@@ -7,7 +8,7 @@ export function ToPill({ session }: { session: SessionView }) {
   return (
     <div className="to">
       <div className="to-row">
-        <span className="to-label">To</span>
+        <span className="to-label">{t("To")}</span>
         <span className="to-pill">
           <span className="to-mark" aria-hidden="true">
             {session.merchantName.slice(0, 1)}

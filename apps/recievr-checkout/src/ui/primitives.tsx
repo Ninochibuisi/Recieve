@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { CoinMark, chainMark, hasMark } from "./coins";
 import { haptic, useToast } from "./feedback";
@@ -72,10 +73,10 @@ export function useCopy() {
   const copy = async (label: string, text: string, hint?: string) => {
     if (await writeClipboard(text)) {
       setCopied(label);
-      notify("success", `${label} copied`, hint);
+      notify("success", t("{label} copied", { label }), hint);
       setTimeout(() => setCopied((c) => (c === label ? null : c)), 1800);
     } else {
-      notify("warn", "Couldn't copy", "Press and hold the text to copy it by hand.");
+      notify("warn", t("Couldn't copy"), t("Press and hold the text to copy it by hand."));
     }
   };
   return { copied, copy };
@@ -83,9 +84,9 @@ export function useCopy() {
 
 export function CopyChip({ copied, onClick, label }: { copied: boolean; onClick: () => void; label: string }) {
   return (
-    <button className={`chip-btn ${copied ? "on" : ""}`} onClick={onClick} aria-label={`Copy ${label.toLowerCase()}`}>
+    <button className={`chip-btn ${copied ? "on" : ""}`} onClick={onClick} aria-label={t("Copy {label}", { label: label.toLowerCase() })}>
       {copied ? <CheckIcon size={14} /> : <CopyIcon />}
-      {copied ? "Copied" : "Copy"}
+      {copied ? t("Copied") : t("Copy")}
     </button>
   );
 }
@@ -127,10 +128,10 @@ export function useNow(intervalMs = 1000, active = true): number {
 export const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.max(0, s) % 60).padStart(2, "0")}`;
 
 export function humanEta(seconds: number): string {
-  if (seconds <= 5) return "a few seconds";
-  if (seconds < 60) return `about ${Math.ceil(seconds / 5) * 5} seconds`;
+  if (seconds <= 5) return t("a few seconds");
+  if (seconds < 60) return t("about {seconds} seconds", { seconds: Math.ceil(seconds / 5) * 5 });
   const m = Math.round(seconds / 60);
-  return m === 1 ? "about a minute" : `about ${m} minutes`;
+  return m === 1 ? t("about a minute") : t("about {m} minutes", { m });
 }
 
 /** Ring that drains as a price hold runs out. */
@@ -246,10 +247,10 @@ export const Chevron = () => (
 );
 
 /** Always one tap away, never in the way. */
-export function ReportLink({ onReport, label = "Something wrong? Tell us" }: { onReport: () => void; label?: string }) {
+export function ReportLink({ onReport, label }: { onReport: () => void; label?: string }) {
   return (
     <button className="link-btn report-link" onClick={onReport}>
-      {label}
+      {label ?? t("Something wrong? Tell us")}
     </button>
   );
 }

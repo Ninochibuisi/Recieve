@@ -10,6 +10,7 @@
  * The same SVG changes state, so each step flows into the next instead of
  * swapping pictures. With reduced motion it changes without moving.
  */
+import { t } from "../i18n";
 import { useEffect, useState } from "react";
 import { mmss } from "./primitives";
 
@@ -39,7 +40,7 @@ export function Orb({ phase, frac = 0, size = 132, children }: { phase: OrbPhase
 
 /** While the address is on screen: a small orb, what we're doing, and how long we've been at it. */
 export function Listening({ chainName, since }: { chainName: string; since: number }) {
-  const lines = [`Watching ${chainName} for your payment`, "It usually shows up moments after you send", "This page updates by itself as soon as it lands"];
+  const lines = [t("Watching {chainName} for your payment", { chainName }), t("It usually shows up moments after you send"), t("This page updates by itself as soon as it lands")];
   const [i, setI] = useState(0);
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
@@ -52,12 +53,12 @@ export function Listening({ chainName, since }: { chainName: string; since: numb
     <div className="listening" role="status" aria-live="polite">
       <Orb phase="listening" size={44} />
       <span className="listening-text">
-        <b>Waiting for your payment</b>
+        <b>{t("Waiting for your payment")}</b>
         <span key={i} className="listening-line">
           {lines[i]}
         </span>
       </span>
-      <span className="listening-time num" aria-label={`Watching for ${secs} seconds`}>
+      <span className="listening-time num" aria-label={t("Watching for {secs} seconds", { secs })}>
         {mmss(secs)}
       </span>
     </div>
@@ -69,7 +70,7 @@ export type Stage = { label: string; state: "done" | "now" | "next"; note?: stri
 /** The steps of a payment, so the customer sees what's done and what's next. */
 export function Timeline({ stages }: { stages: Stage[] }) {
   return (
-    <ol className="timeline" aria-label="Payment steps">
+    <ol className="timeline" aria-label={t("Payment steps")}>
       {stages.map((s) => (
         <li key={s.label} className={`tl-${s.state}`} aria-current={s.state === "now" ? "step" : undefined}>
           <span className="tl-dot" aria-hidden="true" />

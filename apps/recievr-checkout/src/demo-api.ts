@@ -189,7 +189,7 @@ export function demoApi(sessionId: string, opts: { testMode?: boolean } = {}): C
       if (paid) return { id, outcome: "complete", escalated: false, title: "This payment is complete", body: `${session.merchantName} has it. Your receipt is on this page.` };
       if (r.askPerson || r.category === "other" || r.category === "wrong_amount")
         return { id, outcome: "needs_person", escalated: true, title: "A person will look at this", body: `We've passed it to our team. They check it against the network and work it out with ${session.merchantName}.` };
-      if (r.txHash) return { id, outcome: "not_yet_visible", escalated: false, title: "We can't see that transaction yet", body: "If you just sent it, give it a minute and check again. Make sure it was sent on the network you chose." };
+      if (r.txHash) return { id, outcome: "not_yet_visible", escalated: false, title: "We can't see that transaction yet", body: "If you just sent it, give it a minute and check again. Make sure it was sent." };
       return { id, outcome: "status", escalated: false, title: "We're still waiting for your payment", body: "Nothing has arrived at this checkout's address yet. If you've sent it, add the transaction ID so we can check it now." };
     },
 

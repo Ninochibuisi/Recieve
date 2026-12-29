@@ -4,6 +4,7 @@
  * Each check shows its state; the pay button is enabled only when all pass,
  * and says why when it isn't. Every failure offers a way forward.
  */
+import { T, t } from "../i18n";
 import { CHAINS } from "@recievr/core/catalog";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { QuoteView } from "../api";
@@ -67,7 +68,7 @@ export function WalletPanel({
 
   const doConnect = async (w: (typeof wallets)[number]) => {
     const ok = await connect(w);
-    if (ok) notify("success", `${w.info.name} connected`);
+    if (ok) notify("success", t("{name} connected", { name: w.info.name }));
   };
 
   const refreshBalance = useCallback(async () => {
@@ -80,7 +81,7 @@ export function WalletPanel({
     } catch {
       setBalance(null);
       setBalanceState("pending");
-      notify("warn", "Couldn't read your balance", "You can still pay; your wallet will check it.");
+      notify("warn", t("Couldn't read your balance"), t("You can still pay; your wallet will check it."));
     }
   }, [conn, onRightNetwork, quote.option.address, need, notify]);
 
@@ -93,9 +94,9 @@ export function WalletPanel({
     setSwitching(true);
     try {
       await conn.wallet.provider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: target }] });
-      notify("success", `Switched to ${networkName}`);
+      notify("success", t("Switched to {networkName}", { networkName }));
     } catch (err) {
-      notify("warn", "Network not switched", walletErrorMessage(err).message);
+      notify("warn", t("Network not switched"), walletErrorMessage(err).message);
     } finally {
       setSwitching(false);
     }
@@ -107,7 +108,7 @@ export function WalletPanel({
     const sorted = wallets.slice().sort((a, b) => Number(b.info.rdns === last) - Number(a.info.rdns === last));
     return (
       <div className="wallet-panel">
-        <div className="panel-title">Choose your wallet</div>
+        <div className="panel-title">{t("Choose your wallet")}</div>
         {state.status === "error" && (
           <div className="notice warn" role="alert">
             {state.message}
@@ -120,11 +121,9 @@ export function WalletPanel({
                 <button className="wallet-row" onClick={() => doConnect(w)} disabled={connecting !== null}>
                   {w.info.icon ? <img className="wallet-icon" src={w.info.icon} alt="" /> : <span className="wallet-icon blank" />}
                   <span className="wallet-name">{w.info.name}</span>
-                  {w.info.rdns === last && <span className="tag">Last used</span>}
+                  {w.info.rdns === last && <span className="tag">{t("Last used")}</span>}
                   {connecting === w.info.uuid ? (
-                    <span className="wallet-wait">
-                      <span className="btn-spinner dark" aria-hidden="true" /> Check your wallet
-                    </span>
+                    <span className="wallet-wait"><T k="{spinner} Check your wallet" v={{ spinner: <span className="btn-spinner dark" aria-hidden="true" /> }} /></span>
                   ) : (
                     <Chevron />
                   )}
@@ -133,17 +132,15 @@ export function WalletPanel({
             ))}
           </ul>
         ) : searching ? (
-          <div className="sk sk-row" aria-label="Looking for wallets" />
+          <div className="sk sk-row" aria-label={t("Looking for wallets")} />
         ) : (
           <div className="empty-wallet">
-            <b>No wallet found in this browser</b>
-            <p className="small muted">Install a wallet extension, or open this page in your wallet app's browser. You can also pay from any wallet or exchange by sending to an address.</p>
-            <button className="btn btn-soft btn-block" onClick={onUseAddress}>
-              Send to an address instead
-            </button>
+            <b>{t("No wallet found in this browser")}</b>
+            <p className="small muted">{t("Install a wallet extension, or open this page in your wallet app's browser. You can also pay from any wallet or exchange by sending to an address.")}</p>
+            <button className="btn btn-soft btn-block" onClick={onUseAddress}>{t("Send to an address instead")}</button>
           </div>
         )}
-        <p className="small muted">Connecting only shares your address. Nothing moves until you approve the payment in your wallet.</p>
+        <p className="small muted">{t("Connecting only shares your address. Nothing moves until you approve the payment in your wallet.")}</p>
       </div>
     );
   }
@@ -153,7 +150,7 @@ export function WalletPanel({
   const balanceCheck: Check = onRightNetwork ? balanceState : "pending";
   const ready = networkCheck === "ok" && balanceCheck === "ok";
   const btnState: ButtonState = stage === "sent" ? "done" : stage === "approving" ? "busy" : "idle";
-  const why = !onRightNetwork ? `Switch to ${networkName} to continue` : balanceCheck === "pending" ? "Checking your balance..." : balanceCheck === "fail" ? `Not enough ${quote.option.symbol}` : null;
+  const why = !onRightNetwork ? t("Switch to {networkName} to continue", { networkName }) : balanceCheck === "pending" ? t("Checking your balance...") : balanceCheck === "fail" ? t("Not enough {symbol}", { symbol: quote.option.symbol }) : null;
 
   return (
     <div className="wallet-panel">
@@ -163,19 +160,17 @@ export function WalletPanel({
           <div className="wallet-name">{conn.wallet.info.name}</div>
           <div className="mono small muted">{shortAccount(conn.account)}</div>
         </div>
-        <button className="link-btn" onClick={disconnect} disabled={stage !== "idle"}>
-          Change
-        </button>
+        <button className="link-btn" onClick={disconnect} disabled={stage !== "idle"}>{t("Change")}</button>
       </div>
 
       <ul className="checks">
         <li className={networkCheck}>
           <CheckDot state={networkCheck} />
-          <span className="check-text">{onRightNetwork ? `On ${networkName}` : `Your wallet is on ${currentNetwork ?? "another network"}`}</span>
+          <span className="check-text">{onRightNetwork ? t("On {networkName}", { networkName }) : t("Your wallet is on {network}", { network: currentNetwork ?? t("another network") })}</span>
           {!onRightNetwork && (
             <button className="btn btn-soft check-btn" onClick={switchNetwork} disabled={switching}>
               {switching && <span className="btn-spinner dark" aria-hidden="true" />}
-              {switching ? "Check your wallet" : `Switch to ${networkName}`}
+              {switching ? t("Check your wallet") : t("Switch to {networkName}", { networkName })}
             </button>
           )}
         </li>
@@ -183,33 +178,20 @@ export function WalletPanel({
           <CheckDot state={balanceCheck} />
           <span className="check-text">
             {!onRightNetwork
-              ? "Balance checked after switching"
+              ? t("Balance checked after switching")
               : balanceCheck === "pending"
-                ? "Checking your balance..."
-                : `You have ${formatBalance(balance ?? 0n, quote.option.decimals)} ${quote.option.symbol}`}
+                ? t("Checking your balance...")
+                : t("You have {amount} {symbol}", { amount: formatBalance(balance ?? 0n, quote.option.decimals), symbol: quote.option.symbol })}
           </span>
         </li>
       </ul>
 
       {balanceCheck === "fail" && (
-        <div className="notice warn">
-          This payment needs {pay} {quote.option.symbol}
-          {quote.option.address === "native" ? " plus a small network fee" : ""}.{" "}
-          <button className="inline-link" onClick={onOtherToken}>
-            Pay with another token
-          </button>{" "}
-          or{" "}
-          <button className="inline-link" onClick={onUseAddress}>
-            send from another wallet
-          </button>
-          .
-        </div>
+        <div className="notice warn"><T k="This payment needs {pay} {symbol}{fee}. {token} or {wallet}." v={{ pay, symbol: quote.option.symbol, fee: quote.option.address === "native" ? t(" plus a small network fee") : "", token: <button className="inline-link" onClick={onOtherToken}>{t("Pay with another token")}</button>, wallet: <button className="inline-link" onClick={onUseAddress}>{t("send from another wallet")}</button> }} /></div>
       )}
 
       <div className="dock">
-        <PayButton onClick={() => onPay(conn)} state={btnState} busyLabel={`Approve in ${conn.wallet.info.name}...`} doneLabel="Sent" disabled={disabled || !ready}>
-          Confirm and pay
-        </PayButton>
+        <PayButton onClick={() => onPay(conn)} state={btnState} busyLabel={t("Approve in {name}...", { name: conn.wallet.info.name })} doneLabel={t("Sent")} disabled={disabled || !ready}>{t("Confirm and pay")}</PayButton>
         {why && stage === "idle" && <p className="why">{why}</p>}
       </div>
     </div>
