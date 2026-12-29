@@ -53,3 +53,7 @@ Code: `askNextPart` in `packages/recievr-engine/src/engine.ts`; tests in `packag
 ## Approximate local price
 
 The checkout shows about what the price is in the customer's own currency, from the European Central Bank's daily rates. See `RECIEVR_LOCAL_PRICES` in the developer guide. Shown only, never charged. Code: `services/recievr-api/src/local-prices.ts`.
+
+## Saving a business's record
+
+A business's settings, keys, payout addresses, links and plans are one record. Never write it whole with `putMerchant` after reading it: another change may have landed in between, and it would be undone. Use the engine's `save(before, after)`, which applies only what changed, inside the database's lock. `services/recievr-api/test/merchant-race.test.ts` proves it on two servers.

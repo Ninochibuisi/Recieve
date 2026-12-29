@@ -109,3 +109,17 @@ test("the parts must be a sensible split of one invoice, and nothing sealed is s
   await w.engine.setLinkActive(w.reg.merchant.id, l.id, false);
   await assert.rejects(ask(w, l.id), /turn this invoice on/);
 });
+
+test("links opened, asked for and changed at the same moment never undo each other", async () => {
+  const w = await world(fresh());
+  const id = w.reg.merchant.id;
+  const [a, b, c] = [await make(w), await make(w, { reference: "INV-8" }), await make(w, { reference: "INV-9" })];
+  const urls = await Promise.all([a, b, c].map((l, i) => w.engine.openLink(l.id, `7.7.7.${i}`)));
+  // Every link still knows the checkout it opened: opening again gives the same one back.
+  for (const [i, l] of [a, b, c].entries()) assert.equal((await w.engine.openLink(l.id, `8.8.8.${i}`)).checkout_url, urls[i]!.checkout_url, l.reference);
+  await pay(w, await open(w, a.id));
+  await Promise.all([ask(w, a.id), w.engine.openLink(b.id, "7.7.7.9"), w.engine.setLinkActive(id, c.id, false), make(w, { reference: "INV-10" })]);
+  assert.deepEqual(await states(w, a.id), ["paid", "due", "later"]);
+  assert.equal((await shown(w, c.id)).active, false);
+  assert.equal((await w.engine.links(id)).length, 4);
+});

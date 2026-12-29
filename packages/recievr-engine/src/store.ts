@@ -43,7 +43,10 @@ export class ConflictError extends Error {
 }
 
 export interface EngineStore {
+  /** Writes the whole record: for a new one. To change one, use updateMerchant, or another change can be lost. */
   putMerchant(m: Merchant): Promise<void>;
+  /** Reads the record as it stands, changes it and saves it, with nothing in between. Returns what was saved. */
+  updateMerchant(id: string, change: (now: Merchant) => Merchant): Promise<Merchant>;
   getMerchant(id: string): Promise<Merchant | null>;
   listMerchants(): Promise<Merchant[]>;
   merchantByKeyId(keyId: string): Promise<Merchant | null>;
@@ -152,6 +155,13 @@ export class MemoryStore implements EngineStore {
     for (const [k, id] of this.keyIndex) if (id === m.id) this.keyIndex.delete(k);
     this.merchants.set(m.id, encode(m));
     this.keyIndex.set(m.apiKey.keyId, m.id);
+  }
+  async updateMerchant(id: string, change: (now: Merchant) => Merchant) {
+    const t = this.merchants.get(id);
+    if (!t) throw new Error("no such merchant");
+    const next = change(decode<Merchant>(t));
+    await this.putMerchant(next);
+    return next;
   }
   async getMerchant(id: string) {
     const t = this.merchants.get(id);
@@ -420,6 +430,15 @@ export class SqlStore implements EngineStore {
 
   async putMerchant(m: Merchant) {
     await this.db.query(`insert into recievr_merchants (id, key_id, data) values ($1, $2, $3::jsonb) on conflict (id) do update set key_id = excluded.key_id, data = excluded.data`, [m.id, m.apiKey.keyId, this.box(m, `merchant:${m.id}:${m.apiKey.keyId}`)]);
+  }
+  async updateMerchant(id: string, change: (now: Merchant) => Merchant) {
+    return this.db.transaction(async (tx) => {
+      const row = (await tx.query<{ key_id: string; data: string }>(`select key_id, data::text as data from recievr_merchants where id = $1 for update`, [id])).rows[0];
+      if (!row) throw new Error("no such merchant");
+      const next = change(this.unbox<Merchant>(row.data, `merchant:${id}:${row.key_id}`));
+      await tx.query(`update recievr_merchants set key_id = $2, data = $3::jsonb where id = $1`, [id, next.apiKey.keyId, this.box(next, `merchant:${id}:${next.apiKey.keyId}`)]);
+      return next;
+    });
   }
   async getMerchant(id: string) {
     const r = await this.db.query<{ key_id: string; data: unknown }>(`select key_id, data::text as data from recievr_merchants where id = $1`, [id]);

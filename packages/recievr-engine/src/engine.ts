@@ -11,6 +11,7 @@
  * set by another component. State lives in memory here; the API service
  * swaps in a database behind the same shape.
  */
+import { mergeMerchant } from "./merge.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   CHAINS,
@@ -901,7 +902,7 @@ export class RecievrEngine {
     const m = await this.store.getMerchant(merchantId);
     if (!m) throw new EngineError("NOT_FOUND", "no such project");
     const key = issueApiKey("secret", this.cfg.livemode ? "live" : "test", this.cfg.pepper);
-    await this.store.putMerchant({ ...m, apiKey: { keyId: key.keyId, hash: key.hash, revokedAt: null } });
+    await this.save(m, { ...m, apiKey: { keyId: key.keyId, hash: key.hash, revokedAt: null } });
     return key.plaintext;
   }
 
@@ -926,7 +927,7 @@ export class RecievrEngine {
     if (live.length >= 20) throw new EngineError("INVALID_REQUEST", "a project can have at most 20 restricted keys; revoke one first");
     const issued = issueRestrictedKey(m.id, this.cfg.livemode ? "live" : "test", this.cfg.pepper);
     const now = this.ports.clock.now();
-    await this.store.putMerchant({ ...m, restrictedKeys: [...(m.restrictedKeys ?? []), { keyId: issued.keyId, hash: issued.hash, label, scopes, createdAt: now, revokedAt: null }] });
+    await this.save(m, { ...m, restrictedKeys: [...(m.restrictedKeys ?? []), { keyId: issued.keyId, hash: issued.hash, label, scopes, createdAt: now, revokedAt: null }] });
     await this.notify(m, "project.api_key_created", { key_id: issued.keyId, label, scopes });
     return { key: issued.plaintext, key_id: issued.keyId, scopes };
   }
@@ -937,7 +938,7 @@ export class RecievrEngine {
     if (!k) throw new EngineError("NOT_FOUND", "no such key");
     if (k.revokedAt) return;
     const now = this.ports.clock.now();
-    await this.store.putMerchant({ ...m, restrictedKeys: (m.restrictedKeys ?? []).map((x) => (x.keyId === keyId ? { ...x, revokedAt: now } : x)) });
+    await this.save(m, { ...m, restrictedKeys: (m.restrictedKeys ?? []).map((x) => (x.keyId === keyId ? { ...x, revokedAt: now } : x)) });
     await this.notify(m, "project.api_key_revoked", { key_id: keyId, label: k.label });
   }
 
@@ -981,7 +982,7 @@ export class RecievrEngine {
   async rotateWebhookSecret(merchantId: string): Promise<string> {
     const m = await this.merchant(merchantId);
     const secret = newWebhookSecret();
-    await this.store.putMerchant({ ...m, webhookSecrets: [secret, ...m.webhookSecrets].slice(0, 2), webhookSecretChangedAt: this.ports.clock.now() });
+    await this.save(m, { ...m, webhookSecrets: [secret, ...m.webhookSecrets].slice(0, 2), webhookSecretChangedAt: this.ports.clock.now() });
     return secret;
   }
 
@@ -994,7 +995,7 @@ export class RecievrEngine {
     const next: Merchant = { ...m };
     if (picked.length === SUBSCRIBABLE_EVENTS.length) delete next.webhookEvents;
     else next.webhookEvents = SUBSCRIBABLE_EVENTS.filter((t) => picked.includes(t));
-    await this.store.putMerchant(next);
+    await this.save(m, next);
     return next;
   }
 
@@ -1020,7 +1021,7 @@ export class RecievrEngine {
     const next: Merchant = { ...m };
     if (paused) next.pausedAt = this.ports.clock.now();
     else delete next.pausedAt;
-    await this.store.putMerchant(next);
+    await this.save(m, next);
     return next;
   }
 
@@ -1066,7 +1067,7 @@ export class RecievrEngine {
       if (origins.length === 0 || origins.some((o) => o === null)) throw new EngineError("INVALID_REQUEST", "allowed origins must be exact https origins");
       next.allowedOrigins = origins as string[];
     }
-    await this.store.putMerchant(next);
+    await this.save(m, next);
     return next;
   }
 
@@ -1082,7 +1083,7 @@ export class RecievrEngine {
     if (issues.includes("same_as_current")) throw new EngineError("INVALID_REQUEST", "that's already the settlement address");
     if (issues.includes("lookalike_of_known")) throw new EngineError("INVALID_REQUEST", "that address looks like the current one but isn't; this is how address poisoning works, so it's refused");
     const next: Merchant = { ...m, settlement: { ...m.settlement, address: normalizeAddress(m.settlement.chain, address), confirmedAt: this.confirmedAt(this.ports.clock.now()) } };
-    await this.store.putMerchant(next);
+    await this.save(m, next);
     // Told at once, before any money can reach the new address: if this wasn't them, they have a day to act.
     await this.notify(next, "project.payout_address_changed", { chain: next.settlement.chain, previous_address: m.settlement.address, new_address: next.settlement.address, usable_from: settlementUnlocksAt(next.settlement).toISOString() });
     return next;
@@ -1281,6 +1282,14 @@ export class RecievrEngine {
     if (!r.allowed) throw new EngineError("RATE_LIMITED", "too many requests", r.retryAfterMs);
   }
 
+  /** Saves what changed between `before` and `after`, and nothing else, onto the record as it stands. */
+  private save(before: Merchant, after: Merchant, check?: (now: Merchant) => void): Promise<Merchant> {
+    return this.store.updateMerchant(before.id, (now) => {
+      check?.(now);
+      return mergeMerchant(now, before, after);
+    });
+  }
+
   /* ---------- sessions ---------- */
 
   /** The launch limits (see EngineConfig). Counted from the project's own checkouts, so every server agrees. */
@@ -1359,7 +1368,7 @@ export class RecievrEngine {
       const next: Merchant = { ...m };
       if (limits) next.limits = { ...(limits.perCheckoutCents !== undefined ? { perCheckoutCents: limits.perCheckoutCents } : {}), ...(limits.monthlyCents !== undefined ? { monthlyCents: limits.monthlyCents } : {}), group };
       else delete next.limits;
-      await this.store.putMerchant(next);
+      await this.save(m, next);
     }
   }
 
@@ -1399,8 +1408,7 @@ export class RecievrEngine {
 
     if (this.ports.vaults && m.vault === undefined) {
       // A company from before per-company wallets gets its own now.
-      m = { ...m, vault: await this.ports.vaults.next() };
-      await this.store.putMerchant(m);
+      m = await this.save(m, { ...m, vault: await this.ports.vaults.next() });
     }
     const now = this.ports.clock.now();
     const id = this.ports.random.id("sess");
@@ -1507,7 +1515,7 @@ export class RecievrEngine {
       createdAt: now,
       opened: 0,
     };
-    await this.store.putMerchant({ ...m, links: [link, ...(m.links ?? [])].slice(0, LINK_LIMITS.kept) });
+    await this.save(m, { ...m, links: [link, ...(m.links ?? [])].slice(0, LINK_LIMITS.kept) });
     await this.store.putIdempotency(`link:${link.id}`, { fingerprint: m.id, response: null });
     return this.shownLink(link);
   }
@@ -1557,7 +1565,12 @@ export class RecievrEngine {
         // Kept only while there's another part to send.
         ...(to && i + 2 < link.parts.length ? { partsTo: to } : {}),
       };
-      await this.store.putMerchant({ ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? saved : l)) });
+      await this.save(m, { ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? saved : l)) }, (now) => {
+        // Another server may have asked while this one was looking: the customer gets one email, not two.
+        const cur = (now.links ?? []).find((l) => l.id === linkId);
+        if (cur?.parts?.[i + 1]?.askedAt) throw refuse("this part has just been asked for");
+        if (!cur?.active) throw refuse("turn this invoice on first");
+      });
       return { link: await this.shownLink(saved), ...(to ? { to } : {}) };
     });
   }
@@ -1627,7 +1640,7 @@ export class RecievrEngine {
       invoices: [],
       ...(input.maxInvoices ? { maxInvoices: input.maxInvoices } : {}),
     };
-    await this.store.putMerchant({ ...m, plans: [plan, ...(m.plans ?? [])].slice(0, PLAN_LIMITS.perProject * 2) });
+    await this.save(m, { ...m, plans: [plan, ...(m.plans ?? [])].slice(0, PLAN_LIMITS.perProject * 2) });
     return plan;
   }
 
@@ -1644,7 +1657,7 @@ export class RecievrEngine {
     const plan = (m.plans ?? []).find((x) => x.id === planId);
     if (!plan) throw new EngineError("NOT_FOUND", "no such plan");
     const next = { ...plan, active: false };
-    await this.store.putMerchant({ ...m, plans: (m.plans ?? []).map((x) => (x.id === planId ? next : x)) });
+    await this.save(m, { ...m, plans: (m.plans ?? []).map((x) => (x.id === planId ? next : x)) });
     return next;
   }
 
@@ -1705,8 +1718,7 @@ export class RecievrEngine {
           plans.push({ ...plan, invoices });
         }
         if (events.length) {
-          m = { ...m, plans };
-          await this.store.putMerchant(m);
+          m = await this.save(m, { ...m, plans });
           for (const e of events) await this.notify(m, e.type, e.data);
         }
 
@@ -1752,8 +1764,7 @@ export class RecievrEngine {
           // Read again: the plan may have been stopped while its invoice was made, and that must stick.
           const cur = (fresh.plans ?? []).find((x) => x.id === plan.id) ?? plan;
           const updated: BillingPlan = { ...cur, issued: number, nextAt, invoices: [invoice, ...cur.invoices].slice(0, PLAN_LIMITS.kept), active: cur.active && !done };
-          m = { ...fresh, plans: (fresh.plans ?? []).map((x) => (x.id === plan.id ? updated : x)) };
-          await this.store.putMerchant(m);
+          m = await this.save(fresh, { ...fresh, plans: (fresh.plans ?? []).map((x) => (x.id === plan.id ? updated : x)) });
           await this.notify(m, "billing.invoice_sent", planEvent(updated, invoice));
           run.issued.push({ merchant: m, plan: updated, link, invoice });
         }
@@ -1829,7 +1840,7 @@ export class RecievrEngine {
       const r = await fn(m, link, link.bill);
       if (!r) return null;
       const merchant: Merchant = { ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? { ...l, bill: r.next } : l)) };
-      await this.store.putMerchant(merchant);
+      await this.save(m, merchant);
       return { ...r, merchant };
     });
   }
@@ -1864,7 +1875,7 @@ export class RecievrEngine {
       const live = (m.incomeShares ?? []).filter((x) => x.expiresAt > now);
       if (live.length >= INCOME_LIMITS.shares) throw new EngineError("INVALID_REQUEST", `up to ${INCOME_LIMITS.shares} can be shared at once; turn one off first`);
       const share: IncomeShare = { id: this.ports.random.id(this.cfg.livemode ? "inc" : "inct"), label, months: input.months, createdAt: now, expiresAt: new Date(now.getTime() + input.days * DAY_MS), secret: randomBytes(24).toString("base64url") };
-      await this.store.putMerchant({ ...m, incomeShares: [share, ...live] });
+      await this.save(m, { ...m, incomeShares: [share, ...live] });
       return this.incomeView(m.id, share);
     });
   }
@@ -1878,7 +1889,7 @@ export class RecievrEngine {
     await this.oneAtATime(`income:${merchantId}`, async () => {
       const m = await this.merchant(merchantId);
       if (!(m.incomeShares ?? []).some((x) => x.id === shareId)) throw new EngineError("NOT_FOUND", "nothing shared under this id");
-      await this.store.putMerchant({ ...m, incomeShares: (m.incomeShares ?? []).filter((x) => x.id !== shareId) });
+      await this.save(m, { ...m, incomeShares: (m.incomeShares ?? []).filter((x) => x.id !== shareId) });
     });
   }
 
@@ -2009,7 +2020,7 @@ export class RecievrEngine {
     const link = (m.links ?? []).find((l) => l.id === linkId);
     if (!link) throw new EngineError("NOT_FOUND", "no such link");
     const next = { ...link, active };
-    await this.store.putMerchant({ ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? next : l)) });
+    await this.save(m, { ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? next : l)) });
     return this.shownLink(next);
   }
 
@@ -2055,7 +2066,7 @@ export class RecievrEngine {
         paid = done;
         if (done >= cur.maxPayments) {
           // Keep the count the dashboard shows, then say no.
-          if (cur.paid !== done) await this.store.putMerchant({ ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? { ...cur, paid: done, tracked: keep } : l)) });
+          if (cur.paid !== done) await this.save(m, { ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? { ...cur, paid: done, tracked: keep } : l)) });
           throw new EngineError("SESSION_CLOSED", "this link has reached its limit");
         }
         if (keep.length >= cur.maxPayments) throw new EngineError("RATE_LIMITED", "every place is being paid for right now");
@@ -2070,7 +2081,7 @@ export class RecievrEngine {
         ...(cur.parts ? { parts: cur.parts.map((p, i) => (i === partNo ? { ...p, tried: [...(p.tried ?? []), s.id].slice(-100) } : p)) } : {}),
         ...(cur.maxPayments ? { tracked: [...(tracked ?? []), s.id], paid } : {}),
       };
-      await this.store.putMerchant({ ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? next : l)) });
+      await this.save(m, { ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? next : l)) });
       return { checkout_url: this.sessionReply(s, tok.token).checkout_url };
     });
   }
@@ -2347,7 +2358,7 @@ export class RecievrEngine {
     if (issues.includes("lookalike_of_known")) throw new EngineError("INVALID_REQUEST", "that address looks like one you already use but isn't the same. Copy it again from your wallet");
     const now = this.ports.clock.now();
     const set: SettlementAddress = { chain, token: NATIVE, address: normalizeAddress(chain, next), confirmedAt: now };
-    await this.store.putMerchant({ ...m, coinPayouts: { ...(m.coinPayouts ?? {}), [chain]: set } });
+    await this.save(m, { ...m, coinPayouts: { ...(m.coinPayouts ?? {}), [chain]: set } });
     await this.notify(m, "project.payout_address_changed", { chain, ...(current ? { previous_address: current.address } : {}), new_address: set.address, usable_from: settlementUnlocksAt(set).toISOString() });
     return set;
   }
@@ -2382,7 +2393,7 @@ export class RecievrEngine {
     }
     if (!changed.length) throw new EngineError("INVALID_REQUEST", "that's already your address there");
     const saved: Merchant = { ...m, networkPayouts: payouts };
-    await this.store.putMerchant(saved);
+    await this.save(m, saved);
     for (const { set, previous } of changed) {
       await this.notify(saved, "project.payout_address_changed", { chain: set.chain, ...(previous ? { previous_address: previous } : {}), new_address: set.address, usable_from: settlementUnlocksAt(set).toISOString() });
     }
@@ -2395,7 +2406,7 @@ export class RecievrEngine {
     if (!m.networkPayouts?.[chain]) throw new EngineError("NOT_FOUND", "there's no payout address on this network");
     const { [chain]: _gone, ...rest } = m.networkPayouts;
     const saved: Merchant = { ...m, networkPayouts: rest };
-    await this.store.putMerchant(saved);
+    await this.save(m, saved);
     return saved;
   }
 
@@ -3622,7 +3633,7 @@ export class RecievrEngine {
     if (isDelivered(r.status)) {
       // Read again so a change made while the test was on its way isn't overwritten, and only mark the address that was tested.
       const fresh = await this.merchant(merchantId);
-      if (fresh.webhookUrl === m.webhookUrl) await this.store.putMerchant({ ...fresh, webhookCheckedAt: now });
+      if (fresh.webhookUrl === m.webhookUrl) await this.save(fresh, { ...fresh, webhookCheckedAt: now });
     }
     return { delivered: isDelivered(r.status), status: r.status, error: r.error, eventId: event.id, ms: Date.now() - started };
   }
