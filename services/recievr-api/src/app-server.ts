@@ -806,6 +806,23 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     ...l,
     url: `${(deps.publicUrl ?? "").replace(/[/]+$/, "")}/l/${l.id}`,
   });
+  const invoiceMail = (m: { name: string; domain: string }, l: PaymentLink, to: string) => {
+    const n = (l.parts ?? []).filter((p) => p.askedAt).length;
+    const part = l.parts?.[n - 1];
+    return {
+      to,
+      merchantName: m.name,
+      domain: m.domain,
+      label: l.label,
+      reference: l.reference,
+      totalCents: l.amountCents,
+      ...(l.items ? { items: l.items } : {}),
+      url: linkView(l).url,
+      ...(l.bill && !l.bill.ended ? { dueAt: l.bill.dueAt } : {}),
+      ...(l.expiresAt ? { expiresAt: l.expiresAt } : {}),
+      ...(l.parts && part ? { part: { number: n, of: l.parts.length, label: part.label, amountCents: part.amountCents } } : {}),
+    };
+  };
   app.get("/app/api/orgs/:org/projects/:id/links", { schema: projParams }, async (req) => {
     const g = await project(req, "view");
     return { links: (await deps.engine.links(g.merchant.id)).map(linkView) };
@@ -827,6 +844,8 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
             expiresAt: { type: "string", format: "date-time", maxLength: 40 },
             maxPayments: { type: "integer", minimum: 1, maximum: 500 },
             sendTo: EMAIL,
+            // An invoice only: paid in these parts, in order. Later parts go out when the business asks for them.
+            parts: { type: "array", minItems: 2, maxItems: 6, items: obj({ label: { type: "string", minLength: 1, maxLength: 120 }, amountCents: CENTS }, ["label", "amountCents"]) },
             // With sendTo: remind them by email around this date until it's paid.
             dueAt: { type: "string", format: "date-time", maxLength: 40 },
           },
@@ -836,7 +855,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     },
     async (req, reply) => {
       const g = await project(req, "projects.develop");
-      const b = req.body as { amountCents?: number; label: string; reference?: string; once?: boolean; custom?: { minCents: number; maxCents: number }; items?: LinkItem[]; expiresAt?: string; maxPayments?: number; sendTo?: string; dueAt?: string };
+      const b = req.body as { amountCents?: number; label: string; reference?: string; once?: boolean; custom?: { minCents: number; maxCents: number }; items?: LinkItem[]; expiresAt?: string; maxPayments?: number; sendTo?: string; dueAt?: string; parts?: { label: string; amountCents: number }[] };
       if (b.sendTo && !b.once) return reply.code(400).send({ error: { code: "INVALID_REQUEST", message: "Only an invoice can be emailed." } });
       const l = await deps.engine.createLink(g.merchant.id, {
         label: b.label,
@@ -847,13 +866,14 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
         ...(b.items?.length ? { items: b.items } : {}),
         ...(b.expiresAt ? { expiresAt: new Date(b.expiresAt) } : {}),
         ...(b.maxPayments ? { maxPayments: b.maxPayments } : {}),
+        ...(b.parts ? { parts: b.parts, ...(b.sendTo ? { partsTo: b.sendTo } : {}) } : {}),
         ...(b.sendTo && b.dueAt ? { bill: { to: b.sendTo, dueAt: new Date(b.dueAt) } } : {}),
       });
       await audit(req, g.account.id, g.org.id, b.once ? "invoice made" : "payment link made", `${g.merchant.id} ${l.id}`);
       const view = linkView(l);
       let emailed: { sent: boolean; error?: string } | undefined;
       if (b.sendTo) {
-        emailed = await A.mailInvoice(g.org.id, { to: b.sendTo, merchantName: g.merchant.name, domain: g.merchant.domain, label: l.label, reference: l.reference, totalCents: l.amountCents, ...(l.items ? { items: l.items } : {}), url: view.url, ...(l.bill ? { dueAt: l.bill.dueAt } : {}), ...(l.expiresAt ? { expiresAt: l.expiresAt } : {}) });
+        emailed = await A.mailInvoice(g.org.id, invoiceMail(g.merchant, l, b.sendTo));
         if (emailed.sent) await audit(req, g.account.id, g.org.id, "invoice emailed", `${g.merchant.id} ${l.id}`);
       }
       return reply.code(201).send({ link: view, ...(emailed ? { emailed } : {}) });
@@ -865,6 +885,19 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     await audit(req, g.account.id, g.org.id, "invoice reminders stopped", `${g.merchant.id} ${l.id}`);
     return { link: linkView(l) };
   });
+  // The next part of an invoice: refused until the part before it is paid, so a balance never goes out early.
+  app.post(
+    "/app/api/orgs/:org/projects/:id/links/:link/next-part",
+    { schema: { params: obj({ org: ID, id: ID, link: ID }, ["org", "id", "link"]), body: obj({ sendTo: EMAIL, dueAt: { type: "string", format: "date-time", maxLength: 40 } }, []) } },
+    async (req) => {
+      const g = await project(req, "projects.develop");
+      const b = req.body as { sendTo?: string; dueAt?: string };
+      const { link: l, to } = await deps.engine.askNextPart(g.merchant.id, (req.params as { link: string }).link, { ...(b.sendTo ? { to: b.sendTo } : {}), ...(b.dueAt ? { dueAt: new Date(b.dueAt) } : {}) });
+      await audit(req, g.account.id, g.org.id, "next part of an invoice asked for", `${g.merchant.id} ${l.id}`);
+      const emailed = to ? await A.mailInvoice(g.org.id, invoiceMail(g.merchant, l, to)) : undefined;
+      return { link: linkView(l), ...(emailed ? { emailed } : {}) };
+    },
+  );
   /* ----- billing plans: an invoice emailed every week or month ----- */
   app.get("/app/api/orgs/:org/projects/:id/plans", { schema: projParams }, async (req) => {
     const g = await project(req, "view");

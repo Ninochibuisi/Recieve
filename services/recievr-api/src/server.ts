@@ -378,7 +378,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   const host = new URL(deps.checkoutOrigin).host;
   const linkProblem = (e: unknown) =>
     e instanceof EngineError && e.code === "SESSION_CLOSED"
-      ? /limit/.test(e.message) ? "This link has sold out." : "This invoice is already paid."
+      ? /limit/.test(e.message) ? "This link has sold out." : /this part/.test(e.message) ? "This part is paid, thank you. The business will ask for the next part when it's due." : "This invoice is already paid."
       : e instanceof EngineError && e.code === "RATE_LIMITED"
         ? /being paid for/.test(e.message) ? "Every place is being paid for right now. Try again in a few minutes." : "Too many tries. Wait a little and open the link again."
         : e instanceof EngineError && /ended/.test(e.message) ? "This payment link has ended. Ask the shop for a new one." : "This payment link isn't active. Ask the shop for a new one.";

@@ -174,6 +174,13 @@ try {
     await shot(page, "8-projects");
   });
 
+  /** Pays whatever a link asks for now, by marking its checkout paid as the engine's own store would hold it. */
+  const payLink = async (id: string) => {
+    const sid = new URL((await h.engine.openLink(id, "9.9.9.9")).checkout_url).searchParams.get("session") as string;
+    const { value, version } = (await h.store.getSession(sid))!;
+    await h.store.saveSession({ ...value, state: "settled" }, version, []);
+  };
+
   await step("a project's own page: how to take a first payment, then the payment itself", async () => {
     await page.locator(".list-row").first().click();
     await page.getByRole("heading", { name: "Finish setting up" }).waitFor();
@@ -256,6 +263,32 @@ try {
     await shot(page, "8e3-link-qr");
     await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
     await shot(page, "8e-payment-links");
+    // an invoice in parts: a deposit now, the balance once it's paid
+    await page.getByRole("button", { name: "New link" }).click();
+    await page.getByRole("radio", { name: "Invoice" }).click();
+    await page.getByLabel("What it's for").fill("Album artwork");
+    await page.getByLabel("Amount, dollars", { exact: true }).fill("400");
+    await page.getByRole("checkbox", { name: /Take it in parts/ }).check();
+    await page.getByLabel("Part 1 amount, dollars").fill("400");
+    await page.getByRole("button", { name: "Make invoice" }).click();
+    await page.getByText("Leave at least $1 for the last part.").waitFor();
+    await page.getByLabel("Part 1 amount, dollars").fill("100");
+    await page.getByText("What's left: $300.00").waitFor();
+    await shot(page, "8e4-invoice-parts");
+    await page.getByRole("button", { name: "Make invoice" }).click();
+    const art = page.locator(".rows li").filter({ hasText: "Album artwork" });
+    await art.getByText(/0 of 2 parts paid · Deposit \$100\.00 to pay/).waitFor();
+    assert.equal(await art.getByRole("button", { name: /Ask for/ }).count(), 0, "the balance can't be asked for before the deposit is paid");
+    const artLink = (await h.engine.links((await h.engine.merchants())[0]!.id)).find((l) => l.label === "Album artwork")!;
+    await payLink(artLink.id);
+    await page.reload();
+    await art.getByRole("button", { name: "Ask for Balance" }).click();
+    await page.getByLabel("Email it to").fill("sam@customer.example");
+    await shot(page, "8e5-ask-balance");
+    await page.getByRole("button", { name: "Ask for $300.00" }).click();
+    await page.getByText("Balance asked for and emailed to sam@customer.example.").waitFor();
+    await art.getByText(/1 of 2 parts paid · Balance \$300\.00 to pay/).waitFor();
+    await shot(page, "8e6-parts-list");
     // a billing plan: a monthly invoice emailed to one customer
     await page.getByRole("button", { name: "New plan" }).click();
     await page.getByRole("button", { name: "Make plan" }).click();
@@ -421,7 +454,7 @@ try {
     await side("Payouts");
     await page.getByRole("heading", { name: "Statements" }).waitFor();
     const month = page.locator("tbody tr").first();
-    assert.match(await month.innerText(), /\$80\.80/, "the paid checkout is on this month's statement");
+    assert.match(await month.innerText(), /\$181\.81/, "the paid checkout is on this month's statement");
     const [file] = await Promise.all([page.waitForEvent("download"), month.getByRole("button", { name: /Download/ }).click()]);
     const csv = await (await import("node:fs/promises")).readFile((await file.path()) as string, "utf8");
     assert.match(csv, /order-3001[\s\S]*"80\.80"[\s\S]*"25\.00"/, "each payment with its refund");

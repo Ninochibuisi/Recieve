@@ -5,7 +5,8 @@
  *                 between a lowest and highest amount (donations, tips). Can end on a date and stop after a
  *                 number of payments (limited stock, tickets).
  *   invoice       paid once, by one customer. A total, or lines that add up to it. Can be emailed to the
- *                 customer from here, and can end on a date.
+ *                 customer from here, and can end on a date. Can be paid in parts: a deposit now, the rest
+ *                 when the business asks for it.
  */
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, cancelled, type PayLink, type Project } from "./api";
@@ -27,9 +28,17 @@ function describe(l: PayLink): string {
   const bits = [l.once ? "Invoice" : "Payment link", `opened ${l.opened} ${l.opened === 1 ? "time" : "times"}`];
   if (l.maxPayments) bits.push(`${l.paid ?? 0} of ${l.maxPayments} paid`);
   if (l.expiresAt) bits.push(new Date(l.expiresAt) > new Date() ? `ends ${new Date(l.expiresAt).toLocaleDateString()}` : "ended");
+  if (l.parts) {
+    const paid = l.parts.filter((p) => p.state === "paid").length;
+    const due = l.parts.find((p) => p.state === "due" || p.state === "paying");
+    bits.push(`${paid} of ${l.parts.length} parts paid`);
+    if (due) bits.push(`${due.label} ${usd(due.amountCents)} ${due.state === "paying" ? "on its way" : "to pay"}`);
+  }
   if (l.bill) {
     const due = new Date(l.bill.dueAt).toLocaleDateString();
-    if (l.bill.ended === "paid") bits.push("paid");
+    if (l.bill.ended === "paid") {
+      if (!l.parts) bits.push("paid");
+    }
     else {
       bits.push(new Date(l.bill.dueAt) > new Date() ? `due ${due}` : `was due ${due}`);
       if (l.bill.ended === "customer") bits.push("customer stopped reminders");
@@ -40,6 +49,9 @@ function describe(l: PayLink): string {
   if (!l.active) bits.push("off");
   return bits.join(" · ");
 }
+
+/** The part to ask for next, once everything asked for so far is paid. */
+const nextPart = (l: PayLink) => (l.parts?.every((p) => p.state === "paid" || p.state === "later") ? l.parts.find((p) => p.state === "later") : undefined);
 
 function price(l: PayLink): string {
   if (l.custom) return `${usd(l.custom.minCents)} to ${usd(l.custom.maxCents)}, customer chooses`;
@@ -54,6 +66,7 @@ export function PaymentLinks({ org, project, canMake }: { org: string; project: 
   const [copied, setCopied] = useState("");
   const [qr, setQr] = useState<PayLink | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [asking, setAsking] = useState<PayLink | null>(null);
   const load = useCallback(() => void api.links(org, project.id).then((r) => setLinks(r.links), (e) => setError(errText(e, "Couldn't load your links."))), [org, project.id]);
   useEffect(load, [load]);
   const toggle = async (l: PayLink) => {
@@ -125,6 +138,11 @@ export function PaymentLinks({ org, project, canMake }: { org: string; project: 
                     </Button>
                   </>
                 ) : null}
+                {canMake && l.active && nextPart(l) ? (
+                  <Button kind="soft" className="btn-sm" onClick={() => (setAsking(l), setNote(null))}>
+                    Ask for {nextPart(l)?.label}
+                  </Button>
+                ) : null}
                 {canMake && l.active && l.bill && !l.bill.ended ? (
                   <Button kind="ghost" className="btn-sm" busy={busy === `r:${l.id}`} onClick={() => void quiet(l)}>
                     Stop reminders
@@ -142,6 +160,19 @@ export function PaymentLinks({ org, project, canMake }: { org: string; project: 
       ) : !making ? (
         <p className="muted small">No links yet. Make one to take a payment without any code: share it in a message, on social media or on a printed QR code.</p>
       ) : null}
+      {asking ? (
+        <AskNext
+          org={org}
+          project={project}
+          link={asking}
+          onClose={() => setAsking(null)}
+          onAsked={(msg) => {
+            setAsking(null);
+            setNote(msg);
+            load();
+          }}
+        />
+      ) : null}
       {qr ? (
         <Dialog title={qr.label} onClose={() => setQr(null)}>
           <div className="stack qr-sheet">
@@ -155,6 +186,51 @@ export function PaymentLinks({ org, project, canMake }: { org: string; project: 
   );
 }
 
+function AskNext({ org, project, link, onClose, onAsked }: { org: string; project: Project; link: PayLink; onClose: () => void; onAsked: (note: string) => void }) {
+  const part = nextPart(link);
+  const [sendTo, setSendTo] = useState(link.partsTo ?? "");
+  const [due, setDue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!part) return null;
+  const ask = async () => {
+    setError(null);
+    const at = due ? new Date(`${due}T23:59:00`) : null;
+    if (at && (Number.isNaN(at.getTime()) || at <= new Date())) return setError("Pick a due date that hasn't passed.");
+    setBusy(true);
+    try {
+      const to = sendTo.trim();
+      const r = await api.askNextPart(org, project.id, link.id, { ...(to ? { sendTo: to } : {}), ...(to && at ? { dueAt: at.toISOString() } : {}) });
+      onAsked(r.emailed ? (r.emailed.sent ? `${part.label} asked for and emailed to ${to}.` : `${part.label} asked for, but not emailed: ${r.emailed.error ?? "share the link instead."}`) : `${part.label} asked for. The invoice's link now takes it: copy the link to send it.`);
+    } catch (e) {
+      setError(errText(e, "Couldn't ask for it."));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog title={`Ask for ${part.label}`} onClose={onClose}>
+      <form
+        className="stack"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void ask();
+        }}
+      >
+        <p>
+          {usd(part.amountCents)} for {link.label}. The customer pays it on the same link as before.
+        </p>
+        <Field label="Email it to" hint="Leave empty to share the link yourself.">{(id, d) => <input id={id} aria-describedby={d} className="input" type="email" autoComplete="off" maxLength={254} value={sendTo} onChange={(e) => setSendTo(e.target.value)} />}</Field>
+        {sendTo.trim() ? <Field label="Due by" hint={link.bill?.ended === "customer" ? "Optional. This customer stopped reminders, so we won't send any." : "Optional. We remind them around this date and stop as soon as it's paid."}>{(id, d) => <input id={id} aria-describedby={d} className="input" type="date" value={due} onChange={(e) => setDue(e.target.value)} />}</Field> : null}
+        <Problem error={error} />
+        <Button kind="ink" type="submit" busy={busy}>
+          Ask for {usd(part.amountCents)}
+        </Button>
+      </form>
+    </Dialog>
+  );
+}
+
 function LinkForm({ org, project, onCancel, onMade }: { org: string; project: Project; onCancel: () => void; onMade: (note: string) => void }) {
   const [once, setOnce] = useState(false);
   const [label, setLabel] = useState("");
@@ -165,6 +241,10 @@ function LinkForm({ org, project, onCancel, onMade }: { org: string; project: Pr
   const [reference, setReference] = useState("");
   const [itemised, setItemised] = useState(false);
   const [lines, setLines] = useState<Line[]>([blankLine()]);
+  const [split, setSplit] = useState(false);
+  // Every part but the last, which is whatever is left, so the parts always add up.
+  const [parts, setParts] = useState<{ label: string; amount: string }[]>([{ label: "Deposit", amount: "" }]);
+  const [lastPart, setLastPart] = useState("Balance");
   const [ends, setEnds] = useState("");
   const [limit, setLimit] = useState("");
   const [sendTo, setSendTo] = useState("");
@@ -173,6 +253,9 @@ function LinkForm({ org, project, onCancel, onMade }: { org: string; project: Pr
   const [error, setError] = useState<string | null>(null);
 
   const total = lines.reduce((t, l) => t + (Number(l.quantity) || 0) * (toCents(l.price) || 0), 0);
+  const whole = itemised ? total : toCents(amount) || 0;
+  const left = whole - parts.reduce((t, p) => t + (toCents(p.amount) || 0), 0);
+  const setPart = (i: number, patch: Partial<{ label: string; amount: string }>) => setParts((ps) => ps.map((p, j) => (j === i ? { ...p, ...patch } : p)));
   const setLine = (i: number, patch: Partial<Line>) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
 
   const make = async () => {
@@ -204,8 +287,17 @@ function LinkForm({ org, project, onCancel, onMade }: { org: string; project: Pr
       if (!(c >= 100)) return setError("Enter an amount of at least $1.");
       body.amountCents = c;
     }
+    if (once && split) {
+      for (const p of parts) {
+        if (!p.label.trim()) return setError("Every part needs a name.");
+        if (!(toCents(p.amount) >= 100)) return setError(`Give "${p.label}" an amount of at least $1.`);
+      }
+      if (!lastPart.trim()) return setError("Name the last part.");
+      if (left < 100) return setError("Leave at least $1 for the last part.");
+      body.parts = [...parts.map((p) => ({ label: p.label.trim(), amountCents: toCents(p.amount) })), { label: lastPart.trim(), amountCents: left }];
+    }
     if (reference.trim()) body.reference = reference.trim();
-    if (ends) {
+    if (ends && !(once && split)) {
       const at = new Date(`${ends}T23:59:59`);
       if (Number.isNaN(at.getTime()) || at <= new Date()) return setError("Pick an end date in the future.");
       body.expiresAt = at.toISOString();
@@ -308,9 +400,43 @@ function LinkForm({ org, project, onCancel, onMade }: { org: string; project: Pr
         <Field label="Amount, dollars">{(id, d) => <input id={id} aria-describedby={d} className="input" inputMode="decimal" required value={amount} onChange={(e) => setAmount(e.target.value)} />}</Field>
       )}
 
+      {once ? (
+        <label className="opt-in-row">
+          <input type="checkbox" checked={split} onChange={(e) => setSplit(e.target.checked)} />
+          <span className="opt-in-text">
+            <span className="opt-in-title">Take it in parts</span>
+            <span className="opt-in-hint">A deposit now, the rest later. You ask for each part when it's time, once the one before is paid.</span>
+          </span>
+        </label>
+      ) : null}
+      {once && split ? (
+        <fieldset className="stack">
+          <legend className="strong small">Parts, in order</legend>
+          {parts.map((p, i) => (
+            <div key={i} className="row">
+              <Field label={`Part ${i + 1}`}>{(id, d) => <input id={id} aria-describedby={d} className="input" maxLength={120} value={p.label} onChange={(e) => setPart(i, { label: e.target.value })} />}</Field>
+              <Field label={`Part ${i + 1} amount, dollars`}>{(id, d) => <input id={id} aria-describedby={d} className="input" inputMode="decimal" value={p.amount} onChange={(e) => setPart(i, { amount: e.target.value })} />}</Field>
+              {parts.length > 1 ? (
+                <Button type="button" kind="ghost" className="btn-sm" onClick={() => setParts((ps) => ps.filter((_, j) => j !== i))} aria-label={`Remove part ${i + 1}`}>
+                  Remove
+                </Button>
+              ) : null}
+            </div>
+          ))}
+          <Field label="Last part" hint={left > 0 ? `What's left: ${usd(left)}` : "What's left after the parts above."}>{(id, d) => <input id={id} aria-describedby={d} className="input" maxLength={120} value={lastPart} onChange={(e) => setLastPart(e.target.value)} />}</Field>
+          {parts.length < 5 ? (
+            <div className="row">
+              <Button type="button" kind="soft" className="btn-sm" onClick={() => setParts((ps) => [...ps, { label: "", amount: "" }])}>
+                Add a part
+              </Button>
+            </div>
+          ) : null}
+        </fieldset>
+      ) : null}
+
       <div className="row">
         {once ? <Field label="Invoice number" hint="Optional. Comes back with the payment.">{(id, d) => <input id={id} aria-describedby={d} className="input" maxLength={100} value={reference} onChange={(e) => setReference(e.target.value)} />}</Field> : null}
-        <Field label="Ends on" hint="Optional. After this day it no longer opens.">{(id, d) => <input id={id} aria-describedby={d} className="input" type="date" value={ends} onChange={(e) => setEnds(e.target.value)} />}</Field>
+        {once && split ? null : <Field label="Ends on" hint="Optional. After this day it no longer opens.">{(id, d) => <input id={id} aria-describedby={d} className="input" type="date" value={ends} onChange={(e) => setEnds(e.target.value)} />}</Field>}
         {!once ? <Field label="Stop after this many payments" hint="Optional. For limited stock or tickets.">{(id, d) => <input id={id} aria-describedby={d} className="input" inputMode="numeric" value={limit} onChange={(e) => setLimit(e.target.value)} />}</Field> : null}
       </div>
       {once ? <Field label="Email it to" hint="Optional. We send the link from Recievr, with your business name and website.">{(id, d) => <input id={id} aria-describedby={d} className="input" type="email" autoComplete="off" maxLength={254} value={sendTo} onChange={(e) => setSendTo(e.target.value)} />}</Field> : null}

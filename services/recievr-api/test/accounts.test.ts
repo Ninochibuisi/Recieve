@@ -1496,3 +1496,46 @@ test("a Bitcoin payout address: owners set it after confirming it's them, it's c
   const like = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t5";
   assert.equal((await t.post(url, { chain: "bitcoin", address: like, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie)).statusCode, 400);
 });
+
+test("an invoice in parts: the balance is emailed only once the deposit is paid, and only by the people who make invoices", async () => {
+  const t = await setup();
+  const owner = await t.signup("dee@northwind.example");
+  const p = await t.newProject(owner);
+  const url = `/app/api/orgs/${owner.org}/projects/${p.project.id}/links`;
+  const made = await t.post(url, { label: "Website", reference: "INV-7", amountCents: 24_000, once: true, sendTo: "pat@client.example", parts: [{ label: "Deposit", amountCents: 6_000 }, { label: "Balance", amountCents: 18_000 }] }, owner.cookie);
+  assert.equal(made.statusCode, 201, made.body);
+  const l = made.json().link as { id: string; partsTo: string; parts: { state: string }[] };
+  assert.equal(l.partsTo, "pat@client.example");
+  const mail = t.mail.at(-1)!;
+  assert.match(mail.subject, /^Invoice from Northwind: Deposit, \$60\.00$/);
+  assert.match(mail.text, /Total: \$240\.00\n\nTo pay now, part 1 of 2: Deposit, \$60\.00/);
+  assert.doesNotMatch(mail.text, /\u2014/);
+
+  const next = (cookie: string, body = {}) => t.post(`${url}/${l.id}/next-part`, body, cookie);
+  const mails = t.mail.length;
+  const early = await next(owner.cookie);
+  assert.equal(early.statusCode, 400);
+  assert.match(early.json().error.message, /hasn't been paid yet/);
+  assert.equal(t.mail.length, mails, "nothing was emailed");
+
+  const opened = await t.h.app.inject({ url: `/l/${l.id}` });
+  assert.equal(opened.statusCode, 303);
+  const sid = new URL(opened.headers.location as string).searchParams.get("session");
+  const sim = await t.h.app.inject({ method: "POST", url: `/v1/test/sessions/${sid}/simulate`, headers: { authorization: `Bearer ${p.apiKey}` }, payload: { outcome: "paid" } });
+  assert.equal(sim.statusCode, 200, sim.body);
+  const again = await t.h.app.inject({ url: `/l/${l.id}` });
+  assert.equal(again.statusCode, 410);
+  assert.match(again.body, /This part is paid, thank you/);
+
+  const viewer = await t.join(owner, "vi@northwind.example", "viewer");
+  assert.equal((await next(viewer.cookie)).statusCode, 403);
+  const other = await t.signup("mal@other.example");
+  assert.equal((await t.post(`/app/api/orgs/${other.org}/projects/${p.project.id}/links/${l.id}/next-part`, {}, other.cookie)).statusCode, 404);
+  const ok = await next(owner.cookie);
+  assert.equal(ok.statusCode, 200, ok.body);
+  assert.deepEqual([ok.json().emailed.sent, ok.json().link.partsTo, ok.json().link.parts.map((x: { state: string }) => x.state)], [true, undefined, ["paid", "due"]]);
+  assert.match(t.mail.at(-1)!.text, /part 2 of 2: Balance, \$180\.00\nThis is the last part/);
+  const bal = await t.h.app.inject({ url: `/l/${l.id}` });
+  const v = (await t.h.app.inject({ url: "/v1/checkout", headers: { "x-checkout-token": (bal.headers.location as string).split("#")[1] as string } })).json();
+  assert.deepEqual([v.amountCents, v.reference], [18_000, "INV-7 part 2 of 2"]);
+});

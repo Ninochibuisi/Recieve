@@ -35,3 +35,21 @@ member with a passkey touch, ends within 90 days, and can be turned off.
 - Above 10,000 payments it refuses rather than show a total that leaves some out.
 
 The gateway sends test links (`prft_`, `inct_`) to the sandbox and all others to live, with no fallback.
+
+## Invoices in parts
+
+A deposit now, the rest later, on one link.
+
+- **Making one:** in the dashboard, tick "Take it in parts" on an invoice and name 2 to 6 parts. The last is whatever is left, so the parts always add up to the total.
+- **Asking for the next part:** a person at the business presses "Ask for Balance". It is refused until the part before it is confirmed and past any review, read from its checkouts and not from a flag. A deposit that was refunded in full doesn't count as paid.
+- **What the customer sees:** the same link each time. It takes the part that was asked for last. Between parts it says the part is paid and the business will ask for the next one.
+- **No double payment:** once any checkout for a part is paid, the link won't open another for that part, even if the paid one had run out of time.
+- **References:** each payment comes back as `INV-7 part 1 of 2`, so a deposit is never booked as the whole invoice.
+- **Fees:** each part is its own payment, so the minimum fee applies to each.
+- **Limits:** no end date on an invoice in parts, since a balance could otherwise become unpayable. The customer's email address is kept only until the last part is asked for.
+
+Code: `askNextPart` in `packages/recievr-engine/src/engine.ts`; tests in `packages/recievr-engine/test/parts.test.ts`.
+
+## Approximate local price
+
+The checkout shows about what the price is in the customer's own currency, from the European Central Bank's daily rates. See `RECIEVR_LOCAL_PRICES` in the developer guide. Shown only, never charged. Code: `services/recievr-api/src/local-prices.ts`.

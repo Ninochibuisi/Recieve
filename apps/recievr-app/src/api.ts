@@ -69,6 +69,10 @@ export type PayLink = {
   opened: number;
   /** An invoice that reminds its customer until it's paid. The address is gone once reminding is over. */
   bill?: { to?: string; dueAt: string; sent: number[]; ended?: "paid" | "customer" | "business" | "done" };
+  /** An invoice paid in parts, in order. */
+  parts?: { label: string; amountCents: number; askedAt?: string; state: "later" | "due" | "paying" | "paid" }[];
+  /** Where the next part will be emailed. */
+  partsTo?: string;
 };
 export type Plan = {
   id: string;
@@ -88,6 +92,7 @@ export type TillSale = { id: string; checkout_url: string; amountCents: number; 
 export type TillStatus = { state: "waiting" | "confirming" | "paid" | "short" | "expired" | "review"; amountCents: number; receivedCents?: number };
 export type IncomeShare = { id: string; label: string; months: number; createdAt: string; expiresAt: string; url: string };
 export type NewLink = {
+  parts?: { label: string; amountCents: number }[];
   label: string;
   dueAt?: string;
   once?: boolean;
@@ -284,6 +289,7 @@ export const api = {
   incomeShares: (org: string, id: string) => call<{ shares: IncomeShare[] }>("GET", `/orgs/${org}/projects/${id}/income-shares`),
   shareIncome: (org: string, id: string, b: { label: string; months: number; days: number }, proof: string) => call<{ share: IncomeShare }>("POST", `/orgs/${org}/projects/${id}/income-shares`, { ...b, proof }),
   unshareIncome: (org: string, id: string, share: string) => call<{ ok: true }>("POST", `/orgs/${org}/projects/${id}/income-shares/${share}/off`, {}),
+  askNextPart: (org: string, id: string, link: string, b: { sendTo?: string; dueAt?: string }) => call<{ link: PayLink; emailed?: { sent: boolean; error?: string } }>("POST", `/orgs/${org}/projects/${id}/links/${link}/next-part`, b),
   stopReminders: (org: string, id: string, link: string) => call<{ link: PayLink }>("POST", `/orgs/${org}/projects/${id}/links/${link}/stop-reminders`, {}),
   proofLink: (org: string, id: string, sid: string) => call<{ url: string }>("POST", `/orgs/${org}/projects/${id}/payments/${sid}/proof`, {}),
   plans: (org: string, id: string) => call<{ plans: Plan[] }>("GET", `/orgs/${org}/projects/${id}/plans`),

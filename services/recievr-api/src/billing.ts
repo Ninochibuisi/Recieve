@@ -38,9 +38,9 @@ export async function runBillingJob(engine: Pick<RecievrEngine, "runBilling" | "
 /** Unpaid invoices, reminded around their due date. Each is recorded as sent before it's emailed. */
 async function sendReminders(engine: Pick<RecievrEngine, "dueReminders">, accounts: Pick<Accounts, "mailReminder">, publicUrl: string): Promise<number> {
   let n = 0;
-  for (const { merchant, link, to, dueAt, day } of await engine.dueReminders()) {
+  for (const { merchant, link, to, dueAt, day, amountCents, reference } of await engine.dueReminders()) {
     const url = `${publicUrl.replace(/[/]+$/, "")}/l/${link.id}`;
-    const r = await accounts.mailReminder({ to, merchantName: merchant.name, domain: merchant.domain, label: link.label, reference: link.reference, totalCents: link.amountCents, url, stopUrl: `${url}/reminders`, dueAt, day });
+    const r = await accounts.mailReminder({ to, merchantName: merchant.name, domain: merchant.domain, label: link.label, reference, totalCents: amountCents, url, stopUrl: `${url}/reminders`, dueAt, day });
     if (r.sent) n++;
     else console.warn(`[recievr] invoice ${link.id}: reminder not emailed: ${r.error}`);
   }

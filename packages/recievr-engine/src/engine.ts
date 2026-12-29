@@ -417,7 +417,13 @@ export type PaymentLink = {
   bill?: InvoiceBill;
   /** An invoice's current checkout, so a second visit reopens it. Stored sealed with the project, never shown. */
   open?: { sessionId: string; token: string };
+  /** An invoice paid in parts, in order: a deposit, then the rest. Only the last part asked for can be paid. */
+  parts?: InvoicePart[];
+  /** Where later parts are sent. Removed once the last one is asked for. */
+  partsTo?: string;
 };
+/** `askedAt` is set when the business asks for it. `state` is worked out from its checkouts each time it's read. */
+export type InvoicePart = { label: string; amountCents: number; askedAt?: Date; /** Its checkouts. Sealed, never shown. */ tried?: string[]; state?: "later" | "due" | "paying" | "paid" };
 /**
  * Who an invoice reminds, and when it's due. The address is removed as soon as reminding is over: paid, stopped, or
  * the last reminder sent.
@@ -498,9 +504,13 @@ export type LinkInput = {
   maxPayments?: number;
   /** An invoice only: remind this customer by email around the due date until it's paid. */
   bill?: { to: string; dueAt: Date };
+  /** An invoice only: paid in these parts, which add up to its total. The first is due now, the rest when asked for. */
+  parts?: { label: string; amountCents: number }[];
+  /** Where to send the later parts. */
+  partsTo?: string;
 };
-/** One reminder to email. */
-export type Reminder = { merchant: Merchant; link: PaymentLink; to: string; dueAt: Date; day: number };
+/** One reminder to email. `amountCents` and `reference` are of the part that's due, for an invoice in parts. */
+export type Reminder = { merchant: Merchant; link: PaymentLink; to: string; dueAt: Date; day: number; amountCents: number; reference: string };
 /** What anyone holding a proof link may see about a payment, read afresh each time it's opened. */
 export type PaymentProof = {
   state: "paid" | "refunded" | "part_refunded" | "checking" | "not_paid";
@@ -526,7 +536,7 @@ const TILL_LIMIT = { burst: 30, perSecond: 30 / 600 };
 /** Stands in for the sender of a payment the watcher couldn't trace, so screening holds it. */
 const UNKNOWN_SENDER = "sender-unknown";
 
-export const LINK_LIMITS = { perProject: 100, kept: 500, items: 20, maxPayments: 500, perLink: { burst: 30, perSecond: 30 / 3600 }, perVisitor: { burst: 10, perSecond: 10 / 3600 } };
+export const LINK_LIMITS = { parts: 6, perProject: 100, kept: 500, items: 20, maxPayments: 500, perLink: { burst: 30, perSecond: 30 / 3600 }, perVisitor: { burst: 10, perSecond: 10 / 3600 } };
 const cleanLabel = (x: unknown) => (typeof x === "string" ? x.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) : "");
 
 /**
@@ -686,6 +696,10 @@ const PROOF_LIMIT = { burst: 30, perSecond: 30 / 600 };
 const DAY_MS = 86_400_000;
 /** Reminding is over: the address goes with it. */
 const endBill = ({ to: _to, ...bill }: InvoiceBill, ended: NonNullable<InvoiceBill["ended"]>): InvoiceBill => ({ ...bill, ended });
+/** The part of an invoice that's due: the last one asked for. */
+const partDue = (l: Pick<PaymentLink, "parts">) => Math.max(0, (l.parts ?? []).filter((p) => p.askedAt).length - 1);
+/** A part's own reference, so a deposit and a balance are never mistaken for each other. */
+export const partReference = (l: Pick<PaymentLink, "parts" | "reference">, i = partDue(l)) => (l.parts ? `${l.reference} part ${i + 1} of ${l.parts.length}` : l.reference);
 const DONE_STATES = new Set(["paid", "converting", "forwarding", "settled"]);
 
 
@@ -1465,12 +1479,15 @@ export class RecievrEngine {
       amountCents = cents(input.amountCents, "the amount");
     }
     const now = this.ports.clock.now();
+    const parts = input.parts && this.checkParts(input, once, amountCents, now);
+    const partsTo = parts && input.partsTo ? this.checkEmail(input.partsTo) : undefined;
     const bill = input.bill && this.checkBill(input.bill, once, now, input.expiresAt);
     if (input.expiresAt !== undefined && (!(input.expiresAt instanceof Date) || Number.isNaN(input.expiresAt.getTime()) || input.expiresAt <= now || input.expiresAt.getTime() - now.getTime() > 366 * 86_400_000)) throw new EngineError("INVALID_REQUEST", "the end date must be in the next year");
     if (input.maxPayments !== undefined && (once || !Number.isSafeInteger(input.maxPayments) || input.maxPayments < 1 || input.maxPayments > LINK_LIMITS.maxPayments)) throw new EngineError("INVALID_REQUEST", `a payment limit is for a reusable link, from 1 to ${LINK_LIMITS.maxPayments}`);
     // Without one, the name stands in, less any character a reference can't hold.
     const reference = input.reference?.trim() || label.normalize("NFKD").replace(/[^A-Za-z0-9 _.:#/@+=,()-]/g, "").replace(/\s+/g, " ").trim().slice(0, 100) || "Payment link";
     checkReference(reference);
+    if (parts) checkReference(partReference({ reference, parts }));
     const live = (m.links ?? []).filter((l) => l.active);
     if (live.length >= LINK_LIMITS.perProject) throw new EngineError("INVALID_REQUEST", `a project can have up to ${LINK_LIMITS.perProject} active links`);
     const link: PaymentLink = {
@@ -1481,6 +1498,8 @@ export class RecievrEngine {
       ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}),
       ...(input.maxPayments ? { maxPayments: input.maxPayments, paid: 0, tracked: [] } : {}),
       ...(bill ? { bill } : {}),
+      ...(parts ? { parts } : {}),
+      ...(partsTo ? { partsTo } : {}),
       label,
       reference,
       once,
@@ -1490,7 +1509,84 @@ export class RecievrEngine {
     };
     await this.store.putMerchant({ ...m, links: [link, ...(m.links ?? [])].slice(0, LINK_LIMITS.kept) });
     await this.store.putIdempotency(`link:${link.id}`, { fingerprint: m.id, response: null });
-    return link;
+    return this.shownLink(link);
+  }
+
+  private checkParts(input: LinkInput, once: boolean, total: number, now: Date): InvoicePart[] {
+    const refuse = (why: string) => new EngineError("INVALID_REQUEST", why);
+    const parts = input.parts ?? [];
+    if (!once) throw refuse("only an invoice can be paid in parts");
+    if (parts.length < 2 || parts.length > LINK_LIMITS.parts) throw refuse(`an invoice can be split into 2 to ${LINK_LIMITS.parts} parts`);
+    if (input.expiresAt) throw refuse("an invoice paid in parts can't have an end date");
+    const out = parts.map((p, i) => {
+      const label = cleanLabel(p.label);
+      if (!label) throw refuse("every part needs a name");
+      if (!Number.isSafeInteger(p.amountCents) || p.amountCents < MIN_CENTS) throw refuse(`every part is at least ${dollars(MIN_CENTS)}`);
+      return { label, amountCents: p.amountCents, ...(i === 0 ? { askedAt: now } : {}) };
+    });
+    if (out.reduce((t, p) => t + p.amountCents, 0) !== total) throw refuse("the parts must add up to the invoice total");
+    return out;
+  }
+
+  /**
+   * Asks for the next part of an invoice. Refused until the part before it has really been paid: read from its
+   * checkout, not from a flag. Asking twice can't send a part twice, because the second ask finds it unpaid.
+   */
+  async askNextPart(merchantId: string, linkId: string, input: { to?: string; dueAt?: Date } = {}): Promise<{ link: PaymentLink; to?: string }> {
+    return this.oneAtATime(`link:${linkId}`, async () => {
+      const refuse = (why: string) => new EngineError("INVALID_REQUEST", why);
+      const m = await this.merchant(merchantId);
+      const link = (m.links ?? []).find((l) => l.id === linkId);
+      if (!link?.parts) throw new EngineError("NOT_FOUND", "no such invoice");
+      if (m.pausedAt) throw refuse("this project is paused");
+      if (!link.active) throw refuse("turn this invoice on first");
+      const i = partDue(link);
+      const next = link.parts[i + 1];
+      if (!next) throw refuse("every part has been asked for");
+      if (!(await this.partDone(m, link.parts[i] as InvoicePart))) throw refuse("the part before this one hasn't been paid yet");
+      const now = this.ports.clock.now();
+      const to = input.to ? this.checkEmail(input.to) : link.partsTo;
+      if (input.dueAt && !to) throw refuse("add an email address to send reminders to");
+      const { bill: old, open: _open, partsTo: _to, ...rest } = link;
+      // A customer who stopped reminders for this invoice stays unbothered.
+      const bill = old?.ended === "customer" ? old : input.dueAt && to ? this.checkBill({ to, dueAt: input.dueAt }, true, now) : undefined;
+      const saved: PaymentLink = {
+        ...rest,
+        parts: link.parts.map((p, j) => (j === i + 1 ? { ...p, askedAt: now } : p)),
+        ...(bill ? { bill } : {}),
+        // Kept only while there's another part to send.
+        ...(to && i + 2 < link.parts.length ? { partsTo: to } : {}),
+      };
+      await this.store.putMerchant({ ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? saved : l)) });
+      return { link: await this.shownLink(saved), ...(to ? { to } : {}) };
+    });
+  }
+
+  private async partSessions(p: InvoicePart): Promise<Session[]> {
+    return (await Promise.all((p.tried ?? []).map((id) => this.store.getSession(id)))).flatMap((x) => (x ? [x.value] : []));
+  }
+  /** Confirmed, past any review, and not given back. */
+  private async partDone(m: Merchant, p: InvoicePart): Promise<boolean> {
+    return (await this.partSessions(p)).some((s) => s.merchantId === m.id && DONE_STATES.has(s.state) && (s.refunds ?? []).filter((r) => r.status === "confirmed").reduce((t, r) => t + r.amountCents, 0) < s.amountCents);
+  }
+  private static stateOf(all: Session[]): "paid" | "paying" | "unpaid" {
+    if (all.some((s) => PAID_STATES.has(s.state))) return "paid";
+    return all.some((s) => s.deposits.length > 0 && s.state !== "refunded") ? "paying" : "unpaid";
+  }
+
+  /** A link as its business sees it: no checkout tokens, and each part with where it stands. */
+  private async shownLink({ open: _open, tracked: _tracked, ...l }: PaymentLink): Promise<PaymentLink> {
+    if (!l.parts) return l;
+    const parts = await Promise.all(
+      l.parts.map(async ({ tried, ...p }) => {
+        if (!p.askedAt) return { ...p, state: "later" as const };
+        const all = await this.partSessions({ ...p, ...(tried ? { tried } : {}) });
+        const st = RecievrEngine.stateOf(all);
+        // Under review counts as on its way here: the next part can't be asked for yet.
+        return { ...p, state: st === "unpaid" ? ("due" as const) : st === "paid" && all.some((s) => DONE_STATES.has(s.state)) ? ("paid" as const) : ("paying" as const) };
+      }),
+    );
+    return { ...l, parts };
   }
 
   /* ---------- billing plans ---------- */
@@ -1666,10 +1762,14 @@ export class RecievrEngine {
     return run;
   }
 
+  private checkEmail(x: unknown): string {
+    const to = typeof x === "string" ? x.trim().toLowerCase() : "";
+    if (!EMAIL_RE.test(to) || to.length > 254) throw new EngineError("INVALID_REQUEST", "that isn't an email address");
+    return to;
+  }
   private checkBill(b: { to: string; dueAt: Date }, once: boolean, now: Date, expiresAt?: Date): InvoiceBill {
     if (!once) throw new EngineError("INVALID_REQUEST", "only an invoice can send reminders");
-    const to = typeof b.to === "string" ? b.to.trim().toLowerCase() : "";
-    if (!EMAIL_RE.test(to) || to.length > 254) throw new EngineError("INVALID_REQUEST", "that isn't an email address");
+    const to = this.checkEmail(b.to);
     if (!(b.dueAt instanceof Date) || Number.isNaN(b.dueAt.getTime()) || b.dueAt <= now || b.dueAt.getTime() - now.getTime() > 366 * 86_400_000) throw new EngineError("INVALID_REQUEST", "the due date must be in the next year");
     if (expiresAt && expiresAt < b.dueAt) throw new EngineError("INVALID_REQUEST", "the invoice can't close before it's due");
     return { to, dueAt: b.dueAt, sent: [] };
@@ -1677,11 +1777,12 @@ export class RecievrEngine {
 
   /** Where an invoice stands, read from its checkouts: "paying" is money on its way, or part of it here. */
   private async invoiceState(m: Merchant, link: PaymentLink, recent: Session[]): Promise<"paid" | "paying" | "unpaid"> {
+    // In parts, the invoice stands where its due part stands: a paid deposit doesn't make the balance paid.
+    if (link.parts) return RecievrEngine.stateOf(await this.partSessions(link.parts[partDue(link)] as InvoicePart));
     const all = recent.filter((s) => s.linkId === link.id);
     const open = link.open && (await this.store.getSession(link.open.sessionId))?.value;
     if (open && open.merchantId === m.id) all.push(open);
-    if (all.some((s) => PAID_STATES.has(s.state))) return "paid";
-    return all.some((s) => s.deposits.length > 0 && s.state !== "refunded") ? "paying" : "unpaid";
+    return RecievrEngine.stateOf(all);
   }
 
   /**
@@ -1702,14 +1803,16 @@ export class RecievrEngine {
           if (state === "paid") return { next: endBill(bill, "paid") };
           if (state === "paying" || !link.active) return null;
           if (link.expiresAt && link.expiresAt <= now) return { next: endBill(bill, "done") };
+          const part = link.parts?.[partDue(link)];
+          const asked = part?.askedAt ?? link.createdAt;
           const at = (d: number) => bill.dueAt.getTime() + d * DAY_MS;
           // A reminder dated before the invoice was made, or a day after it, would only nag.
-          const due = REMINDER_DAYS.filter((d) => at(d) <= now.getTime() && at(d) > link.createdAt.getTime() + DAY_MS && !bill.sent.includes(d));
+          const due = REMINDER_DAYS.filter((d) => at(d) <= now.getTime() && at(d) > asked.getTime() + DAY_MS && !bill.sent.includes(d));
           const day = due.at(-1);
           if (day === undefined) return null;
           const sent = [...bill.sent, ...due];
           const next = day === REMINDER_DAYS.at(-1) ? endBill({ ...bill, sent }, "done") : { ...bill, sent };
-          return { next, reminder: { link, to: bill.to as string, dueAt: bill.dueAt, day } };
+          return { next, reminder: { link, to: bill.to as string, dueAt: bill.dueAt, day, amountCents: part?.amountCents ?? link.amountCents, reference: partReference(link) } };
         });
         if (r?.reminder) out.push({ merchant: r.merchant, ...r.reminder });
       }
@@ -1898,7 +2001,7 @@ export class RecievrEngine {
   }
 
   async links(merchantId: string): Promise<PaymentLink[]> {
-    return ((await this.merchant(merchantId)).links ?? []).map(({ open: _open, tracked: _tracked, ...l }) => l);
+    return Promise.all(((await this.merchant(merchantId)).links ?? []).map((l) => this.shownLink(l)));
   }
 
   async setLinkActive(merchantId: string, linkId: string, active: boolean): Promise<PaymentLink> {
@@ -1907,8 +2010,7 @@ export class RecievrEngine {
     if (!link) throw new EngineError("NOT_FOUND", "no such link");
     const next = { ...link, active };
     await this.store.putMerchant({ ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? next : l)) });
-    const { open: _open, tracked: _tracked, ...shown } = next;
-    return shown;
+    return this.shownLink(next);
   }
 
   /**
@@ -1927,11 +2029,15 @@ export class RecievrEngine {
     }
     return this.oneAtATime(`link:${linkId}`, async () => {
       const { m, link: cur } = await this.openableLink(linkId);
+      const partNo = partDue(cur);
+      const part = cur.parts?.[partNo];
+      // Any of this part's checkouts, not only the last: one that ran out may have been paid since.
+      if (part && RecievrEngine.stateOf(await this.partSessions(part)) === "paid") throw new EngineError("SESSION_CLOSED", cur.parts?.[partNo + 1] ? "this part is already paid" : "this invoice is already paid");
       // An invoice reopens the checkout already made for it while that one can still be paid.
       if (cur.once && cur.open) {
         const prev = await this.store.getSession(cur.open.sessionId);
         if (prev && PAID_STATES.has(prev.value.state)) throw new EngineError("SESSION_CLOSED", "this invoice is already paid");
-        if (prev && prev.value.state !== "expired" && prev.value.expiresAt > this.ports.clock.now()) return { checkout_url: this.sessionReply(prev.value, cur.open.token).checkout_url };
+        if (prev && (prev.value.state === "confirming" || (prev.value.state !== "expired" && prev.value.expiresAt > this.ports.clock.now()))) return { checkout_url: this.sessionReply(prev.value, cur.open.token).checkout_url };
       }
       // A limited link counts what's paid and what's still being paid, so it can never sell more than it has.
       let tracked = cur.tracked;
@@ -1956,11 +2062,12 @@ export class RecievrEngine {
         tracked = keep;
       }
       this.limit(`link:${linkId}`, LINK_LIMITS.perLink);
-      const { s, tok } = await this.startSession(m, amount, cur.reference, { linkId });
+      const { s, tok } = await this.startSession(m, part?.amountCents ?? amount, partReference(cur), { linkId });
       const next: PaymentLink = {
         ...cur,
         opened: cur.opened + 1,
         ...(cur.once ? { open: { sessionId: s.id, token: tok.token } } : {}),
+        ...(cur.parts ? { parts: cur.parts.map((p, i) => (i === partNo ? { ...p, tried: [...(p.tried ?? []), s.id].slice(-100) } : p)) } : {}),
         ...(cur.maxPayments ? { tracked: [...(tracked ?? []), s.id], paid } : {}),
       };
       await this.store.putMerchant({ ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? next : l)) });

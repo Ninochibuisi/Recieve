@@ -583,22 +583,23 @@ export class Accounts {
    * website, so it can't be dressed up as a message from anyone else. 30 a day per business and 3 a day to one
    * address, so it can't be used to send mail in bulk.
    */
-  async mailInvoice(orgId: string, input: { to: string; merchantName: string; domain: string; label: string; reference: string; totalCents: number; items?: { label: string; quantity: number; unitCents: number }[]; url: string; dueAt?: Date; expiresAt?: Date }): Promise<{ sent: boolean; error?: string }> {
+  async mailInvoice(orgId: string, input: { to: string; merchantName: string; domain: string; label: string; reference: string; totalCents: number; items?: { label: string; quantity: number; unitCents: number }[]; url: string; dueAt?: Date; expiresAt?: Date; part?: { number: number; of: number; label: string; amountCents: number } }): Promise<{ sent: boolean; error?: string }> {
     const to = normalizeEmail(input.to);
     if (!validEmail(to)) return { sent: false, error: "That isn't an email address." };
     const now = this.now();
     if ((await this.store.count(`n:invoice:${orgId}`, 24 * HOUR, now)) > 30) return { sent: false, error: "You've sent 30 invoices today. Share the link instead, or send more tomorrow." };
     if ((await this.store.count(`n:invoice-to:${this.store.tag(to)}`, 24 * HOUR, now)) > 3) return { sent: false, error: "This address has had 3 invoices today. Share the link instead." };
     const money = (c: number) => `$${(c / 100).toFixed(2)}`;
+    const part = input.part;
     const lines = input.items?.length ? input.items.map((it) => `  ${it.label}${it.quantity > 1 ? ` x ${it.quantity}` : ""}: ${money(it.quantity * it.unitCents)}`).join("\n") + "\n" : "";
     const text =
       `${input.merchantName} (${input.domain}) sent you an invoice.\n\n` +
-      `${input.label}\nInvoice: ${input.reference}\n${lines}Total: ${money(input.totalCents)}\n${input.dueAt ? `Due by: ${input.dueAt.toUTCString()}\n` : ""}\n` +
+      `${input.label}\nInvoice: ${input.reference}\n${lines}Total: ${money(input.totalCents)}\n${part ? `\nTo pay now, part ${part.number} of ${part.of}: ${part.label}, ${money(part.amountCents)}\n${part.number < part.of ? `${input.merchantName} will ask for the next part when it's due. This link stays the same.\n` : "This is the last part.\n"}` : ""}${input.dueAt ? `Due by: ${input.dueAt.toUTCString()}\n` : ""}\n` +
       `Pay it here: ${input.url}\n` +
       (input.expiresAt ? `It can be paid until ${input.expiresAt.toUTCString()}.\n` : "") +
       `\nYou pay in crypto, from any wallet or exchange. Recievr handles the payment for ${input.merchantName} and never asks for your password or recovery words.\n` +
       `If you weren't expecting this, you can ignore it.`;
-    this.send([to], `Invoice from ${input.merchantName}: ${money(input.totalCents)}`, text);
+    this.send([to], `Invoice from ${input.merchantName}: ${part ? `${part.label}, ${money(part.amountCents)}` : money(input.totalCents)}`, text);
     return { sent: true };
   }
 
