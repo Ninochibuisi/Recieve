@@ -11,6 +11,7 @@ import { Till } from "./till";
 import { BillingPlans } from "./plans";
 import { CoinPayout } from "./coin-payout";
 import { NetworkPayouts } from "./network-payouts";
+import { IncomeRecords } from "./income-records";
 import { checkoutSample, LANG_NAMES, LANGS, verifySample, type Lang } from "./samples";
 import { AuthenticatorCard, PasswordCard } from "./auth";
 import { live, site } from "./site";
@@ -1087,6 +1088,7 @@ function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: string 
         ) : on === "payouts" ? (
           <>
             <NetworkPayouts org={org.id} project={project} canManage={may(org.role, "addresses")} onProject={setProject} />
+            {["owner", "admin", "finance"].includes(org.role) ? <IncomeRecords org={org.id} project={project} /> : null}
             <CoinPayout org={org.id} project={project} canManage={may(org.role, "addresses")} onProject={setProject} />
             <div className="panel">
               <h2 className="h2">Held for payouts</h2>

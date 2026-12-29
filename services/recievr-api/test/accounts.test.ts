@@ -1371,7 +1371,7 @@ test("billing plans: made from the dashboard, the job emails each invoice once, 
   assert.equal(plan.amountCents, 50_000);
 
   const r = await runBillingJob(t.h.engine, t.accounts, "https://pay.recievr.example/");
-  assert.deepEqual(r, { issued: 1, emailed: 1, paid: 0, overdue: 0 });
+  assert.deepEqual(r, { issued: 1, emailed: 1, paid: 0, overdue: 0, reminded: 0 });
   const mail = t.mail.filter((m) => m.to.includes("pat@client.example"));
   assert.equal(mail.length, 1);
   assert.match(mail[0]!.subject, /^Invoice 1 from Northwind: \$500\.00$/);
@@ -1379,7 +1379,7 @@ test("billing plans: made from the dashboard, the job emails each invoice once, 
   assert.match(mail[0]!.text, /Support hours x 10: \$500\.00/);
   assert.match(mail[0]!.text, /Pay it here: https:\/\/pay\.recievr\.example\/l\/plinkt_/);
   assert.doesNotMatch(mail[0]!.text, /\u2014/, "no em dashes");
-  assert.deepEqual(await runBillingJob(t.h.engine, t.accounts, "https://pay.recievr.example"), { issued: 0, emailed: 0, paid: 0, overdue: 0 });
+  assert.deepEqual(await runBillingJob(t.h.engine, t.accounts, "https://pay.recievr.example"), { issued: 0, emailed: 0, paid: 0, overdue: 0, reminded: 0 });
 
   const listed = (await t.get(url, owner.cookie)).json().plans as { invoices: { number: number; state: string }[] }[];
   assert.deepEqual(listed[0]?.invoices.map((i) => [i.number, i.state]), [[1, "open"]]);
@@ -1394,6 +1394,64 @@ test("billing plans: made from the dashboard, the job emails each invoice once, 
   assert.equal((await t.post(url, { label: "X", amountCents: 500, every: "week", customer: "pat@client.example" }, viewer.cookie)).statusCode, 403);
   const other = await t.signup("eve@other.example");
   assert.equal((await t.get(`/app/api/orgs/${other.org}/projects/${p.project.id}/plans`, other.cookie)).statusCode, 404);
+});
+
+test("an emailed invoice with a due date reminds the customer until it's stopped, by them or by the shop", async () => {
+  const t = await setup();
+  const owner = await t.signup("ivy@northwind.example");
+  const p = await t.newProject(owner);
+  const url = `/app/api/orgs/${owner.org}/projects/${p.project.id}/links`;
+  const now = (await t.h.engine.merchant(p.project.id)).createdAt ?? new Date();
+  const due = new Date(now.getTime() + 10 * 86_400_000);
+  const make = async (label: string) => {
+    const r = await t.post(url, { label, amountCents: 24_000, once: true, sendTo: "pat@client.example", dueAt: due.toISOString() }, owner.cookie);
+    assert.equal(r.statusCode, 201, r.body);
+    return r.json().link as { id: string; bill: { to: string } };
+  };
+  const [a, b] = [await make("Logo"), await make("Website")];
+  assert.equal(a.bill.to, "pat@client.example");
+  assert.match(t.mail.at(-1)!.text, /Due by: /);
+  const reminders = () => t.mail.filter((m) => /^Invoice from .* (is|was) due/.test(m.subject));
+  t.h.advance(7 * 86_400_000 + 60_000);
+  const run = await runBillingJob(t.h.engine, t.accounts, "https://pay.recievr.example/");
+  assert.equal(run.reminded, 2);
+  assert.match(reminders()[0]!.subject, /^Invoice from Northwind: \$240\.00 is due on \d+ \w+ \d{4}$/);
+  assert.match(reminders()[0]!.text, /Stop reminders for this invoice: https:\/\/pay\.recievr\.example\/l\/plinkt_[\w-]+\/reminders/);
+  assert.doesNotMatch(reminders()[0]!.text, /\u2014|[a-z]+_[a-z]+@/);
+
+  // Opening the link only asks: a mail scanner that opens it changes nothing.
+  assert.equal((await t.h.app.inject({ url: `/l/${a.id}/reminders` })).statusCode, 200);
+  assert.equal((await t.h.engine.links(p.project.id)).find((l) => l.id === a.id)!.bill!.ended, undefined);
+  const stop = await t.h.app.inject({ method: "POST", url: `/l/${a.id}/reminders`, headers: { "content-type": "application/x-www-form-urlencoded" }, payload: "" });
+  assert.equal(stop.statusCode, 200, stop.body);
+  assert.match(stop.body, /Reminders stopped/);
+  const viewer = await t.join(owner, "val@northwind.example", "viewer");
+  assert.equal((await t.post(`${url}/${b.id}/stop-reminders`, {}, viewer.cookie)).statusCode, 403);
+  assert.equal((await t.post(`${url}/${b.id}/stop-reminders`, {}, owner.cookie)).json().link.bill.ended, "business");
+  t.h.advance(30 * 86_400_000);
+  assert.equal((await runBillingJob(t.h.engine, t.accounts, "https://pay.recievr.example/")).reminded, 0);
+});
+
+test("an income record: shared by an owner with a passkey touch, opened by anyone with the link, gone when turned off", async () => {
+  const t = await setup();
+  const owner = await t.signup("ona@northwind.example");
+  const p = await t.newProject(owner);
+  const url = `/app/api/orgs/${owner.org}/projects/${p.project.id}/income-shares`;
+  const body = { label: "Bank", months: 12, days: 30 };
+  assert.equal((await t.post(url, { ...body, proof: "x".repeat(20) }, owner.cookie)).statusCode, 403);
+  const viewer = await t.join(owner, "vee@northwind.example", "viewer");
+  assert.equal((await t.get(url, viewer.cookie)).statusCode, 403);
+  const made = await t.post(url, { ...body, proof: await t.proof(owner.cookie, owner.pk) }, owner.cookie);
+  assert.equal(made.statusCode, 201, made.body);
+  const { id, url: link } = made.json().share as { id: string; url: string };
+  assert.equal("secret" in made.json().share, false);
+  const path = new URL(link).pathname;
+  const page = await t.h.app.inject({ url: path });
+  assert.equal(page.statusCode, 200, page.body);
+  assert.match(page.body, /Test record/);
+  assert.equal((page.body.match(/<tr>/g) ?? []).length, 13, "twelve months and the heading, empty ones included");
+  assert.equal((await t.post(`${url}/${id}/off`, {}, owner.cookie)).statusCode, 200);
+  assert.equal((await t.h.app.inject({ url: path })).statusCode, 404);
 });
 
 test("payout networks: added after confirming it's them, listed with when they start, and taken off again", async () => {

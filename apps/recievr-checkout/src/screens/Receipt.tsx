@@ -78,6 +78,7 @@ export function Receipt({ session, quote, txHash, paidAt, paidOn, embedded, onDo
         <PayButton variant="soft" onClick={() => window.print()}>
           Save receipt
         </PayButton>
+        <ShareProof api={api} />
       </div>
 
       <EmailReceipt session={session} api={api} />
@@ -94,6 +95,31 @@ export function Receipt({ session, quote, txHash, paidAt, paidOn, embedded, onDo
         </p>
       )}
     </section>
+  );
+}
+
+/** Sends a link that proves the payment: the phone's own share sheet, or copied where there isn't one. */
+function ShareProof({ api }: { api: CheckoutApi }) {
+  const notify = useToast();
+  const [url, setUrl] = useState("");
+  const share = async () => {
+    try {
+      const link = url || (await api.proof()).url;
+      setUrl(link);
+      if (navigator.share) await navigator.share({ title: "Proof of payment", url: link });
+      else {
+        await navigator.clipboard.writeText(link);
+        notify("success", "Link copied", "Anyone who opens it can check this payment.");
+      }
+    } catch (e) {
+      if ((e as Error).name === "AbortError") return;
+      notify("warn", "Couldn't share that", "Your payment is fine. Try again in a moment.");
+    }
+  };
+  return (
+    <PayButton variant="soft" onClick={() => void share()}>
+      Share proof of payment
+    </PayButton>
   );
 }
 

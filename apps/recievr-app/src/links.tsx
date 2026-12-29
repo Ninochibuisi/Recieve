@@ -27,6 +27,16 @@ function describe(l: PayLink): string {
   const bits = [l.once ? "Invoice" : "Payment link", `opened ${l.opened} ${l.opened === 1 ? "time" : "times"}`];
   if (l.maxPayments) bits.push(`${l.paid ?? 0} of ${l.maxPayments} paid`);
   if (l.expiresAt) bits.push(new Date(l.expiresAt) > new Date() ? `ends ${new Date(l.expiresAt).toLocaleDateString()}` : "ended");
+  if (l.bill) {
+    const due = new Date(l.bill.dueAt).toLocaleDateString();
+    if (l.bill.ended === "paid") bits.push("paid");
+    else {
+      bits.push(new Date(l.bill.dueAt) > new Date() ? `due ${due}` : `was due ${due}`);
+      if (l.bill.ended === "customer") bits.push("customer stopped reminders");
+      else if (l.bill.ended === "business") bits.push("reminders off");
+      else if (l.active) bits.push(l.bill.sent.length ? "reminded" : "reminders on");
+    }
+  }
   if (!l.active) bits.push("off");
   return bits.join(" · ");
 }
@@ -53,6 +63,17 @@ export function PaymentLinks({ org, project, canMake }: { org: string; project: 
       load();
     } catch (e) {
       setError(errText(e, "Couldn't change the link."));
+    } finally {
+      setBusy("");
+    }
+  };
+  const quiet = async (l: PayLink) => {
+    setBusy(`r:${l.id}`);
+    try {
+      await api.stopReminders(org, project.id, l.id);
+      load();
+    } catch (e) {
+      setError(errText(e, "Couldn't stop the reminders."));
     } finally {
       setBusy("");
     }
@@ -104,6 +125,11 @@ export function PaymentLinks({ org, project, canMake }: { org: string; project: 
                     </Button>
                   </>
                 ) : null}
+                {canMake && l.active && l.bill && !l.bill.ended ? (
+                  <Button kind="ghost" className="btn-sm" busy={busy === `r:${l.id}`} onClick={() => void quiet(l)}>
+                    Stop reminders
+                  </Button>
+                ) : null}
                 {canMake ? (
                   <Button kind="ghost" className="btn-sm" busy={busy === l.id} onClick={() => void toggle(l)}>
                     {l.active ? "Turn off" : "Turn on"}
@@ -142,6 +168,7 @@ function LinkForm({ org, project, onCancel, onMade }: { org: string; project: Pr
   const [ends, setEnds] = useState("");
   const [limit, setLimit] = useState("");
   const [sendTo, setSendTo] = useState("");
+  const [due, setDue] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -188,7 +215,15 @@ function LinkForm({ org, project, onCancel, onMade }: { org: string; project: Pr
       if (!Number.isInteger(n) || n < 1 || n > 500) return setError("A payment limit is a whole number from 1 to 500.");
       body.maxPayments = n;
     }
-    if (once && sendTo.trim()) body.sendTo = sendTo.trim();
+    if (once && sendTo.trim()) {
+      body.sendTo = sendTo.trim();
+      if (due) {
+        // Due by the end of that day where the business is.
+        const at = new Date(`${due}T23:59:00`);
+        if (Number.isNaN(at.getTime()) || at <= new Date()) return setError("Pick a due date that hasn't passed.");
+        body.dueAt = at.toISOString();
+      }
+    }
     setBusy(true);
     try {
       const r = await api.makeLink(org, project.id, body);
@@ -279,6 +314,7 @@ function LinkForm({ org, project, onCancel, onMade }: { org: string; project: Pr
         {!once ? <Field label="Stop after this many payments" hint="Optional. For limited stock or tickets.">{(id, d) => <input id={id} aria-describedby={d} className="input" inputMode="numeric" value={limit} onChange={(e) => setLimit(e.target.value)} />}</Field> : null}
       </div>
       {once ? <Field label="Email it to" hint="Optional. We send the link from Recievr, with your business name and website.">{(id, d) => <input id={id} aria-describedby={d} className="input" type="email" autoComplete="off" maxLength={254} value={sendTo} onChange={(e) => setSendTo(e.target.value)} />}</Field> : null}
+      {once && sendTo.trim() ? <Field label="Due by" hint="Optional. We remind them 3 days before, on the day, then 3, 7 and 14 days after, and stop as soon as it's paid.">{(id, d) => <input id={id} aria-describedby={d} className="input" type="date" value={due} onChange={(e) => setDue(e.target.value)} />}</Field> : null}
 
       <Problem error={error} />
       <div className="row">

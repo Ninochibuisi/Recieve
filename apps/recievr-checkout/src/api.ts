@@ -123,6 +123,8 @@ export interface CheckoutApi {
   setPayer(name: string, country: string): Promise<void>;
   /** One rating, after paying. */
   feedback(rating: number, comment?: string): Promise<void>;
+  /** A link anyone can open to check this payment is real. */
+  proof(): Promise<{ url: string }>;
   /** Wallet mode: any token, by contract address. */
   checkToken(chain: ChainId, address: string): Promise<TokenCheck>;
 }

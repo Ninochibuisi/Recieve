@@ -496,7 +496,7 @@ async function main() {
   // Billing plans: each due invoice made once and emailed, and sent ones marked paid or overdue.
   const billing = async () => {
     const r = await runBillingJob(engine, accounts, process.env.RECIEVR_PUBLIC_URL || cfg.checkoutOrigin);
-    if (r.issued || r.paid || r.overdue) console.log(`[recievr] billing: ${r.issued} invoices sent (${r.emailed} emailed), ${r.paid} paid, ${r.overdue} overdue`);
+    if (r.issued || r.paid || r.overdue || r.reminded) console.log(`[recievr] billing: ${r.issued} invoices sent (${r.emailed} emailed), ${r.paid} paid, ${r.overdue} overdue, ${r.reminded} reminded`);
   };
   setInterval(() => void onLeader(billing)().catch((err) => console.error("[recievr] billing run failed", err)), 5 * 60_000).unref();
 

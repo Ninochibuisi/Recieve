@@ -71,6 +71,7 @@ export function httpApi(token: string, base = ""): CheckoutApi {
     setPayer: async (name, country) => {
       await call("/v1/checkout/payer", { method: "POST", body: JSON.stringify({ name, country }) });
     },
+    proof: () => call<{ url: string }>("/v1/checkout/proof", { method: "POST", body: "{}" }),
     feedback: async (rating, comment) => {
       await call("/v1/checkout/feedback", { method: "POST", body: JSON.stringify({ rating, ...(comment ? { comment } : {}) }) });
     },

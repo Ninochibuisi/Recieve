@@ -236,9 +236,13 @@ try {
     await page.getByLabel("Price each, dollars").fill("120");
     await page.getByText("Total $240.00").waitFor();
     await page.getByLabel("Email it to").fill("sam@customer.example");
+    await page.getByLabel("Due by").fill(new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10));
     await shot(page, "8e2-invoice-lines");
     await page.getByRole("button", { name: "Make and email invoice" }).click();
     await page.getByText("Invoice made and emailed to sam@customer.example.").waitFor();
+    await page.getByText(/reminders on/).waitFor();
+    await page.getByRole("button", { name: "Stop reminders" }).click();
+    await page.getByText(/reminders off/).waitFor();
     const made = await h.engine.links((await h.engine.merchants())[0]!.id);
     assert.deepEqual(
       made.map((l) => [l.label, l.amountCents, l.once]),
@@ -294,6 +298,14 @@ try {
     await page.setViewportSize({ width: 320, height: 800 });
     await noSideScroll(page, "payout networks");
     await page.setViewportSize({ width: 1360, height: 900 });
+    // an income record to share, switched off again
+    await page.getByRole("button", { name: "Share an income record" }).click();
+    await page.getByLabel("Who it's for").fill("First Bank loan");
+    await page.getByRole("button", { name: "Make the link" }).click();
+    await page.getByText(/\/i\/mer_/).waitFor();
+    await shot(page, "8e8-income");
+    await page.getByRole("button", { name: "Turn off First Bank loan" }).click();
+    await page.getByText("Nothing shared.").waitFor();
     await page.getByRole("heading", { name: "Bitcoin payouts" }).waitFor();
     await page.getByRole("button", { name: "Add a Bitcoin address" }).click();
     await page.getByLabel("Your Bitcoin address").fill("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");
@@ -319,6 +331,7 @@ try {
     await page.getByRole("heading", { name: "Details" }).waitFor();
     await page.getByText("Checkout opened").waitFor();
     assert.match(await page.locator(".details").innerText(), /Price\s*\$49\.00/);
+    assert.equal(await page.getByRole("button", { name: "Get proof link" }).count(), 0, "nothing to prove until it's paid");
     await shot(page, "8h-payment");
     await side("Projects");
     await page.getByRole("heading", { name: "Projects" }).waitFor();
@@ -384,6 +397,8 @@ try {
     await page.getByRole("heading", { name: "Grace Hopper" }).waitFor();
     await page.locator("tbody tr").filter({ hasText: "order-3001" }).click();
     await page.getByRole("heading", { name: "Refunds" }).waitFor();
+    await page.getByRole("button", { name: "Get proof link" }).click();
+    await page.getByText(/\/p\/sess_/).waitFor();
     await page.getByLabel("Amount, dollars").fill("25");
     // By default the customer gives their own address through a link: nothing is typed by hand.
     assert.equal(await page.getByLabel(/Customer's USDC address/).count(), 0, "no address field while asking by link");

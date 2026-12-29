@@ -67,6 +67,8 @@ export type PayLink = {
   active: boolean;
   createdAt: string;
   opened: number;
+  /** An invoice that reminds its customer until it's paid. The address is gone once reminding is over. */
+  bill?: { to?: string; dueAt: string; sent: number[]; ended?: "paid" | "customer" | "business" | "done" };
 };
 export type Plan = {
   id: string;
@@ -84,8 +86,10 @@ export type Plan = {
 export type NewPlan = { label: string; amountCents: number; every: "week" | "month"; customer: string; dueDays?: number; startAt?: string; maxInvoices?: number };
 export type TillSale = { id: string; checkout_url: string; amountCents: number; saleCents: number; expiresAt: string; merchantName: string };
 export type TillStatus = { state: "waiting" | "confirming" | "paid" | "short" | "expired" | "review"; amountCents: number; receivedCents?: number };
+export type IncomeShare = { id: string; label: string; months: number; createdAt: string; expiresAt: string; url: string };
 export type NewLink = {
   label: string;
+  dueAt?: string;
   once?: boolean;
   amountCents?: number;
   reference?: string;
@@ -277,6 +281,11 @@ export const api = {
   resendWebhook: (org: string, id: string, event: string) => call<{ ok: true }>("POST", `/orgs/${org}/projects/${id}/webhooks/${event}/resend`),
   links: (org: string, id: string) => call<{ links: PayLink[] }>("GET", `/orgs/${org}/projects/${id}/links`),
   makeLink: (org: string, id: string, l: NewLink) => call<{ link: PayLink; emailed?: { sent: boolean; error?: string } }>("POST", `/orgs/${org}/projects/${id}/links`, l),
+  incomeShares: (org: string, id: string) => call<{ shares: IncomeShare[] }>("GET", `/orgs/${org}/projects/${id}/income-shares`),
+  shareIncome: (org: string, id: string, b: { label: string; months: number; days: number }, proof: string) => call<{ share: IncomeShare }>("POST", `/orgs/${org}/projects/${id}/income-shares`, { ...b, proof }),
+  unshareIncome: (org: string, id: string, share: string) => call<{ ok: true }>("POST", `/orgs/${org}/projects/${id}/income-shares/${share}/off`, {}),
+  stopReminders: (org: string, id: string, link: string) => call<{ link: PayLink }>("POST", `/orgs/${org}/projects/${id}/links/${link}/stop-reminders`, {}),
+  proofLink: (org: string, id: string, sid: string) => call<{ url: string }>("POST", `/orgs/${org}/projects/${id}/payments/${sid}/proof`, {}),
   plans: (org: string, id: string) => call<{ plans: Plan[] }>("GET", `/orgs/${org}/projects/${id}/plans`),
   makePlan: (org: string, id: string, b: NewPlan) => call<{ plan: Plan }>("POST", `/orgs/${org}/projects/${id}/plans`, b),
   cancelPlan: (org: string, id: string, plan: string) => call<{ plan: Plan }>("POST", `/orgs/${org}/projects/${id}/plans/${plan}/cancel`, {}),

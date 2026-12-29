@@ -11,6 +11,8 @@
  *   /v1/... with no credential       -> refused
  *   /l/plinkt_... (a test link)      -> sandbox; any other /l/ -> live
  *   /r/<id>.rfdt_... (a test refund) -> sandbox; any other /r/ -> live
+ *   /p/<id>.prft_... (test proof)    -> sandbox; any other /p/ -> live
+ *   /i/<id>.inct_... (test income)   -> sandbox; any other /i/ -> live
  *   page, assets, preflight          -> live, or the sandbox while live is down
  *
  * The checkout page, its assets and CORS preflights are the same on both
@@ -54,6 +56,9 @@ export function routeFor(method: string, path: string, headers: { authorization?
   if (p.startsWith("/l/")) return { to: p.startsWith("/l/plinkt_") ? "sandbox" : "live" };
   // Refund links too: the other server would only say the link isn't active.
   if (p.startsWith("/r/")) return { to: /^\/r\/[^./]+\.rfdt_/.test(p) ? "sandbox" : "live" };
+  // Proof of payment most of all: a live one is only ever answered by live.
+  if (p.startsWith("/p/")) return { to: /^\/p\/[^./]+\.prft_/.test(p) ? "sandbox" : "live" };
+  if (p.startsWith("/i/")) return { to: /^\/i\/[^./]+\.inct_/.test(p) ? "sandbox" : "live" };
   if (method === "GET" || method === "HEAD") return { to: "live", shared: true };
   return { to: "live" };
 }

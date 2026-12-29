@@ -662,6 +662,11 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
       })),
     };
   });
+  // A page anyone can open to check this payment is real.
+  app.post("/app/api/orgs/:org/projects/:id/payments/:sid/proof", { schema: { params: obj({ org: ID, id: ID, sid: ID }, ["org", "id", "sid"]) } }, async (req) => {
+    const g = await project(req, "view");
+    return deps.engine.proofLinkFor(g.merchant.id, (req.params as { sid: string }).sid);
+  });
   app.get("/app/api/orgs/:org/projects/:id/payments/:sid", { schema: { params: obj({ org: ID, id: ID, sid: ID }, ["org", "id", "sid"]) } }, async (req) => {
     const g = await project(req, "view");
     const s = await deps.engine.sessionFor(g.merchant.id, (req.params as { sid: string }).sid);
@@ -822,6 +827,8 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
             expiresAt: { type: "string", format: "date-time", maxLength: 40 },
             maxPayments: { type: "integer", minimum: 1, maximum: 500 },
             sendTo: EMAIL,
+            // With sendTo: remind them by email around this date until it's paid.
+            dueAt: { type: "string", format: "date-time", maxLength: 40 },
           },
           ["label"],
         ),
@@ -829,7 +836,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     },
     async (req, reply) => {
       const g = await project(req, "projects.develop");
-      const b = req.body as { amountCents?: number; label: string; reference?: string; once?: boolean; custom?: { minCents: number; maxCents: number }; items?: LinkItem[]; expiresAt?: string; maxPayments?: number; sendTo?: string };
+      const b = req.body as { amountCents?: number; label: string; reference?: string; once?: boolean; custom?: { minCents: number; maxCents: number }; items?: LinkItem[]; expiresAt?: string; maxPayments?: number; sendTo?: string; dueAt?: string };
       if (b.sendTo && !b.once) return reply.code(400).send({ error: { code: "INVALID_REQUEST", message: "Only an invoice can be emailed." } });
       const l = await deps.engine.createLink(g.merchant.id, {
         label: b.label,
@@ -840,17 +847,24 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
         ...(b.items?.length ? { items: b.items } : {}),
         ...(b.expiresAt ? { expiresAt: new Date(b.expiresAt) } : {}),
         ...(b.maxPayments ? { maxPayments: b.maxPayments } : {}),
+        ...(b.sendTo && b.dueAt ? { bill: { to: b.sendTo, dueAt: new Date(b.dueAt) } } : {}),
       });
       await audit(req, g.account.id, g.org.id, b.once ? "invoice made" : "payment link made", `${g.merchant.id} ${l.id}`);
       const view = linkView(l);
       let emailed: { sent: boolean; error?: string } | undefined;
       if (b.sendTo) {
-        emailed = await A.mailInvoice(g.org.id, { to: b.sendTo, merchantName: g.merchant.name, domain: g.merchant.domain, label: l.label, reference: l.reference, totalCents: l.amountCents, ...(l.items ? { items: l.items } : {}), url: view.url, ...(l.expiresAt ? { expiresAt: l.expiresAt } : {}) });
+        emailed = await A.mailInvoice(g.org.id, { to: b.sendTo, merchantName: g.merchant.name, domain: g.merchant.domain, label: l.label, reference: l.reference, totalCents: l.amountCents, ...(l.items ? { items: l.items } : {}), url: view.url, ...(l.bill ? { dueAt: l.bill.dueAt } : {}), ...(l.expiresAt ? { expiresAt: l.expiresAt } : {}) });
         if (emailed.sent) await audit(req, g.account.id, g.org.id, "invoice emailed", `${g.merchant.id} ${l.id}`);
       }
       return reply.code(201).send({ link: view, ...(emailed ? { emailed } : {}) });
     },
   );
+  app.post("/app/api/orgs/:org/projects/:id/links/:link/stop-reminders", { schema: { params: obj({ org: ID, id: ID, link: ID }, ["org", "id", "link"]) } }, async (req) => {
+    const g = await project(req, "projects.develop");
+    const l = await deps.engine.stopReminders(g.merchant.id, (req.params as { link: string }).link);
+    await audit(req, g.account.id, g.org.id, "invoice reminders stopped", `${g.merchant.id} ${l.id}`);
+    return { link: linkView(l) };
+  });
   /* ----- billing plans: an invoice emailed every week or month ----- */
   app.get("/app/api/orgs/:org/projects/:id/plans", { schema: projParams }, async (req) => {
     const g = await project(req, "view");
@@ -1036,6 +1050,26 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     return projectView(await deps.engine.merchant(g.merchant.id));
   });
 
+  // Read-only income records for a lender, landlord or accountant. Making one shows income outside, so it is asked
+  // for with a passkey touch, by those who handle the money.
+  app.get("/app/api/orgs/:org/projects/:id/income-shares", { schema: projParams }, async (req) => {
+    const g = await project(req, "income.view");
+    return { shares: (await deps.engine.incomeShares(g.merchant.id)).map(({ share, url }) => ({ ...share, url })) };
+  });
+  app.post("/app/api/orgs/:org/projects/:id/income-shares", { schema: { ...projParams, body: obj({ label: { type: "string", minLength: 1, maxLength: 120 }, months: { type: "integer", enum: [3, 6, 12] }, days: { type: "integer", minimum: 1, maximum: 90 }, proof: PROOF }, ["label", "months", "days", "proof"]) } }, async (req, reply) => {
+    const g = await project(req, "income.share");
+    const b = req.body as { label: string; months: number; days: number };
+    const { share, url } = await deps.engine.shareIncome(g.merchant.id, b);
+    await audit(req, g.account.id, g.org.id, "income record shared", `${g.merchant.id} ${share.id}: ${share.label}`);
+    return reply.code(201).send({ share: { ...share, url } });
+  });
+  app.post("/app/api/orgs/:org/projects/:id/income-shares/:share/off", { schema: { params: obj({ org: ID, id: ID, share: ID }, ["org", "id", "share"]) } }, async (req) => {
+    const g = await project(req, "income.view");
+    const share = (req.params as { share: string }).share;
+    await deps.engine.unshareIncome(g.merchant.id, share);
+    await audit(req, g.account.id, g.org.id, "income record turned off", `${g.merchant.id} ${share}`);
+    return { ok: true };
+  });
   // Where payments on other EVM networks are paid out, on those networks. Same checks and hold as the main address.
   app.post("/app/api/orgs/:org/projects/:id/network-payouts", { schema: { ...projParams, body: obj({ chains: { type: "array", minItems: 1, maxItems: 10, uniqueItems: true, items: { type: "string", enum: [...RECEIVING_CHAINS] } }, address: { type: "string", minLength: 42, maxLength: 42 }, proof: PROOF }, ["chains", "address", "proof"]) } }, async (req) => {
     const g = await project(req, "addresses.manage");

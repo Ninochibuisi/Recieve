@@ -339,6 +339,8 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
             </dl>
           </div>
 
+          {["paid", "converting", "forwarding", "settled"].includes(p.state) ? <Proof org={org.id} project={project} sid={p.id} /> : null}
+
           <div className="panel">
             <h2 className="h2">On the network</h2>
             {p.deposits.length + p.walletPayments.length + p.sentToYou.length + p.sentPending.length === 0 ? (
@@ -640,6 +642,38 @@ function Refunds({ org, project, p, onChange }: { org: OrgRef; project: string; 
         </p>
       ) : null}
       <Problem error={error} />
+    </div>
+  );
+}
+
+/** A link to send to anyone who needs to know the payment is real: a courier, a branch, the customer. */
+function Proof({ org, project, sid }: { org: string; project: string; sid: string }) {
+  const [url, setUrl] = useState("");
+  const [state, setState] = useState<"" | "busy" | "copied">("");
+  const [error, setError] = useState<string | null>(null);
+  const get = async () => {
+    setState("busy");
+    setError(null);
+    try {
+      const r = await api.proofLink(org, project, sid);
+      setUrl(r.url);
+      await navigator.clipboard?.writeText(r.url).then(() => setState("copied"), () => setState(""));
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Couldn't make the link.");
+      setState("");
+    }
+  };
+  return (
+    <div className="panel stack-sm">
+      <h2 className="h2">Proof of payment</h2>
+      <p className="muted">Send this link to a courier or a colleague. It checks the payment again each time it's opened, so it can't be faked like a screenshot.</p>
+      <Problem error={error} />
+      {url ? <p className="mono break small">{url}</p> : null}
+      <div>
+        <Button kind="soft" busy={state === "busy"} onClick={() => void get()}>
+          {state === "copied" ? "Copied" : url ? "Copy proof link" : "Get proof link"}
+        </Button>
+      </div>
     </div>
   );
 }

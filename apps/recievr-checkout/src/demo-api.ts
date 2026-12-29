@@ -200,6 +200,9 @@ export function demoApi(sessionId: string, opts: { testMode?: boolean } = {}): C
     },
 
     async setPayer() {},
+    async proof() {
+      return { url: `${location.origin}/p/demo` };
+    },
     async feedback() {
       await sleep(500);
     },

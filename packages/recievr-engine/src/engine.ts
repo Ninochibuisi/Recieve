@@ -381,6 +381,8 @@ export type Merchant = {
    * same checks and 24-hour hold as the main one. A network without one isn't offered to customers.
    */
   networkPayouts?: Partial<Record<ChainId, SettlementAddress>>;
+  /** Read-only income records shared with a lender, landlord or accountant. */
+  incomeShares?: IncomeShare[];
   /** Billing plans: an invoice emailed to one customer every week or month. */
   plans?: BillingPlan[];
 };
@@ -411,9 +413,36 @@ export type PaymentLink = {
   createdAt: Date;
   /** How many checkouts the link has made. */
   opened: number;
+  /** An invoice that reminds its customer by email until it's paid. */
+  bill?: InvoiceBill;
   /** An invoice's current checkout, so a second visit reopens it. Stored sealed with the project, never shown. */
   open?: { sessionId: string; token: string };
 };
+/**
+ * Who an invoice reminds, and when it's due. The address is removed as soon as reminding is over: paid, stopped, or
+ * the last reminder sent.
+ */
+export type InvoiceBill = { to?: string; dueAt: Date; sent: number[]; ended?: "paid" | "customer" | "business" | "done" };
+/** Days from the due date that a reminder goes out: before, on the day, then further apart. */
+export const REMINDER_DAYS = [-3, 0, 3, 7, 14] as const;
+/** A link to a business's own income through Recievr: monthly totals, never a customer or an order. */
+export type IncomeShare = { id: string; label: string; months: number; createdAt: Date; expiresAt: Date; secret: string };
+export type IncomeRecord = {
+  merchantName: string;
+  merchantDomain: string;
+  /** Newest first, months without a payment included, so a gap can't be hidden. The first is the month so far. */
+  months: { month: string; payments: number; receivedCents: number; refundedCents: number }[];
+  receivedCents: number;
+  refundedCents: number;
+  payments: number;
+  /** How many different wallets paid, and the largest one's share: a business paying itself shows here. */
+  payers: number;
+  topPayerBps: number;
+  checkedAt: Date;
+  expiresAt: Date;
+  testMode: boolean;
+};
+export const INCOME_LIMITS = { shares: 10, months: [3, 6, 12] as readonly number[], maxDays: 90, payments: 10_000 };
 export type LinkItem = { label: string; quantity: number; unitCents: number };
 
 /** One invoice a plan sent. */
@@ -467,6 +496,25 @@ export type LinkInput = {
   items?: LinkItem[];
   expiresAt?: Date;
   maxPayments?: number;
+  /** An invoice only: remind this customer by email around the due date until it's paid. */
+  bill?: { to: string; dueAt: Date };
+};
+/** One reminder to email. */
+export type Reminder = { merchant: Merchant; link: PaymentLink; to: string; dueAt: Date; day: number };
+/** What anyone holding a proof link may see about a payment, read afresh each time it's opened. */
+export type PaymentProof = {
+  state: "paid" | "refunded" | "part_refunded" | "checking" | "not_paid";
+  merchantName: string;
+  merchantDomain: string;
+  reference: string;
+  amountCents: number;
+  refundedCents: number;
+  paidAt?: Date;
+  paidWith?: ReceiptMail["paidWith"];
+  txHash?: string;
+  chain?: ChainId;
+  checkedAt: Date;
+  testMode: boolean;
 };
 
 const MIN_CENTS = 100;
@@ -552,6 +600,8 @@ export type Session = {
    * when the network was picked, and the main terms to go back to if they pick another.
    */
   away?: { payout: SettlementAddress; home: { token: Token; payTo?: string } };
+  /** The secret in this payment's proof link, once someone asked for one. */
+  proof?: string;
   /** Paid on another network than the one shown, and matched anyway: the network that was asked for. */
   movedFrom?: ChainId;
   /** The company wallet this payment is converted into and paid out from. */
@@ -629,6 +679,13 @@ export const refundToken = (sessionId: string, r: Pick<Refund, "id" | "ask">) =>
 
 /** A report a person still has to look at. */
 export const needsPerson = (s: Pick<Session, "reports">) => (s.reports ?? []).some((r) => r.escalated && !r.resolved);
+const PROOF_TOKEN = /^(sess_[A-Za-z0-9_-]{6,58})\.prft?_([A-Za-z0-9_-]{32})$/;
+const INCOME_TOKEN = /^(mer_[A-Za-z0-9_-]{6,58})\.(inct?_[A-Za-z0-9_-]{6,58})\.([A-Za-z0-9_-]{32})$/;
+const INCOME_RATE = { burst: 20, perSecond: 20 / 3600 };
+const PROOF_LIMIT = { burst: 30, perSecond: 30 / 600 };
+const DAY_MS = 86_400_000;
+/** Reminding is over: the address goes with it. */
+const endBill = ({ to: _to, ...bill }: InvoiceBill, ended: NonNullable<InvoiceBill["ended"]>): InvoiceBill => ({ ...bill, ended });
 const DONE_STATES = new Set(["paid", "converting", "forwarding", "settled"]);
 
 
@@ -1408,6 +1465,7 @@ export class RecievrEngine {
       amountCents = cents(input.amountCents, "the amount");
     }
     const now = this.ports.clock.now();
+    const bill = input.bill && this.checkBill(input.bill, once, now, input.expiresAt);
     if (input.expiresAt !== undefined && (!(input.expiresAt instanceof Date) || Number.isNaN(input.expiresAt.getTime()) || input.expiresAt <= now || input.expiresAt.getTime() - now.getTime() > 366 * 86_400_000)) throw new EngineError("INVALID_REQUEST", "the end date must be in the next year");
     if (input.maxPayments !== undefined && (once || !Number.isSafeInteger(input.maxPayments) || input.maxPayments < 1 || input.maxPayments > LINK_LIMITS.maxPayments)) throw new EngineError("INVALID_REQUEST", `a payment limit is for a reusable link, from 1 to ${LINK_LIMITS.maxPayments}`);
     // Without one, the name stands in, less any character a reference can't hold.
@@ -1422,6 +1480,7 @@ export class RecievrEngine {
       ...(items ? { items } : {}),
       ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}),
       ...(input.maxPayments ? { maxPayments: input.maxPayments, paid: 0, tracked: [] } : {}),
+      ...(bill ? { bill } : {}),
       label,
       reference,
       once,
@@ -1525,6 +1584,12 @@ export class RecievrEngine {
         // Paid or overdue: read from the checkouts each invoice's link started, not from any flag.
         const recent = await this.store.sessionsFor(m.id, 500);
         const paidLinks = new Set(recent.filter((s) => s.linkId && PAID_STATES.has(s.state)).map((s) => s.linkId as string));
+        // A busy project's invoice can be older than those: its own checkout is asked too.
+        for (const inv of (m.plans ?? []).flatMap((x) => x.invoices)) {
+          if (inv.state === "paid" || paidLinks.has(inv.linkId)) continue;
+          const l = (m.links ?? []).find((x) => x.id === inv.linkId);
+          if (l && (await this.invoiceState(m, l, [])) === "paid") paidLinks.add(l.id);
+        }
         const events: { type: WebhookEventType; data: Record<string, unknown> }[] = [];
         const plans: BillingPlan[] = [];
         for (const plan of m.plans ?? []) {
@@ -1573,6 +1638,7 @@ export class RecievrEngine {
                 ...(plan.items ? { items: plan.items } : { amountCents: plan.amountCents }),
                 // Payable for a while after it's overdue, so a late customer can still pay the same invoice.
                 expiresAt: new Date(dueAt.getTime() + 30 * 86_400_000),
+                bill: { to: plan.customer, dueAt },
               });
             } catch (err) {
               console.error(`[recievr] plan ${plan.id} couldn't make invoice ${number}: ${(err as Error).message}`);
@@ -1598,6 +1664,220 @@ export class RecievrEngine {
       });
     }
     return run;
+  }
+
+  private checkBill(b: { to: string; dueAt: Date }, once: boolean, now: Date, expiresAt?: Date): InvoiceBill {
+    if (!once) throw new EngineError("INVALID_REQUEST", "only an invoice can send reminders");
+    const to = typeof b.to === "string" ? b.to.trim().toLowerCase() : "";
+    if (!EMAIL_RE.test(to) || to.length > 254) throw new EngineError("INVALID_REQUEST", "that isn't an email address");
+    if (!(b.dueAt instanceof Date) || Number.isNaN(b.dueAt.getTime()) || b.dueAt <= now || b.dueAt.getTime() - now.getTime() > 366 * 86_400_000) throw new EngineError("INVALID_REQUEST", "the due date must be in the next year");
+    if (expiresAt && expiresAt < b.dueAt) throw new EngineError("INVALID_REQUEST", "the invoice can't close before it's due");
+    return { to, dueAt: b.dueAt, sent: [] };
+  }
+
+  /** Where an invoice stands, read from its checkouts: "paying" is money on its way, or part of it here. */
+  private async invoiceState(m: Merchant, link: PaymentLink, recent: Session[]): Promise<"paid" | "paying" | "unpaid"> {
+    const all = recent.filter((s) => s.linkId === link.id);
+    const open = link.open && (await this.store.getSession(link.open.sessionId))?.value;
+    if (open && open.merchantId === m.id) all.push(open);
+    if (all.some((s) => PAID_STATES.has(s.state))) return "paid";
+    return all.some((s) => s.deposits.length > 0 && s.state !== "refunded") ? "paying" : "unpaid";
+  }
+
+  /**
+   * The reminders due now. Each is recorded before it's returned, so a repeated or crashed run may miss one but
+   * never sends it twice. Never sent for an invoice that's paid, being paid, closed, switched off or in a paused
+   * project. After downtime only the latest is sent, not every one that was missed.
+   */
+  async dueReminders(): Promise<Reminder[]> {
+    const out: Reminder[] = [];
+    for (const listed of await this.store.listMerchants()) {
+      const waiting = (listed.links ?? []).filter((l) => l.bill && !l.bill.ended);
+      if (!waiting.length || listed.pausedAt) continue;
+      const recent = await this.store.sessionsFor(listed.id, 500);
+      for (const { id } of waiting) {
+        const r = await this.changeBill(listed.id, id, async (m, link, bill) => {
+          const now = this.ports.clock.now();
+          const state = await this.invoiceState(m, link, recent);
+          if (state === "paid") return { next: endBill(bill, "paid") };
+          if (state === "paying" || !link.active) return null;
+          if (link.expiresAt && link.expiresAt <= now) return { next: endBill(bill, "done") };
+          const at = (d: number) => bill.dueAt.getTime() + d * DAY_MS;
+          // A reminder dated before the invoice was made, or a day after it, would only nag.
+          const due = REMINDER_DAYS.filter((d) => at(d) <= now.getTime() && at(d) > link.createdAt.getTime() + DAY_MS && !bill.sent.includes(d));
+          const day = due.at(-1);
+          if (day === undefined) return null;
+          const sent = [...bill.sent, ...due];
+          const next = day === REMINDER_DAYS.at(-1) ? endBill({ ...bill, sent }, "done") : { ...bill, sent };
+          return { next, reminder: { link, to: bill.to as string, dueAt: bill.dueAt, day } };
+        });
+        if (r?.reminder) out.push({ merchant: r.merchant, ...r.reminder });
+      }
+    }
+    return out;
+  }
+
+  /** Reads an invoice's reminders afresh, one change at a time, and saves what `fn` decides. */
+  private async changeBill(merchantId: string, linkId: string, fn: (m: Merchant, link: PaymentLink, bill: InvoiceBill) => Promise<{ next: InvoiceBill; reminder?: Omit<Reminder, "merchant"> } | null>) {
+    return this.oneAtATime(`link:${linkId}`, async () => {
+      const m = await this.merchant(merchantId);
+      const link = (m.links ?? []).find((l) => l.id === linkId);
+      if (!link?.bill || link.bill.ended) return null;
+      const r = await fn(m, link, link.bill);
+      if (!r) return null;
+      const merchant: Merchant = { ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? { ...l, bill: r.next } : l)) };
+      await this.store.putMerchant(merchant);
+      return { ...r, merchant };
+    });
+  }
+
+  /** The business stops an invoice's reminders. Final, like the customer's own choice. */
+  async stopReminders(merchantId: string, linkId: string): Promise<PaymentLink> {
+    await this.changeBill(merchantId, linkId, async (_m, _l, bill) => ({ next: endBill(bill, "business") }));
+    const link = (await this.links(merchantId)).find((l) => l.id === linkId);
+    if (!link) throw new EngineError("NOT_FOUND", "no such link");
+    return link;
+  }
+
+  /** The customer stops the reminders for one invoice, from the link in the email. The invoice can still be paid. */
+  async customerStopsReminders(linkId: string, visitor: string): Promise<{ merchantName: string }> {
+    this.limit(`link-visitor:${visitor}`, LINK_LIMITS.perVisitor);
+    const { m } = await this.openableLink(linkId);
+    await this.changeBill(m.id, linkId, async (_m, _l, bill) => ({ next: endBill(bill, "customer") }));
+    return { merchantName: m.name };
+  }
+
+  /* ---------- income record ---------- */
+
+  /** Makes a link to this business's monthly income, for someone it wants to show. Ends by itself. */
+  async shareIncome(merchantId: string, input: { label: string; months: number; days: number }): Promise<{ share: Omit<IncomeShare, "secret">; url: string }> {
+    const label = cleanLabel(input.label);
+    if (!label) throw new EngineError("INVALID_REQUEST", "say who it's for");
+    if (!INCOME_LIMITS.months.includes(input.months)) throw new EngineError("INVALID_REQUEST", "choose 3, 6 or 12 months");
+    if (!Number.isSafeInteger(input.days) || input.days < 1 || input.days > INCOME_LIMITS.maxDays) throw new EngineError("INVALID_REQUEST", `it can stay open from 1 to ${INCOME_LIMITS.maxDays} days`);
+    return this.oneAtATime(`income:${merchantId}`, async () => {
+      const m = await this.merchant(merchantId);
+      const now = this.ports.clock.now();
+      const live = (m.incomeShares ?? []).filter((x) => x.expiresAt > now);
+      if (live.length >= INCOME_LIMITS.shares) throw new EngineError("INVALID_REQUEST", `up to ${INCOME_LIMITS.shares} can be shared at once; turn one off first`);
+      const share: IncomeShare = { id: this.ports.random.id(this.cfg.livemode ? "inc" : "inct"), label, months: input.months, createdAt: now, expiresAt: new Date(now.getTime() + input.days * DAY_MS), secret: randomBytes(24).toString("base64url") };
+      await this.store.putMerchant({ ...m, incomeShares: [share, ...live] });
+      return this.incomeView(m.id, share);
+    });
+  }
+
+  async incomeShares(merchantId: string): Promise<{ share: Omit<IncomeShare, "secret">; url: string }[]> {
+    const now = this.ports.clock.now();
+    return ((await this.merchant(merchantId)).incomeShares ?? []).filter((x) => x.expiresAt > now).map((x) => this.incomeView(merchantId, x));
+  }
+
+  async unshareIncome(merchantId: string, shareId: string): Promise<void> {
+    await this.oneAtATime(`income:${merchantId}`, async () => {
+      const m = await this.merchant(merchantId);
+      if (!(m.incomeShares ?? []).some((x) => x.id === shareId)) throw new EngineError("NOT_FOUND", "nothing shared under this id");
+      await this.store.putMerchant({ ...m, incomeShares: (m.incomeShares ?? []).filter((x) => x.id !== shareId) });
+    });
+  }
+
+  private incomeView(merchantId: string, { secret, ...share }: IncomeShare) {
+    return { share, url: `${this.cfg.checkoutBase.replace(/[/]+$/, "")}/i/${merchantId}.${share.id}.${secret}` };
+  }
+
+  /** What an income link shows, added up afresh from the payments themselves each time. */
+  async incomeRecord(token: string, visitor: string): Promise<IncomeRecord> {
+    this.limit(`income-visitor:${visitor}`, INCOME_RATE);
+    const t = INCOME_TOKEN.exec(token);
+    const m = t && (await this.store.getMerchant(t[1] as string));
+    const share = m?.incomeShares?.find((x) => x.id === t?.[2]);
+    const want = Buffer.from(share?.secret ?? "");
+    const given = Buffer.from(t?.[3] ?? "");
+    const now = this.ports.clock.now();
+    if (!m || !share || !want.length || want.length !== given.length || !timingSafeEqual(want, given) || share.expiresAt <= now) throw new EngineError("NOT_FOUND", "no such record");
+    this.limit(`income:${share.id}`, INCOME_RATE);
+    const all = await this.store.sessionsFor(m.id, INCOME_LIMITS.payments + 1);
+    // A total that leaves payments out would be wrong, and nobody could tell.
+    if (all.length > INCOME_LIMITS.payments) throw new EngineError("SESSION_CLOSED", "too many payments to add up here");
+    const months = Array.from({ length: share.months }, (_, i) => ({ month: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1)).toISOString().slice(0, 7), payments: 0, receivedCents: 0, refundedCents: 0 }));
+    const by = new Map(months.map((x) => [x.month, x]));
+    const payers = new Map<string, number>();
+    for (const s of all) {
+      if (!DONE_STATES.has(s.state)) continue;
+      const at = s.history.find((h) => DONE_STATES.has(h.state))?.at;
+      const row = at && by.get(new Date(at).toISOString().slice(0, 7));
+      if (!row) continue;
+      row.payments++;
+      row.receivedCents += s.amountCents;
+      row.refundedCents += Math.min(s.amountCents, (s.refunds ?? []).filter((x) => x.status === "confirmed").reduce((a, x) => a + x.amountCents, 0));
+      const who = s.deposits[0]?.senders[0]?.toLowerCase() ?? `unknown:${s.id}`;
+      payers.set(who, (payers.get(who) ?? 0) + s.amountCents);
+    }
+    const sum = (k: "payments" | "receivedCents" | "refundedCents") => months.reduce((a, x) => a + x[k], 0);
+    const receivedCents = sum("receivedCents");
+    return {
+      merchantName: m.name,
+      merchantDomain: m.domain,
+      months,
+      receivedCents,
+      refundedCents: sum("refundedCents"),
+      payments: sum("payments"),
+      payers: payers.size,
+      topPayerBps: receivedCents ? Math.round((Math.max(...payers.values()) / receivedCents) * 10_000) : 0,
+      checkedAt: now,
+      expiresAt: share.expiresAt,
+      testMode: !this.cfg.livemode,
+    };
+  }
+
+  /* ---------- proof of payment ---------- */
+
+  /**
+   * A link that proves a payment. A screenshot can be faked; this page is ours and reads the payment again each
+   * time it's opened, so a refund or a payment that fell through shows there too. Made only once it's paid.
+   */
+  async proofLink(clientToken: string): Promise<{ url: string }> {
+    return this.makeProof(await this.sessionIdByToken(clientToken));
+  }
+  async proofLinkFor(merchantId: string, sessionId: string): Promise<{ url: string }> {
+    const s = await this.sessionFor(merchantId, sessionId);
+    if (!s) throw new EngineError("NOT_FOUND", "payment not found");
+    return this.makeProof(s.id);
+  }
+  private async makeProof(sessionId: string): Promise<{ url: string }> {
+    const s = await this.mutate(sessionId, (x) => {
+      if (x.proof) return false;
+      if (!DONE_STATES.has(x.state)) throw new EngineError("SESSION_CLOSED", "there's proof of a payment once it's confirmed");
+      x.proof = randomBytes(24).toString("base64url");
+    });
+    const secret = s?.proof ?? (await this.store.getSession(sessionId))?.value.proof;
+    if (!secret) throw new EngineError("NOT_FOUND", "payment not found");
+    return { url: `${this.cfg.checkoutBase.replace(/[/]+$/, "")}/p/${sessionId}.${this.cfg.livemode ? "prf" : "prft"}_${secret}` };
+  }
+
+  /** What a proof link shows. The same answer for every wrong link, compared in constant time. */
+  async proof(token: string, visitor: string): Promise<PaymentProof> {
+    this.limit(`proof-visitor:${visitor}`, PROOF_LIMIT);
+    const t = PROOF_TOKEN.exec(token);
+    const s = t && (await this.store.getSession(t[1] as string))?.value;
+    const want = Buffer.from(s?.proof ?? "");
+    const given = Buffer.from(t?.[2] ?? "");
+    const m = s && want.length > 0 && want.length === given.length && timingSafeEqual(want, given) ? await this.store.getMerchant(s.merchantId) : null;
+    if (!s || !m) throw new EngineError("NOT_FOUND", "no such payment");
+    const r = this.receiptMail("", s, m);
+    const back = (s.refunds ?? []).filter((x) => x.status === "confirmed").reduce((a, x) => a + x.amountCents, 0);
+    // "failed" is a payout to the business that needs a person: the customer's own payment was still confirmed.
+    const paid = DONE_STATES.has(s.state) || (s.state === "failed" && s.history.some((h) => DONE_STATES.has(h.state)));
+    const state = s.state === "refunded" || (paid && back >= s.amountCents) ? "refunded" : s.state === "held" ? "checking" : !paid ? "not_paid" : back > 0 ? "part_refunded" : "paid";
+    return {
+      state,
+      merchantName: r.merchantName,
+      merchantDomain: r.merchantDomain,
+      reference: r.reference,
+      amountCents: r.amountCents,
+      refundedCents: back,
+      ...(paid ? { paidAt: r.paidAt, ...(r.paidWith ? { paidWith: r.paidWith } : {}), ...(r.txHash ? { txHash: r.txHash } : {}), ...(r.chain ? { chain: r.chain } : {}) } : {}),
+      checkedAt: this.ports.clock.now(),
+      testMode: r.testMode,
+    };
   }
 
   /** What a visitor sees before paying: enough to choose an amount, nothing about the business's other links. */

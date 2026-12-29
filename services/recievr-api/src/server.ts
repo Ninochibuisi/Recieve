@@ -13,7 +13,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { CHAINS, FEE_LEVEL, NATIVE, SAME_COIN_CHAINS, VERIFIED_TOKENS, confirmationsFor, etaSeconds, isCheckoutChain, isSameToken, settlementAsset, take, BoundedMap, clientKeys, type Bucket, type ChainId, type Token } from "@recievr/core";
+import { CHAINS, FEE_LEVEL, NATIVE, SAME_COIN_CHAINS, TX_EXPLORERS, VERIFIED_TOKENS, confirmationsFor, etaSeconds, isCheckoutChain, isSameToken, settlementAsset, take, BoundedMap, clientKeys, type Bucket, type ChainId, type Token } from "@recievr/core";
 import type { LivePrices } from "@recievr/chain";
 import { EngineError, RECEIPT_CONSENT, REPORT_CATEGORIES, SIMULATED_OUTCOMES, refundedCents, type CheckoutView, type RecievrEngine, type PayoutService, type ReportCategory, type SandboxSimulator, type Session, type SimulatedOutcome } from "@recievr/engine";
 
@@ -244,7 +244,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       // The checkout page sets its own policy (frame-ancestors per merchant) and caching.
       if (isPage(req.url) && (k === "x-frame-options" || (["content-security-policy", "cache-control", "cross-origin-resource-policy"].includes(k) && reply.getHeader(k)))) continue;
       // A payment link's own page sets a policy that allows its inline style and nothing else.
-      if ((req.url.startsWith("/l/") || req.url.startsWith("/r/")) && k === "content-security-policy" && reply.getHeader(k)) continue;
+      if ((req.url.startsWith("/l/") || req.url.startsWith("/r/") || req.url.startsWith("/p/") || req.url.startsWith("/i/")) && k === "content-security-policy" && reply.getHeader(k)) continue;
       reply.header(k, v);
     }
     return payload;
@@ -363,7 +363,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   const esc = (x: string) => x.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   const page = (title: string, body: string) =>
     `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>` +
-    `<style>body{font:16px/1.5 system-ui,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;background:#f6f5f2;color:#151515}main{width:min(360px,100% - 32px);background:#fff;border-radius:16px;padding:24px;box-shadow:0 1px 3px #0001}h1{font-size:20px;margin:0 0 4px}p{margin:0 0 16px;color:#555}label{display:block;font-weight:600;margin-bottom:6px}input{box-sizing:border-box;width:100%;font:inherit;padding:12px;border:1px solid #ccc;border-radius:10px}button{margin-top:16px;width:100%;font:inherit;font-weight:600;padding:12px;border:0;border-radius:999px;background:#151515;color:#fff;cursor:pointer}.err{color:#a1261b}</style>` +
+    `<style>body{font:16px/1.5 system-ui,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;background:#f6f5f2;color:#151515}main{box-sizing:border-box;margin:16px 0;width:min(408px,100% - 32px);background:#fff;border-radius:16px;padding:24px;box-shadow:0 1px 3px #0001}h1{font-size:20px;margin:0 0 4px}p{margin:0 0 16px;color:#555}label{display:block;font-weight:600;margin-bottom:6px}input{box-sizing:border-box;width:100%;font:inherit;padding:12px;border:1px solid #ccc;border-radius:10px}button{margin-top:16px;width:100%;font:inherit;font-weight:600;padding:12px;border:0;border-radius:999px;background:#151515;color:#fff;cursor:pointer}.err{color:#a1261b}</style>` +
     `<main>${body}</main></html>`;
   const sendPage = (reply: FastifyReply, code: number, title: string, body: string) =>
     reply
@@ -372,6 +372,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
       .type("text/html; charset=utf-8")
       .send(page(title, body));
+  const host = new URL(deps.checkoutOrigin).host;
   const linkProblem = (e: unknown) =>
     e instanceof EngineError && e.code === "SESSION_CLOSED"
       ? /limit/.test(e.message) ? "This link has sold out." : "This invoice is already paid."
@@ -397,6 +398,79 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       `<label for="again" style="margin-top:12px">Paste it again</label><input id="again" name="again" autocomplete="off" autocapitalize="off" spellcheck="false" required maxlength="100">` +
       (problem ? `<p id="err" class="err">${esc(problem)}</p>` : "") +
       `<button type="submit">Send my address</button></form><p style="margin:16px 0 0;font-size:14px">Paste it from your wallet. If it's an exchange address, make sure the exchange takes ${esc(a.symbol)} on ${esc(a.chainName)}. This link works until ${esc(a.expiresAt.toISOString().slice(0, 10))}.</p>`;
+    // Proof that a payment is real, for whoever the customer or the shop sends it to.
+    r.get("/p/:token", params, async (req, reply) => {
+      try {
+        const x = await deps.engine.proof((req.params as { token: string }).token, req.ip);
+        const time = (d: Date) => `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+        const said = {
+          paid: ["Paid", `${x.merchantName} has this payment.`],
+          part_refunded: ["Paid, partly refunded", `${usd(x.refundedCents)} went back to the customer.`],
+          refunded: ["Refunded", "This payment went back to the customer."],
+          checking: ["Being checked", `The money arrived and is being reviewed. Don't treat this as paid yet.`],
+          not_paid: ["Not paid", "This payment isn't confirmed. Don't treat this as paid."],
+        }[x.state] as [string, string];
+        const ok = x.state === "paid";
+        const rows: [string, string][] = [
+          ["Paid to", `${esc(x.merchantName)}<br>${esc(x.merchantDomain)}`],
+          ["Order", esc(x.reference)],
+          ...(x.paidAt ? [["Paid", esc(time(x.paidAt))] as [string, string]] : []),
+          ...(x.paidWith ? [["With", `${esc(x.paidWith.amount)} ${esc(x.paidWith.symbol)} on ${esc(x.paidWith.chainName)}`] as [string, string]] : []),
+        ];
+        const explorer = x.chain && x.txHash ? TX_EXPLORERS[x.chain as keyof typeof TX_EXPLORERS] : undefined;
+        return sendPage(
+          reply,
+          200,
+          said[0],
+          (x.testMode ? `<p class="err"><b>Test payment.</b> No real money moved. This proves nothing.</p>` : "") +
+            `<h1 style="font-size:28px${ok ? ";color:#1b7f37" : ";color:#a1261b"}">${said[0]}</h1><p style="font-size:32px;font-weight:700;color:#151515;margin:0">${usd(x.amountCents)}</p><p>${esc(said[1])}</p>` +
+            `<dl style="margin:0 0 16px">${rows.map(([k, v]) => `<div style="display:flex;justify-content:space-between;gap:16px;padding:10px 0;border-top:1px solid #eee"><dt style="color:#555">${k}</dt><dd style="margin:0;text-align:right;overflow-wrap:anywhere">${v}</dd></div>`).join("")}</dl>` +
+            (explorer && !x.testMode ? `<p><a href="${esc(explorer + (x.txHash as string))}" rel="noopener noreferrer" style="color:#151515">See the transaction</a></p>` : "") +
+            `<p style="font-size:14px;margin:0">Checked just now, ${esc(time(x.checkedAt))}. Trust this page only if your browser's address bar says <b>${esc(host)}</b>. A screenshot proves nothing: open the link yourself.</p>`,
+        );
+      } catch (e) {
+        const slow = e instanceof EngineError && e.code === "RATE_LIMITED";
+        return sendPage(reply, slow ? 429 : 404, "Payment", slow ? "<p>Too many tries. Wait a little and open the link again.</p>" : `<h1>No such payment</h1><p>This link doesn't prove a payment. Don't hand anything over because of it.</p>`);
+      }
+    });
+    // A business's income, for the lender or landlord it was shared with.
+    r.get("/i/:token", params, async (req, reply) => {
+      try {
+        const x = await deps.engine.incomeRecord((req.params as { token: string }).token, req.ip);
+        const name = (k: string) => new Date(`${k}-01T12:00:00Z`).toLocaleDateString("en-GB", { month: "short", year: "numeric", timeZone: "UTC" });
+        const td = (v: string, extra = "") => `<td style="padding:8px 0;border-top:1px solid #eee;text-align:right${extra}">${v}</td>`;
+        const th = (v: string) => `<th scope="col" style="text-align:right;font-weight:600;padding:0 0 8px">${v}</th>`;
+        return sendPage(
+          reply,
+          200,
+          "Income record",
+          (x.testMode ? `<p class="err"><b>Test record.</b> No real money moved. This proves nothing.</p>` : "") +
+            `<h1>${esc(x.merchantName)}</h1><p>${esc(x.merchantDomain)}</p><p style="font-size:32px;font-weight:700;color:#151515;margin:0">${usd(x.receivedCents)}</p><p>received in ${x.months.length} months, from ${x.payments} ${x.payments === 1 ? "payment" : "payments"}${x.refundedCents ? `. ${usd(x.refundedCents)} was refunded` : ""}.</p>` +
+            `<table style="width:100%;border-collapse:collapse;font-size:14px;margin:0 0 16px"><thead><tr><th scope="col" style="text-align:left;font-weight:600;padding:0 0 8px">Month</th>${th("Payments")}${th("Received")}${th("Refunded")}</tr></thead><tbody>` +
+            x.months.map((r, i) => `<tr><td style="padding:8px 0;border-top:1px solid #eee">${name(r.month)}${i ? "" : " so far"}</td>${td(String(r.payments))}${td(usd(r.receivedCents))}${td(usd(r.refundedCents))}</tr>`).join("") +
+            `</tbody></table>` +
+            (x.payments ? `<p style="font-size:14px">Paid from <b>${x.payers === 1 ? "one wallet" : `${x.payers} different wallets`}</b>.${x.payers === 1 ? "" : ` The largest paid ${(x.topPayerBps / 100).toFixed(0)}% of the total.`}</p>` : "") +
+            `<p style="font-size:14px">Before Recievr's fee. Covers payments through Recievr only, and doesn't show who paid or why. If one wallet paid most of it, ask why.</p>` +
+            `<p style="font-size:14px;margin:0">Added up just now. Trust this page only if your browser's address bar says <b>${esc(host)}</b>. The link ends on ${esc(x.expiresAt.toISOString().slice(0, 10))}.</p>`,
+        );
+      } catch (e) {
+        const code = e instanceof EngineError ? e.code : "";
+        return sendPage(reply, code === "RATE_LIMITED" ? 429 : code === "SESSION_CLOSED" ? 409 : 404, "Income record", code === "RATE_LIMITED" ? "<p>Too many tries. Wait a little and open the link again.</p>" : code === "SESSION_CLOSED" ? "<p>This business has too many payments to add up on this page. Ask it for its monthly statements.</p>" : "<h1>No such record</h1><p>This link has ended or was turned off. Ask the business for a new one.</p>");
+      }
+    });
+    // An invoice's reminders, stopped by the customer. Asked first, because mail scanners open every link.
+    const linkParams = { schema: { params: S.obj({ id: { type: "string", maxLength: 80 } }, ["id"]) } };
+    r.get("/l/:id/reminders", linkParams, async (req, reply) =>
+      sendPage(reply, 200, "Reminders", `<h1>Stop reminders?</h1><p>You won't get more emails about this invoice. You can still pay it.</p><form method="post" action="/l/${esc((req.params as { id: string }).id)}/reminders"><button type="submit">Stop reminders</button></form>`),
+    );
+    r.post("/l/:id/reminders", linkParams, async (req, reply) => {
+      try {
+        const x = await deps.engine.customerStopsReminders((req.params as { id: string }).id, req.ip);
+        return sendPage(reply, 200, "Reminders", `<h1>Reminders stopped</h1><p>For questions about the invoice, contact ${esc(x.merchantName)}.</p>`);
+      } catch (e) {
+        return sendPage(reply, e instanceof EngineError && e.code === "RATE_LIMITED" ? 429 : 404, "Reminders", `<p>${linkProblem(e)}</p>`);
+      }
+    });
     r.get("/r/:token", params, async (req, reply) => {
       const token = (req.params as { token: string }).token;
       try {
@@ -558,6 +632,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     const v = await deps.engine.requestReceipt(checkoutToken(req), { email: b.email, consent: b.consent });
     return { receipt: v.receipt ?? null };
   });
+  app.post("/v1/checkout/proof", async (req) => deps.engine.proofLink(checkoutToken(req)));
   app.post("/v1/checkout/feedback", { schema: { body: S.obj({ rating: { type: "integer", minimum: 1, maximum: 5 }, comment: { type: "string", maxLength: 500 } }, ["rating"]) } }, async (req) => {
     const b = req.body as { rating: number; comment?: string };
     return deps.engine.leaveFeedback(checkoutToken(req), { rating: b.rating, ...(b.comment ? { comment: b.comment } : {}) });

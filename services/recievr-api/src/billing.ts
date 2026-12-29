@@ -7,7 +7,7 @@
 import type { RecievrEngine } from "@recievr/engine";
 import type { Accounts } from "./accounts.js";
 
-export async function runBillingJob(engine: Pick<RecievrEngine, "runBilling">, accounts: Pick<Accounts, "mailPlanInvoice"> | null, publicUrl: string): Promise<{ issued: number; emailed: number; paid: number; overdue: number }> {
+export async function runBillingJob(engine: Pick<RecievrEngine, "runBilling" | "dueReminders">, accounts: Pick<Accounts, "mailPlanInvoice" | "mailReminder"> | null, publicUrl: string): Promise<{ issued: number; emailed: number; paid: number; overdue: number; reminded: number }> {
   const run = await engine.runBilling();
   let emailed = 0;
   for (const { merchant, plan, link, invoice } of run.issued) {
@@ -31,5 +31,18 @@ export async function runBillingJob(engine: Pick<RecievrEngine, "runBilling">, a
     if (r.sent) emailed++;
     else console.warn(`[recievr] plan ${plan.id}: invoice ${invoice.number} not emailed: ${r.error}`);
   }
-  return { issued: run.issued.length, emailed, paid: run.paid, overdue: run.overdue };
+  const reminded = accounts ? await sendReminders(engine, accounts, publicUrl) : 0;
+  return { issued: run.issued.length, emailed, paid: run.paid, overdue: run.overdue, reminded };
+}
+
+/** Unpaid invoices, reminded around their due date. Each is recorded as sent before it's emailed. */
+async function sendReminders(engine: Pick<RecievrEngine, "dueReminders">, accounts: Pick<Accounts, "mailReminder">, publicUrl: string): Promise<number> {
+  let n = 0;
+  for (const { merchant, link, to, dueAt, day } of await engine.dueReminders()) {
+    const url = `${publicUrl.replace(/[/]+$/, "")}/l/${link.id}`;
+    const r = await accounts.mailReminder({ to, merchantName: merchant.name, domain: merchant.domain, label: link.label, reference: link.reference, totalCents: link.amountCents, url, stopUrl: `${url}/reminders`, dueAt, day });
+    if (r.sent) n++;
+    else console.warn(`[recievr] invoice ${link.id}: reminder not emailed: ${r.error}`);
+  }
+  return n;
 }
