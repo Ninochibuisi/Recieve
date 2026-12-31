@@ -33,6 +33,8 @@ export function takeCheckoutToken(): string | null {
 }
 
 class ApiError extends Error {}
+/** Nothing wrong with the checkout: this phone couldn't reach it. Worth trying again. */
+export class NoConnection extends ApiError {}
 
 type WalletTx = { chainId: number; approvals: { token: string; spender: string; amount: string; data: string }[]; to: string; data: string; value: string };
 
@@ -44,6 +46,8 @@ export function httpApi(token: string, base = ""): CheckoutApi {
       credentials: "omit",
       cache: "no-store",
       redirect: "error",
+    }).catch(() => {
+      throw new NoConnection(t("Can't reach us right now. Check your connection and try again."));
     });
     const body = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
     if (!res.ok) throw new ApiError(body?.error?.message ? say(body.error.message) : t("Something went wrong. Try again."));

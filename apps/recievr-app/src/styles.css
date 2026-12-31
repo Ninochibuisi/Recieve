@@ -463,3 +463,10 @@ a.link { color: inherit; text-decoration: underline; text-underline-offset: 3px;
 .pic-add:focus-within { outline: 2px solid var(--text-1); outline-offset: 2px; }
 .pic-add.is-busy { opacity: 0.6; }
 .pre-line { white-space: pre-line; }
+
+details > summary { cursor: pointer; }
+details > p { margin-top: 8px; }
+@media (max-width: 380px) { .stat-row { min-width: 0; } .stat { min-width: 0; overflow-wrap: anywhere; } }
+@media (max-width: 560px) { .table .badge { height: auto; min-height: 24px; padding: 3px 10px; white-space: normal; } }
+@media (max-width: 380px) { .panel { overflow-wrap: anywhere; } .stat-row.three .stat-k { hyphens: auto; } }
+@media (max-width: 560px) { .statements th:nth-child(2), .statements td:nth-child(2) { display: none; } }

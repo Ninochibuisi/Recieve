@@ -1,6 +1,7 @@
 import { LANGUAGES, T, currentLang, setLang, t, type Lang } from "./i18n";
 import { EMBED_SOURCE, type EmbedMessage } from "@recievr/core/embed-protocol";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { NoConnection } from "./http-api";
 import type { CheckoutApi, Mode, PayOption, Progress, QuoteView, SessionView } from "./api";
 import { Choose } from "./screens/Choose";
 import { Problem, ProgressView } from "./screens/Progress";
@@ -15,8 +16,9 @@ import { walletErrorMessage, type Connection } from "./wallet/wallet";
 
 type Screen =
   | { name: "loading" }
-  | { name: "error"; message: string }
+  | { name: "error"; message: string; retry?: boolean }
   | { name: "choose" }
+  | { name: "expired" }
   | { name: "review"; quote: QuoteView }
   | { name: "progress"; quote: QuoteView; progress: Progress };
 
@@ -75,6 +77,7 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
   const sawProgress = useRef(false);
   const milestone = useRef<string>("");
 
+  const startRef = useRef<(q: QuoteView) => void>(() => {});
   useEffect(() => {
     api
       .session()
@@ -83,9 +86,22 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
         if (s.brandColor) applyBrand(s.brandColor);
         // Start on the method this checkout actually offers.
         if (!s.options.some((o) => o.modes.includes("wallet"))) setMode("deposit");
+        const { progress, quote } = s.resume ?? {};
+        if (progress?.step === "expired") return setScreen({ name: "expired" });
+        // Back from a wallet app, or a reload: the same address, or how far the payment got. Never the first screen
+        // again, or they could pay twice. A wallet payment not yet sent has nothing to go back to.
+        if (quote && progress && progress.step !== "awaiting") {
+          setMode(quote.mode);
+          setScreen({ name: "progress", quote, progress });
+          return startRef.current(quote);
+        }
+        if (quote?.mode === "deposit") {
+          setMode("deposit");
+          return setScreen({ name: "review", quote });
+        }
         setScreen({ name: "choose" });
       })
-      .catch(() => setScreen({ name: "error", message: t("We couldn't load this checkout. Check the link or ask the store for a new one.") }));
+      .catch((e) => e instanceof NoConnection ? setScreen({ name: "error", message: e.message, retry: true }) : setScreen({ name: "error", message: t("We couldn't load this checkout. Check the link or ask the store for a new one.") }));
   }, [api]);
 
   useEffect(() => {
@@ -158,6 +174,8 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
     [api, onProgress],
   );
 
+  startRef.current = startWatching;
+
   // Deposit mode watches the chain as soon as the address is on screen.
   const watchedQuote = screen.name === "review" && screen.quote.mode === "deposit" ? screen.quote : null;
   useEffect(() => {
@@ -225,7 +243,11 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
           ) : (
             <span className="icon-spacer" />
           )}
-          <span className="masthead-title"><T k="{lock} Secure checkout" v={{ lock: <LockIcon /> }} /></span>
+          {screen.name === "choose" || screen.name === "review" || screen.name === "loading" ? (
+            <h1 className="masthead-title"><T k="{lock} Secure checkout" v={{ lock: <LockIcon /> }} /></h1>
+          ) : (
+            <span className="masthead-title"><T k="{lock} Secure checkout" v={{ lock: <LockIcon /> }} /></span>
+          )}
           {embedded ? (
             <button className="icon-btn" onClick={close} aria-label={t("Close checkout")}>
               <CloseIcon />
@@ -247,9 +269,15 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
               <div className="hero center-stack">
                 <h1 className="title">{t("Checkout unavailable")}</h1>
                 <p className="hero-sub wide">{screen.message}</p>
+                {screen.retry ? (
+                  <button className="btn btn-black btn-lg" onClick={() => location.reload()}>
+                    {t("Try again")}
+                  </button>
+                ) : null}
               </div>
             </section>
           )}
+          {session && screen.name === "expired" && <Problem session={session} progress={{ step: "expired" }} onReport={() => setReporting(true)} />}
           {session && screen.name === "choose" && <Choose session={session} onChoose={choose} busy={busy} api={api} />}
           {session && screen.name === "review" && (
             <Review

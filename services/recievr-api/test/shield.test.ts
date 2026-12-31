@@ -241,7 +241,7 @@ async function server() {
   const mail: { to: string[]; subject: string }[] = [];
   const accounts = new Accounts(store, { origin: ORIGIN, rpID: RP, rpName: "Recievr" }, { send: async (to, subject) => void mail.push({ to, subject }) });
   const shield = new Shield(Date.now, randomBytes(32), EASY);
-  const app = buildAppServer({ engine: h.engine, payouts: h.payouts, accounts, shield });
+  const app = buildAppServer({ publicUrl: "https://pay.example", engine: h.engine, payouts: h.payouts, accounts, shield });
   await app.ready();
   const post = (url: string, payload: unknown, ip = "10.0.0.1", headers: Record<string, string> = {}) =>
     app.inject({ method: "POST", url, payload: payload as object, remoteAddress: ip, headers: { origin: ORIGIN, "x-recievr-app": "1", ...headers } });

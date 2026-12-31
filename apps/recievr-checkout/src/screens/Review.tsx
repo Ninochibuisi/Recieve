@@ -75,17 +75,22 @@ export function Review({
   const deposit = quote.mode === "deposit";
   const other: Mode = deposit ? "wallet" : "deposit";
 
-  // A price hold that runs out refreshes itself, unless the customer is mid-approval.
+  // A price hold that runs out refreshes itself, unless the customer is mid-approval. When it can't (no connection),
+  // it waits before trying again instead of asking without end.
+  const triedAt = useRef(0);
   useEffect(() => {
-    if (left > 0 || refreshing || walletBusy) return;
+    if (left > 0 || refreshing || walletBusy || Date.now() - triedAt.current < 15_000) return;
+    triedAt.current = Date.now();
     setRefreshing(true);
     onRequote().finally(() => setRefreshing(false));
-  }, [left, refreshing, walletBusy, onRequote]);
+  }, [left, now, refreshing, walletBusy, onRequote]);
 
   useEffect(() => {
     total.current = Math.max(1, Math.round((quote.expiresAt - Date.now()) / 1000));
   }, [quote.expiresAt]);
 
+  // Someone holding the phone they'd pay with can't scan its own screen.
+  const [onPhone] = useState(() => window.matchMedia?.("(hover: none) and (pointer: coarse)").matches ?? false);
   const evm = CHAINS[quote.option.chain].family === "evm";
   const addressLeft = quote.addressExpiresAt ? Math.max(0, Math.ceil((quote.addressExpiresAt - now) / 1000)) : null;
   const addressExpired = addressLeft === 0;
@@ -137,6 +142,12 @@ export function Review({
       {deposit && quote.depositAddress && !addressExpired && (
         <>
           <div className="sheet-card send-card">
+            {quote.uri && onPhone ? (
+              <div className="open-wallet">
+                <a className="btn btn-black btn-lg btn-block" href={quote.uri}>{t("Open my wallet app")}</a>
+                <p className="hint">{t("Nothing opened? Copy the details below into your wallet or exchange.")}</p>
+              </div>
+            ) : null}
             <div className="qr-wrap">
               <Qr text={quote.uri ?? quote.depositAddress} />
             </div>

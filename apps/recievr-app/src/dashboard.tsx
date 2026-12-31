@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode, useRef } from "react";
 import { api, ApiError, cancelled, setTesting, type Me, type Member, type Delivery, type ApiRequest, type AlertPrefs, type Limits, type OrgRef, type PaymentRow, type PayLink, type Project, type ProjectDetail, type Role } from "./api";
 import { store } from "./local";
 import { CASES, NewProjectFlow, SetupGuide } from "./setup";
@@ -120,6 +120,12 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
     onOut();
   };
 
+  // On a phone the bar scrolls: the page you're on is always in sight.
+  const tabbar = useRef<HTMLElement>(null);
+  useEffect(() => {
+    void tabbar.current?.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "center" });
+  }, [route, testing]);
+
   const parts = (route.split("?")[0] ?? "").split("/").filter(Boolean);
   let section = parts[0] ?? "home";
   if (testing && section !== "projects" && section !== "payments" && section !== "customers" && section !== "payouts") section = "home";
@@ -224,11 +230,11 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
           </div>
         ) : null}
         <Problem error={testError} />
-        {!testing ? <Banners me={me} refresh={refresh} goSecurity={() => go("/security")} /> : null}
+        {!testing && (section === "home" || me.recovery || me.holdUntil) ? <Banners me={me} refresh={refresh} goSecurity={() => go("/security")} /> : null}
         {page}
       </main>
 
-      <nav className="tabbar" aria-label="Main">
+      <nav className="tabbar" aria-label="Main" ref={tabbar}>
         {nav.map((n) => (
           <a key={n.id} href={`#/${n.id === "home" ? "" : n.id}`} className={section === n.id ? "on" : undefined} aria-current={section === n.id ? "page" : undefined}>
             {n.icon}
@@ -478,7 +484,7 @@ function Home({ org, testing }: { org: OrgRef; testing: boolean }) {
             <tbody>
               {payments.slice(0, 8).map((s) => (
                 <tr key={s.id} onClick={() => (location.hash = `/payments/${s.project.id}/${s.id}`)}>
-                  <td className="mono ref">
+                  <td className="ref">
                     <a href={`#/payments/${s.project.id}/${s.id}`}>{s.reference}</a>
                   </td>
                   <td className="num">{usd(s.amountCents)}</td>
@@ -502,10 +508,12 @@ function Home({ org, testing }: { org: OrgRef; testing: boolean }) {
 /** The first steps, until they're all done: a project, a server that hears from us, a first payment. */
 function GetStarted({ org, all, paid }: { org: OrgRef; all: Loaded[]; paid: boolean }) {
   const first = all[0]?.project;
+  const selling = all.length > 0 && all.every((r) => r.project.useCase === "sales" && !r.project.webhookUrl);
   const steps = [
-    { done: all.length > 0, title: "Create a project", text: "Name it, choose the wallet and coin you're paid in, and get your keys.", href: "#/projects?new", action: "Create project", needs: "projects" as const },
-    { done: all.some((r) => !!r.project.webhookCheckedAt), title: "Connect your server", text: "Add your secret key to your server, then send a test update to your webhook.", href: first ? `#/projects/${first.id}/developers` : "#/projects", action: "Open Developers", needs: "projects" as const },
-    { done: paid, title: "Take a first payment", text: "Open a checkout from your server, or share a payment link.", href: first ? `#/projects/${first.id}/links` : "#/projects", action: "Make a payment link", needs: "projects" as const },
+    { done: all.length > 0, title: "Set up your shop", text: "Say what you'll use it for, and where your money should go.", href: "#/projects?new", action: "Start", needs: "projects" as const },
+    // Only someone connecting a website is asked about a server.
+    ...(first && !selling ? [{ done: all.some((r) => !!r.project.webhookCheckedAt), title: "Connect your server", text: "Add your secret key to your server, then send a test update to your webhook.", href: `#/projects/${first.id}/developers`, action: "Open Developers", needs: "projects" as const }] : []),
+    { done: paid, title: "Get your first payment", text: selling ? "Make a page for something you sell, then share its link." : first ? "Open a checkout from your server, or share a payment link." : "Sell from a link, send an invoice, or connect your website.", href: first ? `#/projects/${first.id}/links?new` : "#/projects", action: selling ? "Make a sale page" : "Make a payment link", needs: "projects" as const },
   ];
   const left = steps.filter((x) => !x.done).length;
   if (left === 0) return null;
@@ -1044,7 +1052,7 @@ function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: string 
         </div>
         {project ? (
           <p className="muted">
-            {project.domain ? `${project.domain} · settles` : "Settles"} {project.settlement.symbol} on {project.settlement.chainName}
+            {project.domain ? `${project.domain} · paid out` : "Paid out"} in {project.settlement.symbol} on {project.settlement.chainName}
           </p>
         ) : null}
       </div>

@@ -663,3 +663,7 @@ p { margin: 0; }
 .payer .payer-note { margin: 0; font-size: 13px; line-height: 1.45; color: var(--text-2); }
 @media (max-width: 360px) { .rate-faces { gap: 2px; } .face { width: 44px; height: 44px; } }
 .local-price { margin: 4px auto 6px; max-width: 300px; font-size: 13px; line-height: 1.4; color: var(--text-3); text-wrap: balance; }
+
+.open-wallet { display: grid; gap: 8px; text-align: center; }
+.open-wallet .btn { text-decoration: none; }
+h1.masthead-title { margin: 0; }

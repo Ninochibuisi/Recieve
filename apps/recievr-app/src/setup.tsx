@@ -100,7 +100,7 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
   const [f, setF] = useState({ useCase: "" as UseCase | "", name: "", domain: "", webhookUrl: "", asset: "", address: "" });
   const isLive = live();
   const sells = f.useCase === "sales";
-  const steps = sells ? SELL_STEPS : STEPS;
+  const steps = !f.useCase || sells ? SELL_STEPS : STEPS;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -114,7 +114,7 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
   const set = (k: "name" | "domain" | "webhookUrl" | "asset" | "address") => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setF((x) => ({ ...x, [k]: e.target.value }));
   const domain = f.domain.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
   const chain = f.asset.split(":")[0] ?? "";
-  const shape = chain === "tron" ? { hint: "A Tron address, starting with T.", holder: "T…" } : chain === "solana" ? { hint: "A Solana address.", holder: "" } : { hint: "An address starting with 0x.", holder: "0x…" };
+  const shape = chain === "tron" ? { hint: "A Tron address, starting with T.", holder: "T…", like: /^T[1-9A-HJ-NP-Za-km-z]{33}$/ } : chain === "solana" ? { hint: "A Solana address.", holder: "", like: /^[1-9A-HJ-NP-Za-km-z]{32,44}$/ } : { hint: "Starts with 0x.", holder: "0x…", like: /^0x[0-9a-fA-F]{40}$/ };
   const asset = opts?.settlement.find((a) => `${a.chain}:${a.symbol}` === f.asset);
 
   const create = async () => {
@@ -155,13 +155,16 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
         className="stack"
         onSubmit={(e) => {
           e.preventDefault();
+          setError(null);
+          // Caught here, not after the code that confirms it's you.
+          if (step === 2 && !shape.like.test(f.address.trim())) return setError(`That isn't ${asset ? `a ${asset.chainName} address` : "an address"}. Copy it again from your wallet.`);
           if (step < steps.length - 1) setStep(step + 1);
           else void create();
         }}
       >
         {step === 0 ? (
           <fieldset className="cases">
-            <legend className="muted">What are you building?</legend>
+            <legend className="muted">What will you use it for?</legend>
             {ORDER.map((k) => (
               <label key={k} className={`case ${f.useCase === k ? "on" : ""}`}>
                 <input type="radio" name="useCase" value={k} checked={f.useCase === k} onChange={() => setF((x) => ({ ...x, useCase: k }))} />
@@ -198,9 +201,16 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
                 </select>
               )}
             </Field>
-            <Field label="Your wallet address" hint={`${shape.hint} Payouts go here, straight to you. For the most privacy, use a deposit address from your exchange account: many people's money passes through it, so nobody can add up your sales.${isLive ? ` Check it twice: money sent to a wrong address can't be brought back.${asset ? ` If it's an exchange address, make sure the exchange takes ${asset.symbol} on ${asset.chainName}.` : ""}` : " In test mode nothing real is sent."}`}>
+            <Field label="Your wallet address" hint={`${shape.hint} Your money goes straight here.${isLive ? ` Check it twice: money sent to a wrong address can't be brought back.${asset ? ` If it's an exchange address, make sure the exchange takes ${asset.symbol} on ${asset.chainName}.` : ""}` : " In test mode nothing real is sent."}`}>
               {(id, d) => <input id={id} aria-describedby={d} className="input mono" required maxLength={100} spellCheck={false} autoComplete="off" value={f.address} onChange={set("address")} placeholder={shape.holder} autoFocus />}
             </Field>
+            <details className="small">
+              <summary>Where do I find this?</summary>
+              <p className="muted">
+                In a wallet app or an exchange account, choose Receive or Deposit, then {asset ? `${asset.symbol} on ${asset.chainName}` : "this coin and network"}, and copy the address. No account yet? Open one with a wallet or exchange you trust that takes {asset ? `${asset.symbol} on ${asset.chainName}` : "it"}.
+              </p>
+              <p className="muted">An exchange address is also more private: many people's money passes through it, so nobody can add up your sales.</p>
+            </details>
           </>
         ) : null}
         {step === 3 ? (
@@ -281,7 +291,7 @@ export function SetupGuide({ org, project, paidCount, canDevelop, canKeys, apiBa
         <h2 className="h2">{paidCount ? "Set up and working" : "Make your first sale page"}</h2>
         <p className="muted">Add photos and a price, then share the link in a chat, on social media or as a printed code.{live() ? "" : " Everything here is test mode: no real money moves."}</p>
         <div className="row">
-          <a className="btn btn-ink" href={`#/projects/${project.id}/links`}>
+          <a className="btn btn-ink" href={`#/projects/${project.id}/links?new`}>
             Make a sale page
           </a>
           <a className="btn btn-soft" href={`#/projects/${project.id}/settings`}>

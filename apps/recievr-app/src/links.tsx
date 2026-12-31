@@ -62,12 +62,14 @@ function price(l: PayLink): string {
 
 export function PaymentLinks({ org, project, canMake }: { org: string; project: Project; canMake: boolean }) {
   const [links, setLinks] = useState<PayLink[] | null>(null);
-  const [making, setMaking] = useState(false);
+  const [making, setMaking] = useState(() => canMake && location.hash.endsWith("?new"));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState("");
   const [copied, setCopied] = useState("");
   const [qr, setQr] = useState<PayLink | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  /** The note is about a link just made: offer to share it on the spot. */
+  const [fresh, setFresh] = useState(false);
   const [asking, setAsking] = useState<PayLink | null>(null);
   const [editing, setEditing] = useState<PayLink | null>(null);
   const load = useCallback(() => void api.links(org, project.id).then((r) => setLinks(r.links), (e) => setError(errText(e, "Couldn't load your links."))), [org, project.id]);
@@ -100,7 +102,7 @@ export function PaymentLinks({ org, project, canMake }: { org: string; project: 
     <div className="panel stack">
       <div className="row between">
         <h2 className="h2">Payment links</h2>
-        {canMake && !making ? <Button onClick={() => (setMaking(true), setNote(null))}>New link</Button> : null}
+        {canMake && !making ? <Button onClick={() => (setMaking(true), setNote(null), setFresh(false))}>New link</Button> : null}
       </div>
       {making ? (
         <LinkForm
@@ -110,6 +112,7 @@ export function PaymentLinks({ org, project, canMake }: { org: string; project: 
           onMade={(msg) => {
             setMaking(false);
             setNote(msg);
+            setFresh(true);
             load();
           }}
         />
@@ -118,6 +121,18 @@ export function PaymentLinks({ org, project, canMake }: { org: string; project: 
         <p className="notice tone-ok" role="status">
           {note}
         </p>
+      ) : null}
+      {note && fresh && links[0]?.active ? (
+        <div className="row">
+          {typeof navigator.share === "function" ? (
+            <Button kind="ink" onClick={() => void navigator.share({ title: links[0]!.label, url: links[0]!.url }).catch(() => {})}>
+              Share it
+            </Button>
+          ) : null}
+          <Button kind="soft" onClick={() => copy(links[0]!)}>
+            {copied === links[0].id ? "Copied" : "Copy the link"}
+          </Button>
+        </div>
       ) : null}
       <Problem error={error} />
       {links.length ? (
@@ -319,7 +334,8 @@ function LinkForm({ org, project, onCancel, onMade }: { org: string; project: Pr
   const [once, setOnce] = useState(false);
   const [label, setLabel] = useState("");
   const [choose, setChoose] = useState(false);
-  const [selling, setSelling] = useState(false);
+  // A shop that sells from links wants a sale page nearly every time.
+  const [selling, setSelling] = useState(project.useCase === "sales");
   const [page, setPage] = useState<SalePage>(emptyPage);
   const [amount, setAmount] = useState("");
   const [min, setMin] = useState("");

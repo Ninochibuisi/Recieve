@@ -541,7 +541,8 @@ async function main() {
       // answer or a mark from one is good at the next behind the load balancer.
       shield: new Shield(Date.now, Buffer.from(sealer.tag("recievr shield v1")), SHIELD, { surge: (n) => alarms.signInSurge("merchant dashboard", n) }),
       dist: process.env.RECIEVR_APP_DIST || new URL("../../../apps/recievr-app/dist", import.meta.url).pathname,
-      ...(process.env.RECIEVR_PUBLIC_URL ? { publicUrl: process.env.RECIEVR_PUBLIC_URL } : {}),
+      // Always set: sale, invoice and refund links are copied from here, and without it they would have no address.
+      publicUrl: process.env.RECIEVR_PUBLIC_URL || cfg.checkoutOrigin,
       trustProxy: cfg.trustProxy,
       logger: true,
     });

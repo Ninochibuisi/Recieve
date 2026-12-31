@@ -33,7 +33,7 @@ async function setup(mode: "test" | "live" = "test") {
   let now = Date.now();
   const mail: Mail[] = [];
   const accounts = new Accounts(store, { origin: ORIGIN, rpID: RP, rpName: "Recievr" }, { send: async (to, subject, text) => void mail.push({ to, subject, text }) }, () => now, undefined, mode);
-  const app = buildAppServer({ engine: h.engine, payouts: h.payouts, accounts });
+  const app = buildAppServer({ publicUrl: "https://pay.example", engine: h.engine, payouts: h.payouts, accounts });
   await app.ready();
   const post = (url: string, payload: unknown, cookie = "", ip = "10.0.0.1", headers: Record<string, string> = {}) =>
     app.inject({ method: "POST", url, payload: payload as object, remoteAddress: ip, headers: { origin: ORIGIN, "x-recievr-app": "1", cookie, ...headers } });
@@ -828,11 +828,11 @@ test("test mode: the live dashboard reaches the person's test projects through a
   const tstore = new AccountStore(pgliteClient(new PGlite()), new AesGcmSealer([["k1", randomBytes(32)]]), "test-pepper-".repeat(4));
   await tstore.migrate();
   const tacc = new Accounts(tstore, { origin: "https://app.pay.example.com", rpID: RP, rpName: "Recievr" }, { send: async () => {} }, Date.now, undefined, "test");
-  const testApp = buildAppServer({ engine: th.engine, payouts: th.payouts, accounts: tacc, testLink: { secret: SECRET } });
+  const testApp = buildAppServer({ publicUrl: "https://pay.example", engine: th.engine, payouts: th.payouts, accounts: tacc, testLink: { secret: SECRET } });
   const url = await testApp.listen({ port: 0, host: "127.0.0.1" });
   try {
     const live = await setup("live");
-    const liveApp = buildAppServer({ engine: live.h.engine, payouts: live.h.payouts, accounts: live.accounts, testLink: { url, secret: SECRET } });
+    const liveApp = buildAppServer({ publicUrl: "https://pay.example", engine: live.h.engine, payouts: live.h.payouts, accounts: live.accounts, testLink: { url, secret: SECRET } });
     await liveApp.ready();
     const s = await signupPw(live, "eve@northwind.example", "harbour cedar pebble 5");
     const call = (method: "GET" | "POST", path: string, payload?: object, cookie = s.cookie) =>

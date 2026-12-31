@@ -538,7 +538,7 @@ All settings start with `RECIEVR_`. The full annotated list is `services/recievr
 | `RECIEVR_DATA_KEY` | Production | Encrypts every record at rest. Rotate by putting the new key first: `k2:...,k1:...` |
 | `RECIEVR_PEPPER` | Yes | 32+ random characters; hashes API keys. Changing it invalidates every key (see `recievr pepper rotate` with `RECIEVR_OLD_PEPPER`) |
 | `RECIEVR_CHECKOUT_ORIGIN` | Yes | Exact origin of the hosted checkout, e.g. `https://pay.recievr.com` |
-| `RECIEVR_PUBLIC_URL` | | Public address of the API, shown in dashboard snippets |
+| `RECIEVR_PUBLIC_URL` | the checkout origin | Public address of the API: in every payment, invoice and refund link a business copies, and in dashboard snippets |
 | `RECIEVR_SITE_URL` | | Public site linked from checkout footers |
 | `RECIEVR_DB_MIGRATE` | | `1` runs schema changes at start; `0` when the server uses a restricted database login |
 | `RECIEVR_TRUST_PROXY` | | `1` behind a reverse proxy, so rate limits see the real address |

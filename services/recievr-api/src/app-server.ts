@@ -34,7 +34,7 @@ export type AppDeps = {
   /** Built dashboard (apps/recievr-app/dist). */
   dist?: string;
   /** The public Recievr API, shown in setup snippets. */
-  publicUrl?: string;
+  publicUrl: string;
   trustProxy?: boolean;
   logger?: boolean;
   /** The abuse shield in front of sign-up, sign-in and recovery. The server always has one. */
@@ -746,7 +746,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
   // where the refund goes.
   const askUrl = (sessionId: string, r: Refund) => {
     const t = refundToken(sessionId, r);
-    return t ? `${(deps.publicUrl ?? "").replace(/[/]+$/, "")}/r/${t}` : null;
+    return t ? `${deps.publicUrl.replace(/[/]+$/, "")}/r/${t}` : null;
   };
   app.post("/app/api/orgs/:org/projects/:id/refunds", { schema: { ...projParams, body: obj({ sessionId: SID, amountCents: { type: "integer", minimum: 1, maximum: 100_000_000 }, to: { type: "string", minLength: 20, maxLength: 100 }, proof: PROOF }, ["sessionId", "amountCents", "proof"]) } }, async (req) => {
     const g = await project(req, "payouts.create");
@@ -810,7 +810,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
   /* ----- payment links and invoices ----- */
   const linkView = (l: PaymentLink) => ({
     ...l,
-    url: `${(deps.publicUrl ?? "").replace(/[/]+$/, "")}/l/${l.id}`,
+    url: `${deps.publicUrl.replace(/[/]+$/, "")}/l/${l.id}`,
   });
   const invoiceMail = (m: { name: string; domain: string }, l: PaymentLink, to: string) => {
     const n = (l.parts ?? []).filter((p) => p.askedAt).length;

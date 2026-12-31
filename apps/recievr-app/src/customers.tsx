@@ -56,7 +56,7 @@ export function Customers({ org }: { org: OrgRef }) {
     <section className="stack">
       <div>
         <h1 className="h1">Customers</h1>
-        <p className="muted">Everyone you named when making a checkout, with what they paid across all your projects.</p>
+        <p className="muted">People with a name or email on their checkout, and what they've paid you.</p>
       </div>
       <Problem error={error} />
       {!rows && !error ? <div className="panel skeleton" aria-busy="true" /> : null}
@@ -66,8 +66,9 @@ export function Customers({ org }: { org: OrgRef }) {
           {!people.length ? (
             <div className="stack-sm">
               <p className="empty-line">No customers yet.</p>
+              <p className="muted small">Selling from a link? Each buyer's name and address is on their payment, under Payments.</p>
               <p className="muted small">
-                Send <span className="mono">customer</span> with an <span className="mono">id</span>, <span className="mono">email</span> or <span className="mono">name</span> when you make a checkout, and each person shows up here with their payments and refunds.
+                Using our API? Send <span className="mono">customer</span> with an <span className="mono">id</span>, <span className="mono">email</span> or <span className="mono">name</span> when you make a checkout, and each person shows up here with their payments and refunds.
               </p>
             </div>
           ) : !shown.length ? (

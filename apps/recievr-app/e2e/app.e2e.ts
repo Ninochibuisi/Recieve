@@ -33,14 +33,14 @@ const shield = new Shield();
 const LIVE_PORT = PORT + 1;
 const LIVE = `http://localhost:${LIVE_PORT}`;
 const LINK_SECRET = "e2e-link-secret-".repeat(3);
-const app = buildAppServer({ engine: h.engine, payouts: h.payouts, accounts, shield, otherDashboard: LIVE, testLink: { secret: LINK_SECRET }, dist: new URL("../dist", import.meta.url).pathname });
+const app = buildAppServer({ engine: h.engine, payouts: h.payouts, accounts, publicUrl: "https://pay.example", shield, otherDashboard: LIVE, testLink: { secret: LINK_SECRET }, dist: new URL("../dist", import.meta.url).pathname });
 await app.listen({ port: PORT, host: "127.0.0.1" });
 // The live dashboard: its own server, engine, database and accounts. Nothing is shared with test.
 const lh = await harness({ livemode: true, freshPayouts: true });
 const liveStore = new AccountStore(pgliteClient(new PGlite()), new AesGcmSealer([["k1", Buffer.alloc(32, 9)]]), "e2e-live-pepper-".repeat(3));
 await liveStore.migrate();
 const liveAccounts = new Accounts(liveStore, { origin: LIVE, rpID: "localhost", rpName: "Recievr" }, { send: async (to, subject, text) => void inbox.push({ to, subject, text }) }, Date.now, undefined, "live");
-const liveApp = buildAppServer({ engine: lh.engine, payouts: lh.payouts, accounts: liveAccounts, shield: new Shield(), otherDashboard: ORIGIN, testLink: { url: ORIGIN, secret: LINK_SECRET }, dist: new URL("../dist", import.meta.url).pathname });
+const liveApp = buildAppServer({ engine: lh.engine, payouts: lh.payouts, accounts: liveAccounts, publicUrl: "https://pay.example", shield: new Shield(), otherDashboard: ORIGIN, testLink: { url: ORIGIN, secret: LINK_SECRET }, dist: new URL("../dist", import.meta.url).pathname });
 await liveApp.listen({ port: LIVE_PORT, host: "127.0.0.1" });
 const PASS = "northwind harbour lantern 8";
 const codeFor = (email: string) => [...inbox].reverse().find((m) => m.to.includes(email) && /code is \d{6}/.test(m.subject))?.subject.match(/\d{6}/)?.[0] ?? "";
@@ -206,7 +206,7 @@ try {
     assert.equal(await page.getByText(/rcsk_/).count(), 0, "no keys");
     await shot(page, "8a2-shop-ready");
     await page.getByRole("link", { name: "Make a sale page" }).click();
-    await page.getByRole("button", { name: "New link" }).waitFor();
+    await page.getByRole("button", { name: "Make sale page" }).waitFor();
     await side("Projects");
     await page.getByRole("heading", { name: "Projects" }).waitFor();
   });
@@ -678,7 +678,7 @@ try {
     await page.getByRole("heading", { name: "Get started" }).waitFor();
     assert.equal(await page.getByRole("switch", { name: "Test mode" }).isChecked(), false);
     await shot(page, "9a-live-home");
-    await page.getByRole("link", { name: "Create project" }).click();
+    await page.getByRole("link", { name: "Start", exact: true }).click();
     const d = page.getByRole("dialog");
     await d.getByText("Online store").click();
     await d.getByRole("button", { name: "Continue" }).click();

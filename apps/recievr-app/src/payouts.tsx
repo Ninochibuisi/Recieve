@@ -102,7 +102,7 @@ export function Payouts({ org }: { org: OrgRef }) {
             {!months.length ? (
               <p className="empty-line">Your first statement appears once a customer pays.</p>
             ) : (
-              <table className="table">
+              <table className="table statements">
                 <thead>
                   <tr>
                     <th scope="col">Month</th>
@@ -145,7 +145,7 @@ export function Payouts({ org }: { org: OrgRef }) {
                 </tbody>
               </table>
             )}
-            <p className="muted small">Refunds are sent from your own wallet, so "To your wallet" is before refunds.</p>
+            <p className="muted small">Refunds are sent from your own wallet, so "To your wallet" is before refunds. Months start and end at midnight UTC.</p>
           </div>
 
           <div className="panel stack">

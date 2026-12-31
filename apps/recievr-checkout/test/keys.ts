@@ -23,7 +23,8 @@ export function allKeys(): string[] {
       if (listed && ts.isPropertyAssignment(n) && ts.isStringLiteral(n.initializer) && /^(label|hint|low|medium|high)$/.test(n.name.getText())) keys.add(n.initializer.text);
       n.forEachChild((c) => walk(c, listed));
     };
-    walk(ts.createSourceFile(f, readFileSync(join(src, f), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX), false);
+    // Read each file as what it is: a plain .ts file read as .tsx loses everything after a generic arrow function.
+    walk(ts.createSourceFile(f, readFileSync(join(src, f), "utf8"), ts.ScriptTarget.Latest, true, f.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS), false);
   }
   return [...keys];
 }

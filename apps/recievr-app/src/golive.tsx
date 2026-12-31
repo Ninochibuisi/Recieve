@@ -258,7 +258,7 @@ function LiveReview({ org, goProjects }: { org: OrgRef; goProjects: () => void }
               Send
             </Button>
           </div>
-          <p className="field-hint">You'll confirm with your passkey. Once sent, the details can't change until we've decided.</p>
+          <p className="field-hint">You'll confirm it's you. Once sent, the details can't change until we've decided.</p>
         </form>
       ) : review?.business ? (
         <div className="panel">

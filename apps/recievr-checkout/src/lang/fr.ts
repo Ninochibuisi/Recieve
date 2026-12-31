@@ -1,5 +1,9 @@
 /** French ("vous"). Keys are the English text. */
 export const fr: Record<string, string> = {
+  "Can't reach us right now. Check your connection and try again.": "Impossible de nous joindre pour le moment. Vérifiez votre connexion et réessayez.",
+  "Try again": "Réessayer",
+  "Open my wallet app": "Ouvrir mon portefeuille",
+  "Nothing opened? Copy the details below into your wallet or exchange.": "Rien ne s'est ouvert ? Copiez les informations ci-dessous dans votre portefeuille ou votre plateforme d'échange.",
   "Recievr uses this email only to send you the receipt for this payment. No marketing and no newsletters. It is deleted once the receipt is sent.": "Recievr utilise cet e-mail uniquement pour vous envoyer le reçu de ce paiement. Ni publicité ni newsletter. Il est supprimé une fois le reçu envoyé.",
   "This payment is complete": "Ce paiement est terminé",
   "{merchant} has it. Your receipt is on this page.": "{merchant} l'a bien reçu. Votre reçu est sur cette page.",

@@ -61,6 +61,8 @@ export type SessionView = {
   brandColor?: string;
   /** The shop's own logo, on this same server. */
   merchantLogo?: string;
+  /** Where the customer left off, when they come back to a page they had open. */
+  resume?: { progress: Progress; quote?: QuoteView };
 };
 
 /** Where the customer's receipt goes (masked) and how far it got. */

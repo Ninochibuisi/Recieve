@@ -774,6 +774,8 @@ export type CheckoutView = {
   settlement: { symbol: string; chain: ChainId };
   state: SessionState;
   expiresAt: string;
+  /** When the payment was confirmed, not when anyone looked. */
+  paidAt?: string;
   quote?: { mode: PaymentMode | "local"; chain: ChainId; token: string; symbol: string; decimals: number; payAmount: string; expiresAt: string; depositAddress?: string; uri?: string | null; addressExpiresAt?: string };
   progress?: { have: number; need: number; etaSeconds: number };
   payment?: { txHash: string; chain: ChainId };
@@ -2309,6 +2311,8 @@ export class RecievrEngine {
     }
     if (s.progress && s.quote) view.progress = { ...s.progress, etaSeconds: etaSeconds(s.quote.token.chain, Math.max(0, s.progress.need - s.progress.have)) };
     if (s.payment) view.payment = s.payment;
+    const paidAt = s.history.filter((x) => x.event === "payment_confirmed").at(-1)?.at;
+    if (paidAt) view.paidAt = paidAt.toISOString();
     if (s.movedFrom) view.movedFrom = s.movedFrom;
     if (s.state === "underpaid") {
       const received = s.receivedCents ?? 0;

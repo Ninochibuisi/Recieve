@@ -173,7 +173,7 @@ function progressOf(v: CheckoutView, s?: Session) {
     }
     default:
       // paid, converting, forwarding, settled: the customer's part is done.
-      return { step: "completed", txHash: v.payment?.txHash ?? "", paidAt: Date.now(), detectedAt: s?.createdAt.getTime() ?? Date.now() };
+      return { step: "completed", txHash: v.payment?.txHash ?? "", paidAt: v.paidAt ? Date.parse(v.paidAt) : Date.now(), detectedAt: s?.createdAt.getTime() ?? Date.now() };
   }
 }
 
@@ -479,7 +479,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         const x = await deps.engine.customerStopsReminders((req.params as { id: string }).id, req.ip);
         return sendPage(reply, 200, "Reminders", `<h1>Reminders stopped</h1><p>For questions about the invoice, contact ${esc(x.merchantName)}.</p>`);
       } catch (e) {
-        return sendPage(reply, e instanceof EngineError && e.code === "RATE_LIMITED" ? 429 : 404, "Reminders", `<p>${linkProblem(e)}</p>`);
+        return sendPage(reply, e instanceof EngineError && e.code === "RATE_LIMITED" ? 429 : 404, "Reminders", `<h1>Can't open this</h1><p>${linkProblem(e)}</p>`);
       }
     });
     r.get("/r/:token", params, async (req, reply) => {
@@ -487,7 +487,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       try {
         return sendPage(reply, 200, "Refund", form(token, await deps.engine.refundAsk(token, req.ip)));
       } catch (e) {
-        return sendPage(reply, e instanceof EngineError && e.code === "RATE_LIMITED" ? 429 : e instanceof EngineError && e.code === "SESSION_CLOSED" ? 410 : 404, "Refund", `<p>${refundProblem(e)}</p>`);
+        return sendPage(reply, e instanceof EngineError && e.code === "RATE_LIMITED" ? 429 : e instanceof EngineError && e.code === "SESSION_CLOSED" ? 410 : 404, "Refund", `<h1>Can't open this refund</h1><p>${refundProblem(e)}</p>`);
       }
     });
     r.post("/r/:token", { schema: { params: tokenParam, body: S.obj({ address: { type: "string", maxLength: 100 }, again: { type: "string", maxLength: 100 } }, ["address", "again"]) } }, async (req, reply) => {
@@ -497,7 +497,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       try {
         ask = await deps.engine.refundAsk(token, req.ip);
       } catch (e) {
-        return sendPage(reply, e instanceof EngineError && e.code === "RATE_LIMITED" ? 429 : e instanceof EngineError && e.code === "SESSION_CLOSED" ? 410 : 404, "Refund", `<p>${refundProblem(e)}</p>`);
+        return sendPage(reply, e instanceof EngineError && e.code === "RATE_LIMITED" ? 429 : e instanceof EngineError && e.code === "SESSION_CLOSED" ? 410 : 404, "Refund", `<h1>Can't open this refund</h1><p>${refundProblem(e)}</p>`);
       }
       if (b.address.trim() !== b.again.trim()) return sendPage(reply, 400, "Refund", form(token, ask, "The two addresses aren't the same. Paste the address from your wallet into both.", b.address));
       try {
@@ -505,7 +505,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         return sendPage(reply, 200, "Refund", `<h1>Thanks</h1><p>${esc(ask.merchantName)} will send ${usd(ask.amountCents)} in ${esc(ask.symbol)} on ${esc(ask.chainName)} to:</p><p style="font-family:ui-monospace,monospace;word-break:break-all;color:#151515">${esc(done.to)}</p><p>Check that the start and the end match your wallet. If they don't, tell the shop now.</p>`);
       } catch (e) {
         if (e instanceof EngineError && e.code === "INVALID_REQUEST") return sendPage(reply, 400, "Refund", form(token, ask, `That isn't a ${ask.chainName} address. Copy it again from your wallet.`, b.address));
-        return sendPage(reply, e instanceof EngineError && e.code === "RATE_LIMITED" ? 429 : 410, "Refund", `<p>${refundProblem(e)}</p>`);
+        return sendPage(reply, e instanceof EngineError && e.code === "RATE_LIMITED" ? 429 : 410, "Refund", `<h1>Can't open this refund</h1><p>${refundProblem(e)}</p>`);
       }
     });
   });
@@ -560,7 +560,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         const go = await deps.engine.openLink(id, req.ip, cents, b);
         return reply.code(303).header("cache-control", "no-store").redirect(go.checkout_url, 303);
       } catch (e) {
-        return sendPage(reply, e instanceof EngineError && e.code === "RATE_LIMITED" ? 429 : e instanceof EngineError && e.code === "SESSION_CLOSED" ? 410 : 404, "Payment link", `<p>${linkProblem(e)}</p>`);
+        return sendPage(reply, e instanceof EngineError && e.code === "RATE_LIMITED" ? 429 : e instanceof EngineError && e.code === "SESSION_CLOSED" ? 410 : 404, "Payment link", `<h1>Can't open this</h1><p>${linkProblem(e)}</p>`);
       }
     });
   });
@@ -597,9 +597,42 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       const r = await deps.engine.openLink(id, req.ip);
       return reply.code(303).header("cache-control", "no-store").redirect(r.checkout_url, 303);
     } catch (e) {
-      return sendPage(reply, e instanceof EngineError && e.code === "RATE_LIMITED" ? 429 : e instanceof EngineError && e.code === "SESSION_CLOSED" ? 410 : 404, "Payment link", `<p>${linkProblem(e)}</p>`);
+      return sendPage(reply, e instanceof EngineError && e.code === "RATE_LIMITED" ? 429 : e instanceof EngineError && e.code === "SESSION_CLOSED" ? 410 : 404, "Payment link", `<h1>Can't open this</h1><p>${linkProblem(e)}</p>`);
     }
   });
+
+  type Option = ReturnType<typeof checkoutOptions>[number];
+  /** The price and address as the page shows them. */
+  const quoteOut = async (v: CheckoutView, opt: Option, mode: "wallet" | "deposit") => {
+    const q = v.quote!;
+    const price = await deps.prices.price(opt.symbol).catch(() => ({ ok: false as const }));
+    const settlement = settlementAsset(v.settlement.chain, v.settlement.symbol);
+    const direct = isSameToken({ chain: opt.chain, address: opt.address }, settlement);
+    return {
+      id: `${v.id}:${q.expiresAt}`,
+      option: opt,
+      mode,
+      payAmount: q.payAmount,
+      unitPriceMicroUsd: price.ok ? price.microUsd.toString() : opt.stable ? "1000000" : "0",
+      direct,
+      bufferBps: direct || (mode === "deposit" && opt.stable) ? 0 : deps.slippageBps,
+      expiresAt: new Date(q.expiresAt).getTime(),
+      ...(q.depositAddress ? { depositAddress: q.depositAddress, uri: q.uri ?? null, addressExpiresAt: q.addressExpiresAt ? new Date(q.addressExpiresAt).getTime() : null } : {}),
+    };
+  };
+  /**
+   * Where a customer left off. Phones reload a page while its owner is away in a wallet app: coming back must show
+   * the same address or the receipt, never the first screen, or they would pay again.
+   */
+  const resume = async (v: CheckoutView) => {
+    if (v.state === "open") return {};
+    const progress = progressOf(v);
+    const q = v.quote;
+    if (!q || q.mode === "local") return progress.step === "awaiting" ? {} : { resume: { progress } };
+    const listed = currentOptions().find((o) => o.chain === q.chain && o.address.toLowerCase() === q.token.toLowerCase());
+    const opt: Option = listed ?? { id: `${q.chain}:${q.token}`, chain: q.chain, chainName: CHAINS[q.chain].name, address: q.token, symbol: q.symbol, name: q.symbol, decimals: q.decimals, stable: false, popular: false, modes: [q.mode] };
+    return { resume: { progress, quote: await quoteOut(v, opt, q.mode) } };
+  };
 
   app.get("/v1/checkout", async (req) => {
     const v = await deps.engine.checkout(checkoutToken(req));
@@ -629,6 +662,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       ...(localRates ? { localRates } : {}),
       ...(v.merchant.color ? { brandColor: v.merchant.color } : {}),
       ...(v.merchant.logo ? { merchantLogo: `/img/${v.merchant.logo}` } : {}),
+      ...(await resume(v)),
     };
   });
 
@@ -644,21 +678,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     const opt = currentOptions().find((o) => o.id === option_id);
     if (!opt || !opt.modes.includes(mode)) throw new EngineError("QUOTE_REFUSED", "That token isn't available this way. Try another.");
     const v = await deps.engine.quote(token, { chain: opt.chain, token: opt.address, mode });
-    const q = v.quote!;
-    const price = await deps.prices.price(opt.symbol);
-    const settlement = settlementAsset(v.settlement.chain, v.settlement.symbol);
-    const direct = isSameToken({ chain: opt.chain, address: opt.address }, settlement);
-    return {
-      id: `${v.id}:${q.expiresAt}`,
-      option: opt,
-      mode,
-      payAmount: q.payAmount,
-      unitPriceMicroUsd: price.ok ? price.microUsd.toString() : opt.stable ? "1000000" : "0",
-      direct,
-      bufferBps: direct || (mode === "deposit" && opt.stable) ? 0 : deps.slippageBps,
-      expiresAt: new Date(q.expiresAt).getTime(),
-      ...(q.depositAddress ? { depositAddress: q.depositAddress, uri: q.uri ?? null, addressExpiresAt: q.addressExpiresAt ? new Date(q.addressExpiresAt).getTime() : null } : {}),
-    };
+    return quoteOut(v, opt, mode);
   });
 
   app.post("/v1/checkout/pay-tx", async (req) => {

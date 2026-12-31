@@ -152,7 +152,7 @@ export function PaymentTable({ rows, showProject }: { rows: (PaymentRow & { proj
           const href = `#/payments/${r.project.id}/${r.id}`;
           return (
             <tr key={r.id} onClick={() => (location.hash = href.slice(1))}>
-              <td className="mono ref">
+              <td className="ref">
                 <a href={href}>{r.reference}</a>
               </td>
               <td className="num">{usd(r.amountCents)}</td>
@@ -230,7 +230,7 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
         </div>
         {p ? (
           <p className="muted">
-            Order <span className="mono">{p.reference}</span>
+            For {p.reference}
             {name ? ` · ${name}` : ""}
           </p>
         ) : null}
@@ -239,6 +239,17 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
       {!p && !error ? <div className="panel skeleton" aria-busy="true" /> : null}
       {p ? (
         <>
+          {p.delivery ? (
+            <div className="panel stack-sm">
+              <div className="row between">
+                <h2 className="h2">Deliver to</h2>
+                <CopyButton value={`${p.delivery.name}\n${p.delivery.contact}\n${p.delivery.address}`} />
+              </div>
+              <p className="strong">{p.delivery.name}</p>
+              <p>{p.delivery.contact}</p>
+              <p className="pre-line">{p.delivery.address}</p>
+            </div>
+          ) : null}
           <div className="panel">
             <h2 className="h2">Details</h2>
             <dl className="details">
@@ -266,7 +277,10 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
               {p.receivedCents !== null ? (
                 <div>
                   <dt>Received</dt>
-                  <dd>{usd(p.receivedCents)}</dd>
+                  <dd>
+                    {usd(p.receivedCents)}
+                    {p.receivedCents - p.amountCents >= 1 ? <span className="muted"> ({usd(p.receivedCents - p.amountCents)} more than the price. The customer may ask for it back)</span> : null}
+                  </dd>
                 </div>
               ) : null}
               <div>
@@ -325,16 +339,6 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
                       {p.customer.name ?? p.customer.email ?? p.customer.id}
                     </a>
                     {p.customer.name && p.customer.email ? <span className="muted"> {p.customer.email}</span> : null}
-                  </dd>
-                </div>
-              ) : null}
-              {p.delivery ? (
-                <div>
-                  <dt>Deliver to</dt>
-                  <dd>
-                    {p.delivery.name}, {p.delivery.contact}
-                    <br />
-                    <span className="pre-line">{p.delivery.address}</span>
                   </dd>
                 </div>
               ) : null}
@@ -438,6 +442,7 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
                 ))}
               </ol>
             </div>
+            {p.webhooks.length && p.webhooks.every((w) => w.status === "skipped") ? null : (
             <div className="panel">
               <h2 className="h2">Updates sent to your server</h2>
               {p.webhooks.length === 0 ? (
@@ -459,6 +464,7 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
                 </ul>
               )}
             </div>
+            )}
           </div>
         </>
       ) : null}
@@ -639,6 +645,7 @@ function Refunds({ org, project, p, onChange }: { org: OrgRef; project: string; 
             Up to {usd(p.refundable)}.{" "}
             {ask ? "The customer pastes their own address, so nothing is typed by hand." : `Ask the customer for an address on this network that can take ${coin?.symbol ?? "this coin"}, or the money is lost.`}
           </p>
+          <Problem error={cents > p.refundable ? `That's more than the ${usd(p.refundable)} left to refund.` : null} />
           <div>
             <Button kind="soft" className="btn-sm" type="submit" busy={busy === "new"} disabled={!(cents > 0) || cents > p.refundable || (!ask && !to.trim())}>
               {ask ? "Make a refund link" : "Start a refund"}
