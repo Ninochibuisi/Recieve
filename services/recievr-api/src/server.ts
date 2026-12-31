@@ -10,6 +10,8 @@
  * routes, secret keys refused from browsers, errors that never leak
  * internals, credentials redacted from logs.
  */
+import { checkDelivery, type SalePage } from "@recievr/engine";
+import { salePageHtml, type SalePageInput } from "./sale-page.js";
 import type { LocalRates } from "./local-prices.js";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -248,6 +250,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (isPage(req.url) && (k === "x-frame-options" || (["content-security-policy", "cache-control", "cross-origin-resource-policy"].includes(k) && reply.getHeader(k)))) continue;
       // A payment link's own page sets a policy that allows its inline style and nothing else.
       if ((req.url.startsWith("/l/") || req.url.startsWith("/r/") || req.url.startsWith("/p/") || req.url.startsWith("/i/")) && k === "content-security-policy" && reply.getHeader(k)) continue;
+      if (req.url.startsWith("/img/") && k === "cache-control" && reply.getHeader(k)) continue;
       reply.header(k, v);
     }
     return payload;
@@ -368,11 +371,13 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>` +
     `<style>body{font:16px/1.5 system-ui,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;background:#f6f5f2;color:#151515}main{box-sizing:border-box;margin:16px 0;width:min(408px,100% - 32px);background:#fff;border-radius:16px;padding:24px;box-shadow:0 1px 3px #0001}h1{font-size:20px;margin:0 0 4px}p{margin:0 0 16px;color:#555}label{display:block;font-weight:600;margin-bottom:6px}input{box-sizing:border-box;width:100%;font:inherit;padding:12px;border:1px solid #ccc;border-radius:10px}button{margin-top:16px;width:100%;font:inherit;font-weight:600;padding:12px;border:0;border-radius:999px;background:#151515;color:#fff;cursor:pointer}.err{color:#a1261b}</style>` +
     `<main>${body}</main></html>`;
+  // Browsers hold a form to this list even when our answer sends it on, and the checkout may live at another address.
+  const formTo = `'self' ${new URL(deps.checkoutOrigin).origin}`;
   const sendPage = (reply: FastifyReply, code: number, title: string, body: string) =>
     reply
       .code(code)
       .header("cache-control", "no-store")
-      .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+      .header("content-security-policy", `default-src 'none'; style-src 'unsafe-inline'; form-action ${formTo}; frame-ancestors 'none'; base-uri 'none'`)
       .type("text/html; charset=utf-8")
       .send(page(title, body));
   const host = new URL(deps.checkoutOrigin).host;
@@ -502,11 +507,73 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     });
   });
 
+  // A sale page: what's for sale first, then the checkout. Looking at it makes nothing, so a chat app reading it for a
+  // preview doesn't start a payment.
+  const sendSale = (reply: FastifyReply, code: number, id: string, info: Awaited<ReturnType<typeof deps.engine.linkInfo>>, given: SalePageInput["given"], problem?: string) =>
+    reply
+      .code(code)
+      .header("cache-control", "no-store")
+      .header("content-security-policy", `default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action ${formTo}; frame-ancestors 'none'; base-uri 'none'`)
+      .type("text/html; charset=utf-8")
+      .send(
+        salePageHtml({
+          id,
+          url: `${deps.checkoutOrigin.replace(/[/]+$/, "")}/l/${id}`,
+          label: info.label,
+          merchantName: info.merchantName,
+          merchantDomain: info.merchantDomain,
+          price: info.custom ? `${usd(info.custom.minCents)} to ${usd(info.custom.maxCents)}` : usd(info.amountCents),
+          ...(info.custom ? { custom: { from: usd(info.custom.minCents), to: usd(info.custom.maxCents) } } : {}),
+          page: info.page as SalePage,
+          ...(info.profile ? { profile: info.profile } : {}),
+          ...(info.color ? { color: info.color } : {}),
+          feeAdded: info.feeAdded,
+          testMode: !deps.engine.livemode,
+          ...(given ? { given } : {}),
+          ...(problem ? { problem } : {}),
+        }),
+      );
+  app.register(async (r) => {
+    r.addContentTypeParser("application/x-www-form-urlencoded", { parseAs: "string", bodyLimit: 8192 }, (_req, body, done) => done(null, Object.fromEntries(new URLSearchParams(body as string))));
+    const text = (maxLength: number) => ({ type: "string", maxLength });
+    r.post("/l/:id/buy", { schema: { params: S.obj({ id: { type: "string", maxLength: 80 } }, ["id"]), body: S.obj({ amount: text(20), name: text(200), contact: text(200), address: text(1000) }, []) } }, async (req, reply) => {
+      const id = (req.params as { id: string }).id;
+      const b = req.body as { amount?: string; name?: string; contact?: string; address?: string };
+      try {
+        const info = await deps.engine.linkInfo(id);
+        if (!info.page) return reply.code(303).redirect(`/l/${id}`, 303);
+        let cents: number | undefined;
+        if (info.custom) {
+          cents = toCents(b.amount ?? "");
+          if (!Number.isSafeInteger(cents) || cents < info.custom.minCents || cents > info.custom.maxCents) return sendSale(reply, 400, id, info, b, `Enter an amount from ${usd(info.custom.minCents)} to ${usd(info.custom.maxCents)}.`);
+        }
+        if (info.page.delivery) {
+          try {
+            checkDelivery(b);
+          } catch (e) {
+            return sendSale(reply, 400, id, info, b, (e as Error).message);
+          }
+        }
+        const go = await deps.engine.openLink(id, req.ip, cents, b);
+        return reply.code(303).header("cache-control", "no-store").redirect(go.checkout_url, 303);
+      } catch (e) {
+        return sendPage(reply, e instanceof EngineError && e.code === "RATE_LIMITED" ? 429 : e instanceof EngineError && e.code === "SESSION_CLOSED" ? 410 : 404, "Payment link", `<p>${linkProblem(e)}</p>`);
+      }
+    });
+  });
+  app.get("/img/:id", { schema: { params: S.obj({ id: { type: "string", maxLength: 80 } }, ["id"]) } }, async (req, reply) => {
+    const data = await deps.engine.publicImage((req.params as { id: string }).id);
+    if (!data) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "not found" } });
+    // An hour at most, so a picture taken down is soon gone everywhere.
+    return reply.header("cache-control", "public, max-age=3600").type("image/jpeg").send(Buffer.from(data));
+  });
+
   app.get("/l/:id", { schema: { params: S.obj({ id: { type: "string", maxLength: 80 } }, ["id"]), querystring: S.obj({ amount: { type: "string", maxLength: 20 } }, []) } }, async (req, reply) => {
     const id = (req.params as { id: string }).id;
     const asked = (req.query as { amount?: string }).amount;
     try {
       const info = await deps.engine.linkInfo(id);
+      if (info.page) return sendSale(reply, 200, id, info, info.custom && info.amountCents ? { amount: (info.amountCents / 100).toFixed(2) } : {});
       if (info.custom) {
         const cents = asked === undefined ? undefined : toCents(asked);
         const form = (problem?: string) =>
@@ -548,7 +615,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       settlement: { symbol: v.settlement.symbol, chainName: CHAINS[v.settlement.chain].name },
       networks,
       options,
-      returnUrl: `https://${v.merchant.domain}/`,
+      ...(v.merchant.domain ? { returnUrl: `https://${v.merchant.domain}/` } : {}),
       // Anything not live is a test checkout. The page says so; no real money can be sent to it.
       ...(deps.engine.livemode ? {} : { testMode: true }),
       ...(v.poweredBy ? { poweredBy: v.poweredBy } : {}),
@@ -558,6 +625,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       ...(v.payerDetails ? { payerDetails: v.payerDetails } : {}),
       ...(localRates ? { localRates } : {}),
       ...(v.merchant.color ? { brandColor: v.merchant.color } : {}),
+      ...(v.merchant.logo ? { merchantLogo: `/img/${v.merchant.logo}` } : {}),
     };
   });
 

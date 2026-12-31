@@ -14,6 +14,7 @@
  * It runs beside the sandbox: projects made here are test projects with test
  * keys. Projects outside the person's organisation answer "not found".
  */
+import { IMAGE_LIMITS, type ShopProfile } from "@recievr/engine";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -69,7 +70,9 @@ export type LinkRequest = { at: number; email: string; live: string; orgName: st
 export const linkSignature = (secret: string, m: LinkRequest) =>
   createHmac("sha256", secret).update(`recievr link v2\n${m.at}\n${m.email}\n${m.live}\n${m.orgName}\n${m.method}\n${m.path}\n${JSON.stringify(m.body ?? null)}`).digest("hex");
 /** What test mode reaches: who you are there, the options, and an organisation's projects. Never team, security or business details. */
-const TEST_PATHS = /^(me|options|orgs\/org_[a-f0-9]{18}\/projects(\/[A-Za-z0-9_-]{1,64}(\/[a-z-]{1,30}(\/([a-z-]{1,30}|plinkt_[A-Za-z0-9_-]{6,64}\/active|sess_[A-Za-z0-9_-]{6,64}))?)?)?)$/;
+const TEST_PATHS = /^(me|options|orgs\/org_[a-f0-9]{18}\/projects(\/[A-Za-z0-9_-]{1,64}(\/[a-z-]{1,30}(\/([a-z-]{1,30}|plinkt_[A-Za-z0-9_-]{6,64}\/(active|stop-reminders|next-part|page)|sess_[A-Za-z0-9_-]{6,64}(\/proof)?|inct_[A-Za-z0-9_-]{6,64}\/off|imgt_[A-Za-z0-9_-]{6,64}))?)?)?)$/;
+/** A picture sent as text is about a third larger, plus the words around it. */
+const PICTURE_BODY = 420_000;
 
 const HEADERS: Record<string, string> = {
   "strict-transport-security": "max-age=63072000; includeSubDomains",
@@ -117,6 +120,7 @@ function viewOf(m: Merchant, payoutNetworks: readonly ChainId[]) {
     webhookSecretChangedAt: m.webhookSecretChangedAt ?? null,
     createdAt: m.createdAt ?? null,
     settings: { networks: m.settings?.networks ?? null, checkoutMinutes: m.settings?.checkoutMinutes ?? null, color: m.settings?.color ?? null, customerPaysFee: !!m.settings?.customerPaysFee },
+    profile: m.profile ?? {},
   };
 }
 
@@ -306,7 +310,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
   const link = deps.testLink;
   if (link && !link.url) {
     // The test side: requests signed with the shared secret, within a minute, for project routes only.
-    app.post("/internal/link/proxy", { schema: { body: obj({ at: { type: "integer" }, email: EMAIL, live: { type: "string", maxLength: 40 }, orgName: { type: "string", maxLength: 120 }, method: { type: "string", enum: ["GET", "POST"] }, path: { type: "string", maxLength: 300 }, body: {} }, ["at", "email", "live", "orgName", "method", "path"]) } }, async (req, reply) => {
+    app.post("/internal/link/proxy", { bodyLimit: PICTURE_BODY + 4096, schema: { body: obj({ at: { type: "integer" }, email: EMAIL, live: { type: "string", maxLength: 40 }, orgName: { type: "string", maxLength: 120 }, method: { type: "string", enum: ["GET", "POST"] }, path: { type: "string", maxLength: 300 }, body: {} }, ["at", "email", "live", "orgName", "method", "path"]) } }, async (req, reply) => {
       const b = req.body as LinkRequest;
       const sig = String(req.headers["x-recievr-link"] ?? "");
       const want = linkSignature(link.secret, b);
@@ -334,7 +338,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
       return reply.code(res.status).header("content-type", "application/json").send(await res.text());
     };
     app.get("/app/api/test/*", forward);
-    app.post("/app/api/test/*", forward);
+    app.post("/app/api/test/*", { bodyLimit: PICTURE_BODY }, forward);
   }
 
   /* ----- sign-in ----- */
@@ -598,17 +602,17 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
             singleAddress: { type: "boolean" },
             proof: PROOF,
           },
-          ["name", "domain", "webhookUrl", "allowedOrigins", "chain", "symbol", "address", "proof"],
+          ["name", "chain", "symbol", "address", "proof"],
         ),
       },
     },
     async (req, reply) => {
       const g = await allow(req, "projects.create");
-      const b = req.body as { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: ChainId; symbol: string; address: string; referralCode?: string; useCase?: UseCase; settlementXpub?: string; singleAddress?: boolean };
+      const b = req.body as { name: string; domain?: string; webhookUrl?: string; allowedOrigins?: string[]; chain: ChainId; symbol: string; address: string; referralCode?: string; useCase?: UseCase; settlementXpub?: string; singleAddress?: boolean };
       // Locked for the whole step, so many requests at once can't pass the limit or drop each other's project.
       const r = await A.store.updateOrg(g.org.id, async (fresh) => {
         if (fresh.projects.length >= LIMITS.maxProjectsPerOrg) throw new Refusal({ refused: `An organisation can have up to ${LIMITS.maxProjectsPerOrg} projects.`, status: 400, code: "INVALID_REQUEST" });
-        const input = { name: b.name, domain: b.domain, webhookUrl: b.webhookUrl, allowedOrigins: b.allowedOrigins, settlement: { chain: b.chain, symbol: b.symbol, address: b.address }, ...(b.useCase ? { useCase: b.useCase } : {}), ...(b.settlementXpub ? { settlementXpub: b.settlementXpub } : {}), ...(b.singleAddress ? { singleAddress: true } : {}) };
+        const input = { name: b.name, ...(b.domain ? { domain: b.domain } : {}), ...(b.webhookUrl ? { webhookUrl: b.webhookUrl } : {}), allowedOrigins: b.allowedOrigins ?? [], settlement: { chain: b.chain, symbol: b.symbol, address: b.address }, ...(b.useCase ? { useCase: b.useCase } : {}), ...(b.settlementXpub ? { settlementXpub: b.settlementXpub } : {}), ...(b.singleAddress ? { singleAddress: true } : {}) };
         // Referral codes belong to live projects: on the live dashboard the code the business arrived with goes on
         // its first project. A code nobody here knows (a typo, or a test project's) is dropped, never a reason to refuse.
         const code = A.mode === "live" && fresh.projects.length === 0 ? (fresh.referral ?? b.referralCode?.toUpperCase()) : undefined;
@@ -700,6 +704,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
         duplicates: s.duplicates.map((h) => tx(h)),
         payer: s.payer ?? null,
         customer: s.customer ?? null,
+        delivery: deps.engine.deliveryOf(s),
         refundedCents: refundedCents(s, false),
         refundable: s.state === "settled" ? s.amountCents - refundedCents(s, true) : 0,
         refunds: (s.refunds ?? []).map(refundView),
@@ -829,6 +834,9 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     return { links: (await deps.engine.links(g.merchant.id)).map(linkView) };
   });
   const CENTS = { type: "integer", minimum: 1, maximum: 100_000_000 };
+  const PICTURE = { type: "string", pattern: "^imgt?_[A-Za-z0-9_-]{6,64}$" };
+  const PAGE = obj({ description: { type: "string", maxLength: 2000 }, photos: { type: "array", maxItems: IMAGE_LIMITS.photos, items: PICTURE }, delivery: { type: "boolean" } }, []);
+  type PageInput = { description?: string; photos?: string[]; delivery?: boolean };
   app.post(
     "/app/api/orgs/:org/projects/:id/links",
     {
@@ -847,6 +855,8 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
             sendTo: EMAIL,
             // An invoice only: paid in these parts, in order. Later parts go out when the business asks for them.
             parts: { type: "array", minItems: 2, maxItems: 6, items: obj({ label: { type: "string", minLength: 1, maxLength: 120 }, amountCents: CENTS }, ["label", "amountCents"]) },
+            // A reusable link only: a page with photos and a description before the checkout.
+            page: PAGE,
             // With sendTo: remind them by email around this date until it's paid.
             dueAt: { type: "string", format: "date-time", maxLength: 40 },
           },
@@ -856,7 +866,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     },
     async (req, reply) => {
       const g = await project(req, "projects.develop");
-      const b = req.body as { amountCents?: number; label: string; reference?: string; once?: boolean; custom?: { minCents: number; maxCents: number }; items?: LinkItem[]; expiresAt?: string; maxPayments?: number; sendTo?: string; dueAt?: string; parts?: { label: string; amountCents: number }[] };
+      const b = req.body as { amountCents?: number; label: string; reference?: string; once?: boolean; custom?: { minCents: number; maxCents: number }; items?: LinkItem[]; expiresAt?: string; maxPayments?: number; sendTo?: string; dueAt?: string; parts?: { label: string; amountCents: number }[]; page?: PageInput };
       if (b.sendTo && !b.once) return reply.code(400).send({ error: { code: "INVALID_REQUEST", message: "Only an invoice can be emailed." } });
       const l = await deps.engine.createLink(g.merchant.id, {
         label: b.label,
@@ -868,6 +878,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
         ...(b.expiresAt ? { expiresAt: new Date(b.expiresAt) } : {}),
         ...(b.maxPayments ? { maxPayments: b.maxPayments } : {}),
         ...(b.parts ? { parts: b.parts, ...(b.sendTo ? { partsTo: b.sendTo } : {}) } : {}),
+        ...(b.page ? { page: b.page } : {}),
         ...(b.sendTo && b.dueAt ? { bill: { to: b.sendTo, dueAt: new Date(b.dueAt) } } : {}),
       });
       await audit(req, g.account.id, g.org.id, b.once ? "invoice made" : "payment link made", `${g.merchant.id} ${l.id}`);
@@ -885,6 +896,29 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     const l = await deps.engine.stopReminders(g.merchant.id, (req.params as { link: string }).link);
     await audit(req, g.account.id, g.org.id, "invoice reminders stopped", `${g.merchant.id} ${l.id}`);
     return { link: linkView(l) };
+  });
+  app.post("/app/api/orgs/:org/projects/:id/links/:link/page", { schema: { params: obj({ org: ID, id: ID, link: ID }, ["org", "id", "link"]), body: PAGE } }, async (req) => {
+    const g = await project(req, "projects.develop");
+    const l = await deps.engine.setLinkPage(g.merchant.id, (req.params as { link: string }).link, req.body as PageInput);
+    await audit(req, g.account.id, g.org.id, "sale page changed", `${g.merchant.id} ${l.id}`);
+    return { link: linkView(l) };
+  });
+  // Pictures travel as text inside the request, so test mode's private link carries them like anything else.
+  app.post("/app/api/orgs/:org/projects/:id/images", { bodyLimit: PICTURE_BODY, schema: { ...projParams, body: obj({ data: { type: "string", minLength: 100, maxLength: PICTURE_BODY, pattern: "^[A-Za-z0-9+/]+={0,2}$" } }, ["data"]) } }, async (req, reply) => {
+    const g = await project(req, "projects.develop");
+    return reply.code(201).send(await deps.engine.addImage(g.merchant.id, Buffer.from((req.body as { data: string }).data, "base64")));
+  });
+  app.get("/app/api/orgs/:org/projects/:id/images/:img", { schema: { params: obj({ org: ID, id: ID, img: PICTURE }, ["org", "id", "img"]) } }, async (req) => {
+    const g = await project(req, "view");
+    const data = await deps.engine.imageFor(g.merchant.id, (req.params as { img: string }).img);
+    if (!data) throw new Refusal({ refused: "not found", status: 404, code: "NOT_FOUND" });
+    return { data: Buffer.from(data).toString("base64") };
+  });
+  app.post("/app/api/orgs/:org/projects/:id/profile", { schema: { ...projParams, body: obj({ logo: PICTURE, about: { type: "string", maxLength: 300 }, instagram: { type: "string", maxLength: 40 }, tiktok: { type: "string", maxLength: 40 }, x: { type: "string", maxLength: 40 } }, []) } }, async (req) => {
+    const g = await project(req, "projects.develop");
+    const m = await deps.engine.setProfile(g.merchant.id, req.body as ShopProfile);
+    await audit(req, g.account.id, g.org.id, "shop profile changed", g.merchant.id);
+    return { project: projectView(m) };
   });
   // The next part of an invoice: refused until the part before it is paid, so a balance never goes out early.
   app.post(
@@ -1008,6 +1042,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     const t = take(testSends.get(g.merchant.id), TEST_SEND, Date.now());
     testSends.set(g.merchant.id, t.bucket);
     if (!t.allowed) throw new Refusal({ refused: `Wait ${Math.ceil(t.retryAfterMs / 1000)} seconds before sending another test.`, status: 429, code: "RATE_LIMITED" });
+    if (!g.merchant.webhookUrl) throw new Refusal({ refused: "Add a webhook address first.", status: 400, code: "INVALID_REQUEST" });
     const r = await deps.engine.sendTestWebhook(g.merchant.id);
     return { delivered: r.delivered, status: r.status, problem: r.delivered ? null : testProblem(r.status, r.error), eventId: r.eventId, ms: r.ms };
   });

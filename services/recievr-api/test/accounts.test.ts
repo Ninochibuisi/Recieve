@@ -15,6 +15,7 @@ import { buildAppServer } from "../src/app-server.js";
 import { pgliteClient } from "../src/runtime.js";
 import { harness } from "./harness.js";
 import { SoftPasskey } from "./soft-passkey.js";
+import { PHOTO, PNG } from "../../../packages/recievr-engine/test/pictures.js";
 
 const ORIGIN = "https://app.pay.example.com";
 const RP = "app.pay.example.com";
@@ -1538,4 +1539,104 @@ test("an invoice in parts: the balance is emailed only once the deposit is paid,
   const bal = await t.h.app.inject({ url: `/l/${l.id}` });
   const v = (await t.h.app.inject({ url: "/v1/checkout", headers: { "x-checkout-token": (bal.headers.location as string).split("#")[1] as string } })).json();
   assert.deepEqual([v.amountCents, v.reference], [18_000, "INV-7 part 2 of 2"]);
+});
+
+test("a sale page: photos, the shop's look and the price to anyone; the buyer's address only to the business, once paid", async () => {
+  const t = await setup();
+  const owner = await t.signup("sade@northwind.example");
+  const p = await t.newProject(owner);
+  const base = `/app/api/orgs/${owner.org}/projects/${p.project.id}`;
+  const add = async (data = PHOTO, who = owner) => t.post(`${base}/images`, { data }, who.cookie);
+  assert.equal((await add(PNG)).statusCode, 400, "only a clean JPEG");
+  const [photo, logo] = [(await add()).json().id as string, (await add()).json().id as string];
+  assert.match(photo, /^imgt_/);
+
+  const viewer = await t.join(owner, "vic@northwind.example", "viewer");
+  assert.equal((await add(PHOTO, viewer)).statusCode, 403);
+  assert.equal((await t.get(`${base}/images/${photo}`, viewer.cookie)).statusCode, 200);
+  const stranger = await t.signup("eve9@elsewhere.example", "10.9.0.9");
+  assert.notEqual((await t.get(`${base}/images/${photo}`, stranger.cookie)).statusCode, 200);
+
+  assert.equal((await t.post(`${base}/profile`, { logo, instagram: "https://evil.example" }, owner.cookie)).statusCode, 400);
+  const prof = await t.post(`${base}/profile`, { logo, about: "<b>Hand made</b>", instagram: "@ada.bags" }, owner.cookie);
+  assert.deepEqual(prof.json().project.profile, { logo, about: "<b>Hand made</b>", instagram: "ada.bags" });
+
+  const evil = '"><script>alert(1)</script>';
+  const made = await t.post(`${base}/links`, { label: `Bag ${evil}`, amountCents: 12_000, page: { description: `Brown ${evil}`, photos: [photo], delivery: true } }, owner.cookie);
+  assert.equal(made.statusCode, 201, made.body);
+  const link = made.json().link as { id: string };
+
+  // Looking makes nothing, however often a chat app reads it for a preview.
+  const view = () => t.h.app.inject({ url: `/l/${link.id}` });
+  for (let i = 0; i < 15; i++) assert.equal((await view()).statusCode, 200);
+  const page = await view();
+  assert.equal((await t.h.engine.recentSessions(p.project.id, 5)).length, 0);
+  assert.ok(!page.body.includes("<script") && !page.body.includes("<b>Hand made"), "everything typed is shown as words");
+  assert.match(page.body, /\$120/);
+  assert.match(page.body, new RegExp(`og:image" content="https://checkout\\.recievr\\.test/img/${photo}`));
+  assert.match(page.body, /https:\/\/www\.instagram\.com\/ada\.bags/);
+  assert.match(page.body, /Test page/);
+  const csp = String(page.headers["content-security-policy"]);
+  assert.match(csp, /default-src 'none'; img-src 'self'/);
+  assert.doesNotMatch(csp, /script-src/);
+
+  const img = await t.h.app.inject({ url: `/img/${photo}` });
+  assert.equal(img.statusCode, 200);
+  assert.equal(img.headers["content-type"], "image/jpeg");
+  assert.equal(img.headers["x-content-type-options"], "nosniff");
+  assert.match(String(img.headers["cache-control"]), /max-age=3600/);
+  assert.ok(!img.rawPayload.includes("SecretCam"));
+
+  const buy = (b: Record<string, string>) => t.h.app.inject({ method: "POST", url: `/l/${link.id}/buy`, headers: { "content-type": "application/x-www-form-urlencoded" }, payload: new URLSearchParams(b).toString() });
+  const wrong = await buy({ name: `Ada ${evil}`, contact: "call me", address: "12 Marina Road, Lagos" });
+  assert.equal(wrong.statusCode, 400);
+  assert.match(wrong.body, /phone number or email/);
+  assert.match(wrong.body, /12 Marina Road, Lagos/, "what they typed is kept");
+  assert.ok(!wrong.body.includes("<script"));
+  assert.equal((await buy({ name: "Ada", contact: "ada@x.example", address: "12 Marina Road, Lagos", price: "1" })).statusCode, 400, "nothing but the form's own fields");
+  const go = await buy({ name: "Ada Obi", contact: "ada@x.example", address: "12 Marina Road, Lagos" });
+  assert.equal(go.statusCode, 303);
+  assert.ok(!String(go.headers.location).includes("Marina"));
+  const token = String(go.headers.location).split("#")[1] as string;
+  const co = await t.h.app.inject({ url: "/v1/checkout", headers: { "x-checkout-token": token } });
+  assert.equal(co.statusCode, 200, co.body);
+  assert.equal(co.json().merchantLogo, `/img/${logo}`);
+
+  const [s] = await t.h.engine.recentSessions(p.project.id, 1);
+  const seen = async () => (await t.get(`${base}/payments/${s!.id}`, owner.cookie)).json().payment.delivery;
+  assert.equal(await seen(), null, "not before it's paid");
+  const cur = (await t.h.store.getSession(s!.id))!;
+  await t.h.store.saveSession({ ...cur.value, state: "paid", history: [...cur.value.history, { at: new Date(), event: "payment_confirmed", state: "paid" }] }, cur.version, []);
+  assert.deepEqual(await seen(), { name: "Ada Obi", contact: "ada@x.example", address: "12 Marina Road, Lagos" });
+
+  const edited = await t.post(`${base}/links/${link.id}/page`, { photos: [], description: "Sold with a dust bag" }, owner.cookie);
+  assert.equal(edited.statusCode, 200, edited.body);
+  assert.match((await view()).body, /dust bag/);
+  assert.equal((await t.h.app.inject({ url: `/img/${photo}` })).statusCode, 404, "taken off the page, gone");
+  await t.post(`${base}/links/${link.id}/active`, { active: false }, owner.cookie);
+  assert.equal((await view()).statusCode, 404);
+});
+
+test("a shop with no website: made without one, sells and is paid, and nothing is owed to a server it doesn't have", async () => {
+  const t = await setup();
+  const owner = await t.signup("noweb@shop.example");
+  const make = async (over: object) => t.post(`/app/api/orgs/${owner.org}/projects`, { name: "Ada Bags", useCase: "sales", chain: "arbitrum", symbol: "USDC", address: ADDR, proof: await t.proof(owner.cookie, owner.pk), ...over }, owner.cookie);
+  assert.equal((await make({ allowedOrigins: ["https://evil.example"] })).statusCode, 400, "no site, so no site may show its checkout");
+  const made = await make({});
+  assert.equal(made.statusCode, 201, made.body);
+  const p = made.json().project as { id: string; domain: string; webhookUrl: string };
+  assert.deepEqual([p.domain, p.webhookUrl], ["", ""]);
+  const l = (await t.post(`/app/api/orgs/${owner.org}/projects/${p.id}/links`, { label: "Bag", amountCents: 5000, page: { description: "Brown" } }, owner.cookie)).json().link as { id: string };
+  const page = await t.h.app.inject({ url: `/l/${l.id}` });
+  assert.match(page.body, /Ada Bags/);
+  const go = await t.h.app.inject({ method: "POST", url: `/l/${l.id}/buy`, headers: { "content-type": "application/x-www-form-urlencoded" }, payload: "" });
+  const co = await t.h.app.inject({ url: "/v1/checkout", headers: { "x-checkout-token": String(go.headers.location).split("#")[1] as string } });
+  assert.equal(co.statusCode, 200, co.body);
+  assert.equal("returnUrl" in co.json(), false);
+  t.h.advance(3 * 86_400_000);
+  await t.h.engine.tick();
+  await t.h.engine.tick();
+  const sent = await t.h.engine.webhookDeliveries(p.id);
+  assert.ok(sent.length > 0 && sent.every((o) => o.status === "skipped" && o.attempts === 0), JSON.stringify(sent.map((o) => o.status)));
+  assert.equal((await t.post(`/app/api/orgs/${owner.org}/projects/${p.id}/webhook/test`, {}, owner.cookie)).statusCode, 400);
 });

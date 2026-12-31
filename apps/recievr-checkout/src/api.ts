@@ -43,7 +43,8 @@ export type SessionView = {
   settlement: { symbol: string; chainName: string };
   networks: Network[];
   options: PayOption[];
-  returnUrl: string;
+  /** The shop's website, when it has one. */
+  returnUrl?: string;
   /** Recievr's site with this shop's referral code; the footer mark links to it. */
   poweredBy?: string;
   /** Show a quiet line on the receipt inviting the customer to take crypto payments too. */
@@ -58,6 +59,8 @@ export type SessionView = {
   localRates?: { asOf: string; perUsd: Record<string, number> };
   /** The shop's accent colour, as #rrggbb. */
   brandColor?: string;
+  /** The shop's own logo, on this same server. */
+  merchantLogo?: string;
 };
 
 /** Where the customer's receipt goes (masked) and how far it got. */

@@ -21,6 +21,14 @@ const recievr = new Recievr({ apiKey: process.env.RECIEVR_API_KEY! }); // rcsk_$
 ${body}`;
 
 export const CASES: Record<UseCase, Case> = {
+  sales: {
+    title: "Sell from a link",
+    line: "No website needed. Make a page for each thing you sell and share it anywhere.",
+    next: "Make a sale page, share its link, and see the payment here.",
+    reference: "bag-1",
+    amount: 4900,
+    sample: () => "",
+  },
   store: {
     title: "Online store",
     line: "Customers pay at checkout and the order ships once it's paid.",
@@ -78,10 +86,12 @@ const checkout = await recievr.sessions.create({ amountCents: cents, reference: 
     sample: (k) => node(`const checkout = await recievr.sessions.create({ amountCents: 4900, reference: "order-1001" });`, k),
   },
 };
-const ORDER: UseCase[] = ["store", "invoices", "subscriptions", "donations", "platform", "custom"];
+const ORDER: UseCase[] = ["sales", "store", "invoices", "subscriptions", "donations", "platform", "custom"];
 
 type Options = Awaited<ReturnType<typeof api.options>>;
 const STEPS = ["What it's for", "About it", "Getting paid", "Your server"] as const;
+/** Selling from links needs no server, so nothing asks for one. */
+const SELL_STEPS = ["What it's for", "About it", "Getting paid", "Check it"] as const;
 
 /** A new test project in four short steps. */
 export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose: () => void; onMade: (r: Awaited<ReturnType<typeof api.createProject>>) => void }) {
@@ -89,6 +99,8 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
   const [opts, setOpts] = useState<Options | null>(null);
   const [f, setF] = useState({ useCase: "" as UseCase | "", name: "", domain: "", webhookUrl: "", asset: "", address: "" });
   const isLive = live();
+  const sells = f.useCase === "sales";
+  const steps = sells ? SELL_STEPS : STEPS;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -113,9 +125,7 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
       const ref = referral();
       const p: NewProject = {
         name: f.name.trim(),
-        domain,
-        webhookUrl: f.webhookUrl.trim() || `https://${domain}/recievr/webhook`,
-        allowedOrigins: [`https://${domain}`],
+        ...(sells ? {} : { domain, webhookUrl: f.webhookUrl.trim() || `https://${domain}/recievr/webhook`, allowedOrigins: [`https://${domain}`] }),
         chain: c,
         symbol,
         address: f.address.trim(),
@@ -135,7 +145,7 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
   return (
     <Dialog title={isLive ? "New live project" : "New test project"} onClose={onClose}>
       <ol className="wizard-steps" aria-label="Steps">
-        {STEPS.map((s, i) => (
+        {steps.map((s, i) => (
           <li key={s} className={i < step ? "done" : i === step ? "now" : ""} aria-current={i === step ? "step" : undefined}>
             <span className="step-n">{i + 1}</span> {s}
           </li>
@@ -145,7 +155,7 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
         className="stack"
         onSubmit={(e) => {
           e.preventDefault();
-          if (step < STEPS.length - 1) setStep(step + 1);
+          if (step < steps.length - 1) setStep(step + 1);
           else void create();
         }}
       >
@@ -163,10 +173,12 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
         ) : null}
         {step === 1 ? (
           <>
-            <Field label="Name">{(id) => <input id={id} className="input" required maxLength={80} value={f.name} onChange={set("name")} placeholder="Northwind Audio" autoFocus />}</Field>
-            <Field label="Website" hint="Shown at checkout. Only this site can open it.">
-              {(id, d) => <input id={id} aria-describedby={d} className="input" required maxLength={253} value={f.domain} onChange={set("domain")} placeholder="northwind.example" inputMode="url" />}
-            </Field>
+            <Field label={sells ? "Your shop's name" : "Name"} hint={sells ? "What buyers see. Use the name they know you by." : undefined}>{(id) => <input id={id} className="input" required maxLength={80} value={f.name} onChange={set("name")} placeholder="Northwind Audio" autoFocus />}</Field>
+            {sells ? null : (
+              <Field label="Website" hint="Shown at checkout. Only this site can open it.">
+                {(id, d) => <input id={id} aria-describedby={d} className="input" required maxLength={253} value={f.domain} onChange={set("domain")} placeholder="northwind.example" inputMode="url" />}
+              </Field>
+            )}
           </>
         ) : null}
         {step === 2 ? (
@@ -193,14 +205,16 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
         ) : null}
         {step === 3 ? (
           <>
-            <Field label="Webhook address" hint="Where we tell your server a payment is done. You can add it later.">
-              {(id, d) => <input id={id} aria-describedby={d} className="input" type="url" maxLength={2048} value={f.webhookUrl} onChange={set("webhookUrl")} placeholder={domain ? `https://${domain}/recievr/webhook` : "https://"} autoFocus />}
-            </Field>
+            {sells ? null : (
+              <Field label="Webhook address" hint="Where we tell your server a payment is done. You can add it later.">
+                {(id, d) => <input id={id} aria-describedby={d} className="input" type="url" maxLength={2048} value={f.webhookUrl} onChange={set("webhookUrl")} placeholder={domain ? `https://${domain}/recievr/webhook` : "https://"} autoFocus />}
+              </Field>
+            )}
             <dl className="facts review">
               <div>
                 <dt>Project</dt>
                 <dd>
-                  {f.name.trim()} · {domain} · {f.useCase ? CASES[f.useCase].title : CASES.custom.title}
+                  {f.name.trim()} · {sells ? "" : `${domain} · `}{f.useCase ? CASES[f.useCase].title : CASES.custom.title}
                 </dd>
               </div>
               <div>
@@ -226,10 +240,10 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
             </Button>
           )}
           <Button kind="ink" busy={busy} type="submit" disabled={step === 0 && !f.useCase}>
-            {step < STEPS.length - 1 ? "Continue" : "Create project"}
+            {step < steps.length - 1 ? "Continue" : "Create project"}
           </Button>
         </div>
-        {step === STEPS.length - 1 ? <p className="field-hint">You'll confirm with your passkey. Your keys are shown once, next.</p> : null}
+        {step === steps.length - 1 ? <p className="field-hint">You'll confirm it's you.{sells ? "" : " Your keys are shown once, next."}</p> : null}
       </form>
     </Dialog>
   );
@@ -260,6 +274,22 @@ export function SetupGuide({ org, project, paidCount, canDevelop, canKeys, apiBa
     }
   };
 
+  // No website and no server: the only thing left is something to sell.
+  if (useCase === "sales" && !project.webhookUrl)
+    return (
+      <div className="panel stack-sm setup">
+        <h2 className="h2">{paidCount ? "Set up and working" : "Make your first sale page"}</h2>
+        <p className="muted">Add photos and a price, then share the link in a chat, on social media or as a printed code.{live() ? "" : " Everything here is test mode: no real money moves."}</p>
+        <div className="row">
+          <a className="btn btn-ink" href={`#/projects/${project.id}/links`}>
+            Make a sale page
+          </a>
+          <a className="btn btn-soft" href={`#/projects/${project.id}/settings`}>
+            Add your logo
+          </a>
+        </div>
+      </div>
+    );
   return (
     <div className="panel setup">
       <div className="row between">
@@ -342,7 +372,7 @@ export function SetupGuide({ org, project, paidCount, canDevelop, canKeys, apiBa
               </form>
             ) : (
               <p className="muted small">
-                Updates go to <span className="mono break">{project.webhookUrl}</span>
+                {project.webhookUrl ? <>Updates go to <span className="mono break">{project.webhookUrl}</span></> : "No address yet. Add one if you have a server that should hear about payments."}
               </p>
             )}
             {test ? (

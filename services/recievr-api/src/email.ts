@@ -118,7 +118,7 @@ const shortHash = (h: string) => (h.length > 20 ? `${h.slice(0, 10)}...${h.slice
 /** The rows of a receipt, in order, for both the HTML and the plain-text part. */
 function receiptRows(r: ReceiptMail): [string, string][] {
   return [
-    ["Paid to", `${r.merchantName} (${r.merchantDomain})`],
+    ["Paid to", r.merchantDomain ? `${r.merchantName} (${r.merchantDomain})` : r.merchantName],
     ["Order", r.reference],
     ["Receipt", r.receiptId],
     ["Date", when(r.paidAt)],

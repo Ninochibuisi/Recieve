@@ -48,7 +48,9 @@ export type Project = {
   webhookSecretChangedAt: string | null;
   createdAt: string | null;
   settings: { networks: string[] | null; checkoutMinutes: number | null; color: string | null; customerPaysFee: boolean };
+  profile: { logo?: string; about?: string; instagram?: string; tiktok?: string; x?: string };
 };
+export type SalePage = { description?: string; photos: string[]; delivery?: boolean };
 export type AlertPrefs = { paid: boolean; attention: boolean; webhooks: boolean };
 export type ApiRequest = { id: string; at: string; method: string; path: string; status: number; ms: number; key: { kind: "secret" | "restricted"; keyId: string }; requestId: string };
 export type Delivery = { id: string; type: string; sessionId: string | null; createdAt: string; status: "pending" | "delivered" | "dead" | "skipped"; attempts: number; sample: boolean; nextAt: string | null; problem: string | null };
@@ -73,6 +75,8 @@ export type PayLink = {
   parts?: { label: string; amountCents: number; askedAt?: string; state: "later" | "due" | "paying" | "paid" }[];
   /** Where the next part will be emailed. */
   partsTo?: string;
+  /** Opens on a page with photos and a description first. */
+  page?: SalePage;
 };
 export type Plan = {
   id: string;
@@ -103,8 +107,9 @@ export type NewLink = {
   expiresAt?: string;
   maxPayments?: number;
   sendTo?: string;
+  page?: SalePage;
 };
-export type UseCase = "store" | "invoices" | "subscriptions" | "donations" | "platform" | "custom";
+export type UseCase = "sales" | "store" | "invoices" | "subscriptions" | "donations" | "platform" | "custom";
 export type ProjectDetail = {
   project: Project;
   sessions: { id: string; reference: string; amountCents: number; state: string; createdAt: string }[];
@@ -140,6 +145,7 @@ export type PaymentRecord = {
   duplicates: Tx[];
   payer: { name: string; country: string; at: string } | null;
   customer: Customer | null;
+  delivery: { name: string; contact: string; address: string } | null;
   refundedCents: number;
   refundable: number;
   refunds: RefundRow[];
@@ -147,7 +153,7 @@ export type PaymentRecord = {
   webhooks: { id: string; type: string; createdAt: string; status: "pending" | "delivered" | "dead" | "skipped"; attempts: number }[];
 };
 export type Member = { id: string; email: string; role: Role; addedAt: string };
-export type NewProject = { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: string; symbol: string; address: string; referralCode?: string; useCase?: UseCase };
+export type NewProject = { name: string; domain?: string; webhookUrl?: string; allowedOrigins?: string[]; chain: string; symbol: string; address: string; referralCode?: string; useCase?: UseCase };
 
 export type SignInStep = { flow: string; next: "email" | "authenticator" | "passkey"; sent?: string; options?: PublicKeyCredentialRequestOptionsJSON };
 export type StepUpMethod = "passkey" | "authenticator" | "email";
@@ -286,6 +292,10 @@ export const api = {
   resendWebhook: (org: string, id: string, event: string) => call<{ ok: true }>("POST", `/orgs/${org}/projects/${id}/webhooks/${event}/resend`),
   links: (org: string, id: string) => call<{ links: PayLink[] }>("GET", `/orgs/${org}/projects/${id}/links`),
   makeLink: (org: string, id: string, l: NewLink) => call<{ link: PayLink; emailed?: { sent: boolean; error?: string } }>("POST", `/orgs/${org}/projects/${id}/links`, l),
+  setLinkPage: (org: string, id: string, link: string, page: SalePage) => call<{ link: PayLink }>("POST", `/orgs/${org}/projects/${id}/links/${link}/page`, page),
+  addImage: (org: string, id: string, data: string) => call<{ id: string }>("POST", `/orgs/${org}/projects/${id}/images`, { data }),
+  image: (org: string, id: string, img: string) => call<{ data: string }>("GET", `/orgs/${org}/projects/${id}/images/${img}`),
+  setProfile: (org: string, id: string, p: Project["profile"]) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/profile`, p),
   incomeShares: (org: string, id: string) => call<{ shares: IncomeShare[] }>("GET", `/orgs/${org}/projects/${id}/income-shares`),
   shareIncome: (org: string, id: string, b: { label: string; months: number; days: number }, proof: string) => call<{ share: IncomeShare }>("POST", `/orgs/${org}/projects/${id}/income-shares`, { ...b, proof }),
   unshareIncome: (org: string, id: string, share: string) => call<{ ok: true }>("POST", `/orgs/${org}/projects/${id}/income-shares/${share}/off`, {}),

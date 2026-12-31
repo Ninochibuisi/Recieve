@@ -553,6 +553,9 @@ const SENT = "If that address can sign up, a code is on its way. It works for 10
 
 /* ---------- the service ---------- */
 
+/** "Northwind (northwind.example)", or just the name for a business without a website. */
+const withSite = (name: string, domain: string) => (domain ? `${name} (${domain})` : name);
+
 export class Accounts {
   private readonly decoyKey = randomBytes(32);
 
@@ -593,7 +596,7 @@ export class Accounts {
     const part = input.part;
     const lines = input.items?.length ? input.items.map((it) => `  ${it.label}${it.quantity > 1 ? ` x ${it.quantity}` : ""}: ${money(it.quantity * it.unitCents)}`).join("\n") + "\n" : "";
     const text =
-      `${input.merchantName} (${input.domain}) sent you an invoice.\n\n` +
+      `${withSite(input.merchantName, input.domain)} sent you an invoice.\n\n` +
       `${input.label}\nInvoice: ${input.reference}\n${lines}Total: ${money(input.totalCents)}\n${part ? `\nTo pay now, part ${part.number} of ${part.of}: ${part.label}, ${money(part.amountCents)}\n${part.number < part.of ? `${input.merchantName} will ask for the next part when it's due. This link stays the same.\n` : "This is the last part.\n"}` : ""}${input.dueAt ? `Due by: ${input.dueAt.toUTCString()}\n` : ""}\n` +
       `Pay it here: ${input.url}\n` +
       (input.expiresAt ? `It can be paid until ${input.expiresAt.toUTCString()}.\n` : "") +
@@ -614,7 +617,7 @@ export class Accounts {
     const money = (c: number) => `$${(c / 100).toFixed(2)}`;
     const lines = input.items?.length ? input.items.map((it) => `  ${it.label}${it.quantity > 1 ? ` x ${it.quantity}` : ""}: ${money(it.quantity * it.unitCents)}`).join("\n") + "\n" : "";
     const text =
-      `${input.merchantName} (${input.domain}) sent you invoice ${input.number} of your ${input.every === "week" ? "weekly" : "monthly"} plan.\n\n` +
+      `${withSite(input.merchantName, input.domain)} sent you invoice ${input.number} of your ${input.every === "week" ? "weekly" : "monthly"} plan.\n\n` +
       `${input.label}\nInvoice: ${input.reference}\n${lines}Total: ${money(input.totalCents)}\n` +
       `Due by: ${input.dueAt.toUTCString()}\n\n` +
       `Pay it here: ${input.url}\n\n` +
@@ -635,7 +638,7 @@ export class Accounts {
     this.send(
       [to],
       `Invoice from ${input.merchantName}: ${total} ${when}`,
-      `Your invoice from ${input.merchantName} (${input.domain}) ${when}.\n\n` +
+      `Your invoice from ${withSite(input.merchantName, input.domain)} ${when}.\n\n` +
         `${input.label}\nInvoice: ${input.reference}\nTotal: ${total}\n\n` +
         `Pay it here: ${input.url}\n\n` +
         `Already paid another way? Tell ${input.merchantName}, so they can stop these.\n\n` +

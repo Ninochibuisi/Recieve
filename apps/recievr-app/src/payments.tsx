@@ -328,6 +328,16 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
                   </dd>
                 </div>
               ) : null}
+              {p.delivery ? (
+                <div>
+                  <dt>Deliver to</dt>
+                  <dd>
+                    {p.delivery.name}, {p.delivery.contact}
+                    <br />
+                    <span className="pre-line">{p.delivery.address}</span>
+                  </dd>
+                </div>
+              ) : null}
               {p.payer ? (
                 <div>
                   <dt>Payer</dt>

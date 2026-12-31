@@ -91,7 +91,7 @@ export function Problem({ session, progress, onReport }: { session: SessionView;
           <h1 className="title">{t("This checkout has expired")}</h1>
           <p className="hero-sub wide">{t("No payment arrived in time and nothing was charged. If you already sent it, it will still be matched to your order.")}</p>
         </div>
-        <PayButton href={session.returnUrl}><T k="Back to {merchantName}" v={{ merchantName: session.merchantName }} /></PayButton>
+        {session.returnUrl ? <PayButton href={session.returnUrl}><T k="Back to {merchantName}" v={{ merchantName: session.merchantName }} /></PayButton> : null}
         <ReportLink onReport={onReport} label={t("Already paid? Tell us and we'll check")} />
       </section>
     );
@@ -125,7 +125,7 @@ export function Problem({ session, progress, onReport }: { session: SessionView;
           <p className="foot-note"><T k="If you'd rather not, {merchantName} has been told and will contact you about the rest or a refund." v={{ merchantName: session.merchantName }} /></p>
         </>
       )}
-      <PayButton variant={topUp ? "soft" : "black"} href={session.returnUrl}><T k="Back to {merchantName}" v={{ merchantName: session.merchantName }} /></PayButton>
+      {session.returnUrl ? <PayButton variant={topUp ? "soft" : "black"} href={session.returnUrl}><T k="Back to {merchantName}" v={{ merchantName: session.merchantName }} /></PayButton> : null}
       <ReportLink onReport={onReport} />
     </section>
   );

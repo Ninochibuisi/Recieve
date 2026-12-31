@@ -451,3 +451,15 @@ a.link { color: inherit; text-decoration: underline; text-underline-offset: 3px;
 .plan-row { gap: 8px; }
 .plan-invoices { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 16px; }
 .plan-invoices li { display: inline-flex; align-items: center; gap: 8px; }
+
+/* pictures for sale pages and the shop's logo */
+.input.area { font-family: inherit; min-height: 96px; padding: 12px 14px; resize: vertical; line-height: 1.5; }
+.pics { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 12px; }
+.pics li { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.pic { display: block; width: 96px; height: 96px; object-fit: cover; border-radius: var(--r-md); background: var(--raised); }
+.pic-round { border-radius: 50%; }
+.pic-add { position: relative; cursor: pointer; }
+.pic-add input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.pic-add:focus-within { outline: 2px solid var(--text-1); outline-offset: 2px; }
+.pic-add.is-busy { opacity: 0.6; }
+.pre-line { white-space: pre-line; }

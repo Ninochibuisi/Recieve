@@ -12,6 +12,7 @@ import { BillingPlans } from "./plans";
 import { CoinPayout } from "./coin-payout";
 import { NetworkPayouts } from "./network-payouts";
 import { IncomeRecords } from "./income-records";
+import { ShopProfile } from "./shop-profile";
 import { checkoutSample, LANG_NAMES, LANGS, verifySample, type Lang } from "./samples";
 import { AuthenticatorCard, PasswordCard } from "./auth";
 import { live, site } from "./site";
@@ -596,8 +597,7 @@ function Projects({ org }: { org: OrgRef }) {
                 <span className="list-main">
                   <span className="strong">{p.name}</span>
                   <span className="muted small">
-                    {p.domain}
-                    {p.useCase ? ` · ${CASES[p.useCase].title}` : ""}
+                    {[p.domain, p.useCase ? CASES[p.useCase].title : ""].filter(Boolean).join(" · ")}
                   </span>
                 </span>
                 <span className="list-side muted small">
@@ -616,6 +616,8 @@ function Projects({ org }: { org: OrgRef }) {
           onClose={() => setAdding(false)}
           onMade={(r) => {
             setAdding(false);
+            // Selling from links uses no keys, so there is nothing to copy: straight to the project.
+            if (r.project.useCase === "sales") return void (location.hash = `#/projects/${r.project.id}/payments`);
             setShown({
               title: `${r.project.name} is ready`,
               secrets: [
@@ -1042,7 +1044,7 @@ function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: string 
         </div>
         {project ? (
           <p className="muted">
-            {project.domain} · settles {project.settlement.symbol} on {project.settlement.chainName}
+            {project.domain ? `${project.domain} · settles` : "Settles"} {project.settlement.symbol} on {project.settlement.chainName}
           </p>
         ) : null}
       </div>
@@ -1188,7 +1190,10 @@ function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: string 
             {canDevelop ? <WebhookLog org={org.id} project={project} /> : null}
           </>
         ) : networks.length ? (
-          <CheckoutSettings org={org.id} project={project} networks={networks} onProject={setProject} />
+          <>
+            <ShopProfile org={org.id} project={project} onProject={setProject} />
+            <CheckoutSettings org={org.id} project={project} networks={networks} onProject={setProject} />
+          </>
         ) : (
           <div className="panel skeleton" aria-busy="true" />
         )

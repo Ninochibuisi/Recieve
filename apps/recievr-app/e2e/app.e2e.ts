@@ -4,6 +4,7 @@
  * and an inbox that keeps every email. Run: pnpm --filter @recievr/app e2e
  * (SHOTS=dir saves screenshots.)
  */
+import { PHOTO } from "../../../packages/recievr-engine/test/pictures.js";
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
@@ -82,6 +83,12 @@ async function passkeyDevice(page: Page) {
   return { count: async () => (await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials.length };
 }
 
+/** Real pictures for the upload steps: our own test ones, or nicer ones for screenshots. */
+const photos = process.env.PHOTOS ? process.env.PHOTOS.split(",") : [0, 1].map((i) => ({ name: `bag-${i}.jpg`, mimeType: "image/jpeg", buffer: Buffer.from(PHOTO, "base64") }));
+const noSideScrollIn = async (page: Page, where: string) => {
+  const w = await page.evaluate(() => document.documentElement.scrollWidth);
+  assert.ok(w <= 320, `${where}: content is ${w}px wide at 320px`);
+};
 const noSideScroll = async (page: Page, where: string) => {
   const w = await page.evaluate(() => document.documentElement.scrollWidth);
   const wide = w <= 320 ? [] : await page.evaluate(() => [...document.querySelectorAll("body *")].filter((e) => e.getBoundingClientRect().right > 321 && !e.closest("pre")).slice(0, 5).map((e) => `${e.tagName.toLowerCase()}.${String(e.className).replace(/ /g, ".")}`));
@@ -182,8 +189,30 @@ try {
     await h.store.saveSession({ ...value, state: "settled" }, version, []);
   };
 
+  await step("someone with no website or server sets up a shop, and is shown nothing for developers", async () => {
+    await page.getByRole("button", { name: /New (test )?project/ }).first().click();
+    const d = page.getByRole("dialog");
+    await d.getByText("Sell from a link", { exact: true }).click();
+    await d.getByRole("button", { name: "Continue" }).click();
+    assert.equal(await d.getByLabel("Website").count(), 0);
+    await d.getByLabel("Your shop's name").fill("Ada Bags");
+    await shot(page, "8a1-no-website");
+    await d.getByRole("button", { name: "Continue" }).click();
+    await d.getByLabel("Your wallet address").fill(ADDR);
+    await d.getByRole("button", { name: "Continue" }).click();
+    assert.equal(await d.getByLabel("Webhook address").count(), 0);
+    await d.getByRole("button", { name: "Create project" }).click();
+    await page.getByRole("heading", { name: "Make your first sale page" }).waitFor();
+    assert.equal(await page.getByText(/rcsk_/).count(), 0, "no keys");
+    await shot(page, "8a2-shop-ready");
+    await page.getByRole("link", { name: "Make a sale page" }).click();
+    await page.getByRole("button", { name: "New link" }).waitFor();
+    await side("Projects");
+    await page.getByRole("heading", { name: "Projects" }).waitFor();
+  });
+
   await step("a project's own page: how to take a first payment, then the payment itself", async () => {
-    await page.locator(".list-row").first().click();
+    await page.locator(".list-row").filter({ hasText: "Northwind" }).first().click();
     await page.getByRole("heading", { name: "Finish setting up" }).waitFor();
     assert.match(await page.locator("pre.code").first().innerText(), /rcsk_test_[\s\S]*invoice\.number/, "a sample for invoices, with this project's key id");
     assert.match(await page.locator("pre.code").nth(1).innerText(), /\/v1\/sessions[\s\S]*rcsk_test_/, "and the call to make");
@@ -276,6 +305,7 @@ try {
     await page.getByLabel("Part 1 amount, dollars").fill("100");
     await page.getByText("What's left: $300.00").waitFor();
     await shot(page, "8e4-invoice-parts");
+    assert.equal(await page.getByText("Leave at least $1 for the last part.").count(), 0, "what was wrong before is gone once it's changed");
     await page.getByRole("button", { name: "Make invoice" }).click();
     const art = page.locator(".rows li").filter({ hasText: "Album artwork" });
     await art.getByText(/0 of 2 parts paid · Deposit \$100\.00 to pay/).waitFor();
@@ -290,6 +320,69 @@ try {
     await page.getByText("Balance asked for and emailed to sam@customer.example.").waitFor();
     await art.getByText(/1 of 2 parts paid · Balance \$300\.00 to pay/).waitFor();
     await shot(page, "8e6-parts-list");
+    // a sale page: photos, a description and where to deliver, seen by a customer on a phone
+    await page.getByRole("button", { name: "New link" }).click();
+    await page.getByLabel("What they're paying for").fill("Leather tote bag");
+    await page.getByLabel("Amount, dollars", { exact: true }).fill("120");
+    await page.getByRole("checkbox", { name: /Make it a sale page/ }).check();
+    await page.getByRole("button", { name: "Make sale page" }).click();
+    await page.getByText("Add a photo or a description for the sale page.").waitFor();
+    await page.getByLabel("Photos", { exact: true }).setInputFiles({ name: "notes.jpg", mimeType: "image/jpeg", buffer: Buffer.from("not a picture") });
+    await page.getByText(/isn't a picture this browser can open/).waitFor();
+    await page.getByLabel("Photos", { exact: true }).setInputFiles(photos);
+    await page.getByRole("img", { name: "Photo 2" }).waitFor();
+    await page.getByRole("textbox", { name: "Description" }).fill("Full-grain leather, brown. 40 by 32 cm.\nMade in Lagos, sent within 3 days.");
+    await shot(page, "8f1-sale-form");
+    await page.getByRole("button", { name: "Make sale page" }).click();
+    await page.getByText("Sale page made. Copy its link to share it.").waitFor();
+    const bag = page.locator(".rows li").filter({ hasText: "Leather tote bag" });
+    await bag.getByText(/Sale page · opened 0 times/).waitFor();
+    // the shop's own look
+    await page.locator(".subtabs").getByRole("link", { name: "Settings" }).click();
+    const shop = page.locator("[data-testid=shop-profile]");
+    await shop.getByLabel("Logo", { exact: true }).setInputFiles(photos[0]!);
+    await shop.getByRole("img", { name: "Logo" }).waitFor();
+    await shop.getByLabel("About your shop").fill("Bags made by hand in Yaba.");
+    await shop.getByLabel("Instagram").fill("@northwind.bags");
+    await shop.getByRole("button", { name: "Save shop profile" }).click();
+    await shop.getByText("Saved", { exact: true }).waitFor();
+    await shot(page, "8f2-shop-profile");
+    await page.setViewportSize({ width: 320, height: 800 });
+    await noSideScroll(page, "shop profile");
+    await page.setViewportSize({ width: 1360, height: 900 });
+    // what a buyer sees
+    const sale = (await h.engine.links((await h.engine.merchants())[0]!.id)).find((l) => l.label === "Leather tote bag")!;
+    const shopAt = await h.app.listen({ port: 0, host: "127.0.0.1" });
+    const buyerCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: SHOTS ? 2 : 1 });
+    const buyer = await buyerCtx.newPage();
+    const buyerProblems: string[] = [];
+    buyer.on("console", (m) => m.type() === "error" && buyerProblems.push(m.text()));
+    await buyer.goto(`${shopAt}/l/${sale.id}`);
+    await buyer.getByRole("heading", { name: "Leather tote bag" }).waitFor();
+    assert.ok(await buyer.evaluate(() => [...document.images].every((i) => i.loading === "lazy" || (i.complete && i.naturalWidth > 0))), "photos load");
+    await shot(buyer, "8f3-sale-phone");
+    await buyer.setViewportSize({ width: 320, height: 700 });
+    await noSideScrollIn(buyer, "sale page");
+    await buyer.setViewportSize({ width: 1280, height: 900 });
+    await shot(buyer, "8f4-sale-desktop");
+    await buyer.getByLabel("Your name").fill("Ada Obi");
+    await buyer.getByLabel("Phone or email").fill("call me");
+    await buyer.getByLabel("Delivery address").fill("12 Marina Road, Lagos");
+    assert.deepEqual(buyerProblems, []);
+    await buyer.getByRole("button", { name: "Pay $120" }).click();
+    await buyer.getByRole("alert").getByText(/phone number or email/).waitFor();
+    assert.equal(await buyer.getByLabel("Delivery address").inputValue(), "12 Marina Road, Lagos");
+    await buyer.getByLabel("Phone or email").fill("+234 803 000 0000");
+    // the checkout itself lives at an address this test doesn't serve; being sent there is what matters
+    const sent = buyer.waitForRequest((r) => r.url().startsWith("https://checkout.recievr.test/"));
+    await buyer.getByRole("button", { name: "Pay $120" }).click();
+    await sent;
+    await buyerCtx.close();
+    await page.locator(".subtabs").getByRole("link", { name: "Payment links" }).click();
+    await bag.getByRole("button", { name: "Edit the page for Leather tote bag" }).click();
+    await page.getByRole("button", { name: "Remove photo 2" }).click();
+    await page.getByRole("button", { name: "Save page" }).click();
+    await page.getByText("Sale page saved.").waitFor();
     // a billing plan: a monthly invoice emailed to one customer
     await page.getByRole("button", { name: "New plan" }).click();
     await page.getByRole("button", { name: "Make plan" }).click();
@@ -773,4 +866,5 @@ try {
   await browser.close();
   await app.close();
   await liveApp.close();
+  await h.app.close();
 }

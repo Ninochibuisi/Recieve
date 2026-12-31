@@ -72,7 +72,7 @@ export function Receipt({ session, quote, txHash, paidAt, paidOn, embedded, onDo
       </article>
 
       <div className="actions">
-        {embedded ? <PayButton onClick={onDone}>{t("Done")}</PayButton> : <PayButton href={session.returnUrl}><T k="Back to {merchantName}" v={{ merchantName: session.merchantName }} /></PayButton>}
+        {embedded ? <PayButton onClick={onDone}>{t("Done")}</PayButton> : session.returnUrl ? <PayButton href={session.returnUrl}><T k="Back to {merchantName}" v={{ merchantName: session.merchantName }} /></PayButton> : null}
         <PayButton variant="soft" onClick={() => window.print()}>{t("Save receipt")}</PayButton>
         <ShareProof api={api} />
       </div>

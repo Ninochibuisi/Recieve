@@ -3,13 +3,15 @@
  *
  *   payment link  shared anywhere; every visitor pays separately. A set price, or the customer chooses
  *                 between a lowest and highest amount (donations, tips). Can end on a date and stop after a
- *                 number of payments (limited stock, tickets).
+ *                 number of payments (limited stock, tickets). Can open on a sale page first: photos, a
+ *                 description, the shop's logo, and where to deliver.
  *   invoice       paid once, by one customer. A total, or lines that add up to it. Can be emailed to the
  *                 customer from here, and can end on a date. Can be paid in parts: a deposit now, the rest
  *                 when the business asks for it.
  */
 import { useCallback, useEffect, useState } from "react";
-import { api, ApiError, cancelled, type PayLink, type Project } from "./api";
+import { api, ApiError, cancelled, type PayLink, type Project, type SalePage } from "./api";
+import { Pictures } from "./pictures";
 import { Button, Dialog, Field, Problem, Qr } from "./ui";
 
 const usd = (cents: number) => (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
@@ -25,7 +27,7 @@ type Line = { label: string; quantity: string; price: string };
 const blankLine = (): Line => ({ label: "", quantity: "1", price: "" });
 
 function describe(l: PayLink): string {
-  const bits = [l.once ? "Invoice" : "Payment link", `opened ${l.opened} ${l.opened === 1 ? "time" : "times"}`];
+  const bits = [l.once ? "Invoice" : l.page ? "Sale page" : "Payment link", `opened ${l.opened} ${l.opened === 1 ? "time" : "times"}`];
   if (l.maxPayments) bits.push(`${l.paid ?? 0} of ${l.maxPayments} paid`);
   if (l.expiresAt) bits.push(new Date(l.expiresAt) > new Date() ? `ends ${new Date(l.expiresAt).toLocaleDateString()}` : "ended");
   if (l.parts) {
@@ -67,6 +69,7 @@ export function PaymentLinks({ org, project, canMake }: { org: string; project: 
   const [qr, setQr] = useState<PayLink | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [asking, setAsking] = useState<PayLink | null>(null);
+  const [editing, setEditing] = useState<PayLink | null>(null);
   const load = useCallback(() => void api.links(org, project.id).then((r) => setLinks(r.links), (e) => setError(errText(e, "Couldn't load your links."))), [org, project.id]);
   useEffect(load, [load]);
   const toggle = async (l: PayLink) => {
@@ -138,6 +141,16 @@ export function PaymentLinks({ org, project, canMake }: { org: string; project: 
                     </Button>
                   </>
                 ) : null}
+                {l.page && l.active ? (
+                  <a className="btn btn-ghost btn-sm" href={l.url} target="_blank" rel="noopener noreferrer" aria-label={`Open the page for ${l.label}`}>
+                    Open
+                  </a>
+                ) : null}
+                {canMake && l.page ? (
+                  <Button kind="ghost" className="btn-sm" aria-label={`Edit the page for ${l.label}`} onClick={() => (setEditing(l), setNote(null))}>
+                    Edit
+                  </Button>
+                ) : null}
                 {canMake && l.active && nextPart(l) ? (
                   <Button kind="soft" className="btn-sm" onClick={() => (setAsking(l), setNote(null))}>
                     Ask for {nextPart(l)?.label}
@@ -173,6 +186,19 @@ export function PaymentLinks({ org, project, canMake }: { org: string; project: 
           }}
         />
       ) : null}
+      {editing ? (
+        <EditPage
+          org={org}
+          project={project}
+          link={editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null);
+            setNote("Sale page saved.");
+            load();
+          }}
+        />
+      ) : null}
       {qr ? (
         <Dialog title={qr.label} onClose={() => setQr(null)}>
           <div className="stack qr-sheet">
@@ -183,6 +209,64 @@ export function PaymentLinks({ org, project, canMake }: { org: string; project: 
         </Dialog>
       ) : null}
     </div>
+  );
+}
+
+const emptyPage: SalePage = { photos: [], delivery: true };
+
+function PageFields({ org, project, page, onChange }: { org: string; project: Project; page: SalePage; onChange: (p: SalePage) => void }) {
+  return (
+    <>
+      <Pictures org={org} project={project.id} label="Photos" hint="Up to 4. The first one is what people see when you share the link." ids={page.photos} max={4} side={1200} onChange={(photos) => onChange({ ...page, photos })} />
+      <Field label="Description" hint="Size, colour, condition, delivery time: what a buyer would ask you.">{(id, d) => <textarea id={id} aria-describedby={d} className="input area" maxLength={2000} value={page.description ?? ""} onChange={(e) => onChange({ ...page, description: e.target.value })} />}</Field>
+      <label className="opt-in-row">
+        <input type="checkbox" checked={!!page.delivery} onChange={(e) => onChange({ ...page, delivery: e.target.checked })} />
+        <span className="opt-in-text">
+          <span className="opt-in-title">Ask where to deliver</span>
+          <span className="opt-in-hint">Name, phone or email, and address. You see them on the payment once it's paid.</span>
+        </span>
+      </label>
+    </>
+  );
+}
+
+const pageProblem = (p: SalePage) => (p.photos.length || p.description?.trim() ? null : "Add a photo or a description for the sale page.");
+
+function EditPage({ org, project, link, onClose, onSaved }: { org: string; project: Project; link: PayLink; onClose: () => void; onSaved: () => void }) {
+  const [page, setPage] = useState<SalePage>(link.page ?? emptyPage);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const save = async () => {
+    const wrong = pageProblem(page);
+    if (wrong) return setError(wrong);
+    setBusy(true);
+    setError(null);
+    try {
+      await api.setLinkPage(org, project.id, link.id, page);
+      onSaved();
+    } catch (e) {
+      setError(errText(e, "Couldn't save the page."));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog title={`Edit ${link.label}`} onClose={onClose}>
+      <form
+        className="stack"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save();
+        }}
+      >
+        <p className="muted small">The name and price stay the same, because someone may have the page open. To change them, make a new page and turn this one off.</p>
+        <PageFields org={org} project={project} page={page} onChange={(p) => (setError(null), setPage(p))} />
+        <Problem error={error} />
+        <Button kind="ink" type="submit" busy={busy}>
+          Save page
+        </Button>
+      </form>
+    </Dialog>
   );
 }
 
@@ -235,6 +319,8 @@ function LinkForm({ org, project, onCancel, onMade }: { org: string; project: Pr
   const [once, setOnce] = useState(false);
   const [label, setLabel] = useState("");
   const [choose, setChoose] = useState(false);
+  const [selling, setSelling] = useState(false);
+  const [page, setPage] = useState<SalePage>(emptyPage);
   const [amount, setAmount] = useState("");
   const [min, setMin] = useState("");
   const [max, setMax] = useState("");
@@ -287,6 +373,11 @@ function LinkForm({ org, project, onCancel, onMade }: { org: string; project: Pr
       if (!(c >= 100)) return setError("Enter an amount of at least $1.");
       body.amountCents = c;
     }
+    if (!once && selling) {
+      const wrong = pageProblem(page);
+      if (wrong) return setError(wrong);
+      body.page = page;
+    }
     if (once && split) {
       for (const p of parts) {
         if (!p.label.trim()) return setError("Every part needs a name.");
@@ -319,7 +410,7 @@ function LinkForm({ org, project, onCancel, onMade }: { org: string; project: Pr
     setBusy(true);
     try {
       const r = await api.makeLink(org, project.id, body);
-      onMade(r.emailed ? (r.emailed.sent ? `Invoice made and emailed to ${sendTo.trim()}.` : `Invoice made, but not emailed: ${r.emailed.error ?? "try sharing the link instead."}`) : once ? "Invoice made. Copy its link to send it." : "Payment link made.");
+      onMade(r.emailed ? (r.emailed.sent ? `Invoice made and emailed to ${sendTo.trim()}.` : `Invoice made, but not emailed: ${r.emailed.error ?? "try sharing the link instead."}`) : once ? "Invoice made. Copy its link to send it." : selling ? "Sale page made. Copy its link to share it." : "Payment link made.");
     } catch (e) {
       setError(errText(e, "Couldn't make the link."));
     } finally {
@@ -330,6 +421,8 @@ function LinkForm({ org, project, onCancel, onMade }: { org: string; project: Pr
   return (
     <form
       className="stack"
+      // Once something is changed, what was wrong before may not be.
+      onChange={() => setError(null)}
       onSubmit={(e) => {
         e.preventDefault();
         void make();
@@ -400,6 +493,17 @@ function LinkForm({ org, project, onCancel, onMade }: { org: string; project: Pr
         <Field label="Amount, dollars">{(id, d) => <input id={id} aria-describedby={d} className="input" inputMode="decimal" required value={amount} onChange={(e) => setAmount(e.target.value)} />}</Field>
       )}
 
+      {!once ? (
+        <label className="opt-in-row">
+          <input type="checkbox" checked={selling} onChange={(e) => setSelling(e.target.checked)} />
+          <span className="opt-in-text">
+            <span className="opt-in-title">Make it a sale page</span>
+            <span className="opt-in-hint">Photos, a description and your logo, before the payment. Good for selling one thing without a shop website.</span>
+          </span>
+        </label>
+      ) : null}
+      {!once && selling ? <PageFields org={org} project={project} page={page} onChange={(p) => (setError(null), setPage(p))} /> : null}
+
       {once ? (
         <label className="opt-in-row">
           <input type="checkbox" checked={split} onChange={(e) => setSplit(e.target.checked)} />
@@ -445,7 +549,7 @@ function LinkForm({ org, project, onCancel, onMade }: { org: string; project: Pr
       <Problem error={error} />
       <div className="row">
         <Button kind="ink" type="submit" busy={busy}>
-          {once ? (sendTo.trim() ? "Make and email invoice" : "Make invoice") : "Make link"}
+          {once ? (sendTo.trim() ? "Make and email invoice" : "Make invoice") : selling ? "Make sale page" : "Make link"}
         </Button>
         <Button type="button" onClick={onCancel}>
           Cancel

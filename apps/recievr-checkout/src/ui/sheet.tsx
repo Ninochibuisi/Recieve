@@ -11,14 +11,16 @@ export function ToPill({ session }: { session: SessionView }) {
         <span className="to-label">{t("To")}</span>
         <span className="to-pill">
           <span className="to-mark" aria-hidden="true">
-            {session.merchantName.slice(0, 1)}
+            {session.merchantLogo ? <img src={session.merchantLogo} alt="" /> : session.merchantName.slice(0, 1)}
           </span>
           <span className="to-name">{session.merchantName}</span>
         </span>
       </div>
-      <span className="to-domain merchant-domain">
-        <ShieldIcon /> {session.merchantDomain}
-      </span>
+      {session.merchantDomain ? (
+        <span className="to-domain merchant-domain">
+          <ShieldIcon /> {session.merchantDomain}
+        </span>
+      ) : null}
     </div>
   );
 }

@@ -12,6 +12,7 @@
  * swaps in a database behind the same shape.
  */
 import { mergeMerchant } from "./merge.js";
+import { checkDelivery, checkPage, checkProfile, cleanJpeg, IMAGE_ID, IMAGE_LIMITS, type Delivery, type SalePage, type ShopProfile } from "./offers.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   CHAINS,
@@ -331,7 +332,7 @@ export const DEFAULT_CONFIG: Omit<EngineConfig, "pepper" | "checkoutBase" | "rou
 /* ------------------------------------------------------------------ */
 
 /** What the project is for. It picks the dashboard's setup steps and code samples; it changes no money rule. */
-export const USE_CASES = ["store", "invoices", "subscriptions", "donations", "platform", "custom"] as const;
+export const USE_CASES = ["sales", "store", "invoices", "subscriptions", "donations", "platform", "custom"] as const;
 export type UseCase = (typeof USE_CASES)[number];
 
 /** What one test delivery to a project's webhook address did. */
@@ -340,8 +341,9 @@ export type WebhookTestResult = { delivered: boolean; status: number; error: str
 export type Merchant = {
   id: string;
   name: string;
-  /** Shown to customers on the checkout so they can see who they are paying. */
+  /** Shown to customers on the checkout so they can see who they are paying. Empty for a business without a website. */
   domain: string;
+  /** Empty for a business without a server of its own: nothing is sent. */
   webhookUrl: string;
   /** Newest first. Deliveries are signed with the first, and also with the second for a day after a change. */
   webhookSecrets: string[];
@@ -392,6 +394,8 @@ export type Merchant = {
   incomeShares?: IncomeShare[];
   /** Billing plans: an invoice emailed to one customer every week or month. */
   plans?: BillingPlan[];
+  /** The logo, a few words and social accounts shown on sale pages. */
+  profile?: ShopProfile;
 };
 
 export type PaymentLink = {
@@ -428,6 +432,8 @@ export type PaymentLink = {
   parts?: InvoicePart[];
   /** Where later parts are sent. Removed once the last one is asked for. */
   partsTo?: string;
+  /** Opens on a sale page with photos first, instead of straight on the checkout. */
+  page?: SalePage;
 };
 /** `askedAt` is set when the business asks for it. `state` is worked out from its checkouts each time it's read. */
 export type InvoicePart = { label: string; amountCents: number; askedAt?: Date; /** Its checkouts. Sealed, never shown. */ tried?: string[]; state?: "later" | "due" | "paying" | "paid" };
@@ -515,6 +521,8 @@ export type LinkInput = {
   parts?: { label: string; amountCents: number }[];
   /** Where to send the later parts. */
   partsTo?: string;
+  /** A reusable link only: show this before the checkout. */
+  page?: { description?: string; photos?: string[]; delivery?: boolean };
 };
 /** One reminder to email. `amountCents` and `reference` are of the part that's due, for an invoice in parts. */
 export type Reminder = { merchant: Merchant; link: PaymentLink; to: string; dueAt: Date; day: number; amountCents: number; reference: string };
@@ -543,6 +551,8 @@ const TILL_LIMIT = { burst: 30, perSecond: 30 / 600 };
 /** Stands in for the sender of a payment the watcher couldn't trace, so screening holds it. */
 const UNKNOWN_SENDER = "sender-unknown";
 
+/** Pictures added: a batch at once, then one every 30 seconds. */
+const IMAGE_LIMIT = { burst: 30, perSecond: 1 / 30 };
 export const LINK_LIMITS = { parts: 6, perProject: 100, kept: 500, items: 20, maxPayments: 500, perLink: { burst: 30, perSecond: 30 / 3600 }, perVisitor: { burst: 10, perSecond: 10 / 3600 } };
 const cleanLabel = (x: unknown) => (typeof x === "string" ? x.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) : "");
 
@@ -659,6 +669,8 @@ export type Session = {
   receipt?: SessionReceipt;
   /** Who paid, for payments at or above `payerDetailsCents`. Kept with the payment record. */
   payer?: { name: string; country: string; at: string };
+  /** Where the buyer wants it sent, for a sale page that asks. */
+  delivery?: Delivery;
   /** The business's own customer, as it sent it when making the checkout. */
   customer?: SessionCustomer;
   /** Refunds the business sends from its own wallet. Recievr records them and checks each on the network. */
@@ -741,7 +753,7 @@ export class EngineError extends Error {
 /** What the hosted checkout may see. No merchant secrets, no other sessions. */
 export type CheckoutView = {
   id: string;
-  merchant: { name: string; domain: string; networks?: ChainId[]; /** Networks where only one coin is taken, and which. */ onlyCoin?: Partial<Record<ChainId, string>>; color?: string };
+  merchant: { name: string; domain: string; networks?: ChainId[]; /** Networks where only one coin is taken, and which. */ onlyCoin?: Partial<Record<ChainId, string>>; color?: string; logo?: string };
   /** Link to Recievr's site carrying this project's referral code, when the server has a public site. */
   poweredBy?: string;
   /** Show the invitation line on the receipt, after the payment is done. Only with poweredBy. */
@@ -810,14 +822,17 @@ export class RecievrEngine {
 
   /* ---------- merchants ---------- */
 
-  async registerMerchant(input: { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; settlement: { chain: ChainId; symbol: string; address: string }; settlementXpub?: string; singleAddress?: boolean; referralCode?: string; useCase?: UseCase }): Promise<{
+  async registerMerchant(input: { name: string; /** Leave out, with the webhook and origins, for a business without a website. */ domain?: string; webhookUrl?: string; allowedOrigins: string[]; settlement: { chain: ChainId; symbol: string; address: string }; settlementXpub?: string; singleAddress?: boolean; referralCode?: string; useCase?: UseCase }): Promise<{
     merchant: Merchant;
     apiKey: string;
     webhookSecret: string;
   }> {
     const now = this.ports.clock.now();
-    const hook = checkWebhookUrl(input.webhookUrl, !this.cfg.livemode);
-    if (!hook.ok) throw new EngineError("INVALID_REQUEST", `webhook URL ${hook.reason}`);
+    const domain = (input.domain ?? "").trim().toLowerCase();
+    if (!domain && input.allowedOrigins.length) throw new EngineError("INVALID_REQUEST", "allowed origins need a website");
+    if (domain && !input.webhookUrl) throw new EngineError("INVALID_REQUEST", "give a webhook URL");
+    const hook = input.webhookUrl ? checkWebhookUrl(input.webhookUrl, !this.cfg.livemode) : null;
+    if (hook && !hook.ok) throw new EngineError("INVALID_REQUEST", `webhook URL ${hook.reason}`);
     const origins = input.allowedOrigins.map((o) => normalizeOrigin(o, !this.cfg.livemode));
     if (origins.some((o) => o === null)) throw new EngineError("INVALID_REQUEST", "allowed origins must be exact https origins");
     const asset = settlementAsset(input.settlement.chain, input.settlement.symbol);
@@ -843,8 +858,8 @@ export class RecievrEngine {
     const merchant: Merchant = {
       id: this.ports.random.id("mer"),
       name: input.name.trim().slice(0, 80),
-      domain: input.domain.trim().toLowerCase(),
-      webhookUrl: hook.url.toString(),
+      domain,
+      webhookUrl: hook?.url.toString() ?? "",
       webhookSecrets: [secret],
       allowedOrigins: origins as string[],
       settlement: { chain: asset.chain, token: asset.address, address: normalizeAddress(asset.chain, input.settlement.address), confirmedAt: this.confirmedAt(now), ...(await this.seenOnNetwork(asset.chain, input.settlement.address)) },
@@ -1510,6 +1525,9 @@ export class RecievrEngine {
     const bill = input.bill && this.checkBill(input.bill, once, now, input.expiresAt);
     if (input.expiresAt !== undefined && (!(input.expiresAt instanceof Date) || Number.isNaN(input.expiresAt.getTime()) || input.expiresAt <= now || input.expiresAt.getTime() - now.getTime() > 366 * 86_400_000)) throw new EngineError("INVALID_REQUEST", "the end date must be in the next year");
     if (input.maxPayments !== undefined && (once || !Number.isSafeInteger(input.maxPayments) || input.maxPayments < 1 || input.maxPayments > LINK_LIMITS.maxPayments)) throw new EngineError("INVALID_REQUEST", `a payment limit is for a reusable link, from 1 to ${LINK_LIMITS.maxPayments}`);
+    if (input.page && once) throw new EngineError("INVALID_REQUEST", "an invoice has no sale page");
+    const page = input.page && checkPage(input.page);
+    if (page) await this.ownImages(m.id, page.photos);
     // Without one, the name stands in, less any character a reference can't hold.
     const reference = input.reference?.trim() || label.normalize("NFKD").replace(/[^A-Za-z0-9 _.:#/@+=,()-]/g, "").replace(/\s+/g, " ").trim().slice(0, 100) || "Payment link";
     checkReference(reference);
@@ -1526,6 +1544,7 @@ export class RecievrEngine {
       ...(bill ? { bill } : {}),
       ...(parts ? { parts } : {}),
       ...(partsTo ? { partsTo } : {}),
+      ...(page ? { page } : {}),
       label,
       reference,
       once,
@@ -2023,9 +2042,74 @@ export class RecievrEngine {
   }
 
   /** What a visitor sees before paying: enough to choose an amount, nothing about the business's other links. */
-  async linkInfo(linkId: string): Promise<{ label: string; merchantName: string; amountCents: number; custom?: { minCents: number; maxCents: number } }> {
+  async linkInfo(linkId: string): Promise<{ label: string; merchantName: string; merchantDomain: string; amountCents: number; custom?: { minCents: number; maxCents: number }; page?: SalePage; profile?: ShopProfile; color?: string; feeAdded: boolean }> {
     const { m, link } = await this.openableLink(linkId);
-    return { label: link.label, merchantName: m.name, amountCents: link.amountCents, ...(link.custom ? { custom: link.custom } : {}) };
+    return { label: link.label, merchantName: m.name, merchantDomain: m.domain, amountCents: link.amountCents, ...(link.custom ? { custom: link.custom } : {}), ...(link.page ? { page: link.page } : {}), ...(m.profile ? { profile: m.profile } : {}), ...(m.settings?.color ? { color: m.settings.color } : {}), feeAdded: !!m.settings?.customerPaysFee };
+  }
+
+  /* ---------- sale pages: pictures and the business's own look ---------- */
+
+  /** Keeps a picture for this project's pages. Ones never used, or no longer used, go a day later. */
+  async addImage(merchantId: string, data: Uint8Array): Promise<{ id: string }> {
+    this.limit(`image:${merchantId}`, IMAGE_LIMIT);
+    const clean = cleanJpeg(data);
+    return this.oneAtATime(`images:${merchantId}`, async () => {
+      const m = await this.merchant(merchantId);
+      const now = this.ports.clock.now();
+      const used = new Set([m.profile?.logo, ...(m.links ?? []).flatMap((l) => l.page?.photos ?? [])]);
+      const have = await this.store.imagesFor(m.id);
+      const old = have.filter((i) => !used.has(i.id) && now.getTime() - i.createdAt.getTime() > IMAGE_LIMITS.orphanMs).map((i) => i.id);
+      await this.store.deleteImages(m.id, old);
+      if (have.length - old.length >= IMAGE_LIMITS.perProject) throw new EngineError("INVALID_REQUEST", `A project can keep up to ${IMAGE_LIMITS.perProject} pictures. Take some off old sale pages first.`);
+      const id = this.ports.random.id(this.cfg.livemode ? "img" : "imgt");
+      await this.store.putImage({ id, merchantId: m.id, data: clean, createdAt: now });
+      return { id };
+    });
+  }
+
+  /** A picture for a public page: only while its project is running and still shows it. */
+  async publicImage(id: string): Promise<Uint8Array | null> {
+    const i = typeof id === "string" && IMAGE_ID.test(id) ? await this.store.getImage(id) : null;
+    const m = i && (await this.store.getMerchant(i.merchantId));
+    if (!i || !m || m.pausedAt) return null;
+    return m.profile?.logo === id || (m.links ?? []).some((l) => l.active && l.page?.photos.includes(id)) ? i.data : null;
+  }
+
+  /** One of the project's own pictures, used yet or not, for its dashboard. */
+  async imageFor(merchantId: string, id: string): Promise<Uint8Array | null> {
+    const i = typeof id === "string" && IMAGE_ID.test(id) ? await this.store.getImage(id) : null;
+    return i?.merchantId === merchantId ? i.data : null;
+  }
+
+  /** Where to send what was bought: only once the payment is confirmed. */
+  deliveryOf(s: Session): Delivery | null {
+    return s.delivery && s.history.some((h) => DONE_STATES.has(h.state)) ? s.delivery : null;
+  }
+
+  private async ownImages(merchantId: string, ids: string[]): Promise<void> {
+    if (!ids.length) return;
+    const have = new Set((await this.store.imagesFor(merchantId)).map((i) => i.id));
+    if (ids.some((x) => !have.has(x))) throw new EngineError("INVALID_REQUEST", "Add that picture again.");
+  }
+
+  async setProfile(merchantId: string, input: ShopProfile): Promise<Merchant> {
+    const m = await this.merchant(merchantId);
+    const profile = checkProfile(input);
+    await this.ownImages(m.id, profile.logo ? [profile.logo] : []);
+    const { profile: _was, ...rest } = m;
+    return this.save(m, Object.keys(profile).length ? { ...rest, profile } : rest);
+  }
+
+  /** Changes what a sale page says and shows. The price and name stay: a buyer may have the link open. */
+  async setLinkPage(merchantId: string, linkId: string, input: { description?: string; photos?: string[]; delivery?: boolean }): Promise<PaymentLink> {
+    const m = await this.merchant(merchantId);
+    const link = (m.links ?? []).find((l) => l.id === linkId);
+    if (!link?.page) throw new EngineError("NOT_FOUND", "no such sale page");
+    const page = checkPage(input);
+    await this.ownImages(m.id, page.photos);
+    const next = { ...link, page };
+    await this.save(m, { ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? next : l)) });
+    return this.shownLink(next);
   }
 
   private async openableLink(linkId: string): Promise<{ m: Merchant; link: PaymentLink }> {
@@ -2056,8 +2140,9 @@ export class RecievrEngine {
    * Someone opened a link: the checkout to send them to. `visitor` is the address they came from, for pacing.
    * `chosenCents` is the amount a customer picked on a link that lets them choose.
    */
-  async openLink(linkId: string, visitor: string, chosenCents?: number): Promise<{ checkout_url: string }> {
+  async openLink(linkId: string, visitor: string, chosenCents?: number, sendTo?: Partial<Delivery>): Promise<{ checkout_url: string }> {
     const first = await this.openableLink(linkId);
+    const delivery = first.link.page?.delivery ? checkDelivery(sendTo) : undefined;
     this.limit(`link-visitor:${visitor}`, LINK_LIMITS.perVisitor);
     let amount = first.link.amountCents;
     if (first.link.custom) {
@@ -2110,7 +2195,7 @@ export class RecievrEngine {
         tracked = keep;
       }
       this.limit(`link:${linkId}`, LINK_LIMITS.perLink);
-      const { s, tok } = await this.startSession(m, part?.amountCents ?? amount, partReference(cur), { linkId });
+      const { s, tok } = await this.startSession(m, part?.amountCents ?? amount, partReference(cur), { linkId, ...(delivery ? { delivery } : {}) });
       const next: PaymentLink = {
         ...cur,
         opened: cur.opened + 1,
@@ -2191,7 +2276,7 @@ export class RecievrEngine {
     const onlyCoin = offered.filter(paysDirect).map((c) => [c, c === m.settlement.chain ? m.settlement.token : m.networkPayouts?.[c]?.token] as const).filter((x) => x[1]);
     const view: CheckoutView = {
       id: s.id,
-      merchant: { name: m.name, domain: m.domain, networks: offered, ...(onlyCoin.length ? { onlyCoin: Object.fromEntries(onlyCoin) } : {}), ...(m.settings?.color ? { color: m.settings.color } : {}) },
+      merchant: { name: m.name, domain: m.domain, networks: offered, ...(onlyCoin.length ? { onlyCoin: Object.fromEntries(onlyCoin) } : {}), ...(m.settings?.color ? { color: m.settings.color } : {}), ...(m.profile?.logo ? { logo: m.profile.logo } : {}) },
       ...(this.cfg.siteUrl ? { poweredBy: `${this.cfg.siteUrl.replace(/\/+$/, "")}/?ref=${this.referralCode(m)}`, ...(m.receiptInvite !== false ? { receiptInvite: true } : {}) } : {}),
       reference: s.reference,
       amountCents: s.amountCents,
@@ -3106,6 +3191,8 @@ export class RecievrEngine {
 
   private async advance(s: Session): Promise<void> {
     const now = this.ports.clock.now();
+    // Nobody paid, and nothing sent now would count: the buyer's address has no more use.
+    if (s.delivery && s.state === "expired" && now.getTime() > s.expiresAt.getTime() + this.cfg.lateWindowSeconds * 1000) delete s.delivery;
     if (s.state === "open") {
       // Nobody picked a coin. The merchant is told, as for any other checkout that closes empty.
       if (now >= s.expiresAt && this.apply(s, "window_closed_empty")) this.emit(s, "checkout.session.expired", {});
@@ -3699,6 +3786,12 @@ export class RecievrEngine {
       }
       const m = await this.store.getMerchant(o.merchantId);
       if (!m) continue;
+      // No server to tell: nothing is owed, so nothing is retried and nobody is warned.
+      if (!m.webhookUrl) {
+        o.status = "skipped";
+        await this.store.updateOutbox(o);
+        continue;
+      }
       if (m.webhookEvents && !o.manual && !m.webhookEvents.includes(o.event.type) && o.event.type !== "webhook.test") {
         o.status = "skipped";
         await this.store.updateOutbox(o);

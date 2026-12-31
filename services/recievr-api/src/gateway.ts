@@ -59,6 +59,8 @@ export function routeFor(method: string, path: string, headers: { authorization?
   // Proof of payment most of all: a live one is only ever answered by live.
   if (p.startsWith("/p/")) return { to: /^\/p\/[^./]+\.prft_/.test(p) ? "sandbox" : "live" };
   if (p.startsWith("/i/")) return { to: /^\/i\/[^./]+\.inct_/.test(p) ? "sandbox" : "live" };
+  // Pictures on sale pages, like the pages themselves.
+  if (p.startsWith("/img/")) return { to: p.startsWith("/img/imgt_") ? "sandbox" : "live" };
   if (method === "GET" || method === "HEAD") return { to: "live", shared: true };
   return { to: "live" };
 }
