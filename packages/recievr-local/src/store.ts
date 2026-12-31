@@ -1,5 +1,6 @@
 /** Local orders and partners, sealed at rest. Every change to an order is made against the version that was read. */
 import { decode, encode, PLAIN, type Sealer, type SqlClient } from "@recievr/engine";
+import type { Ask } from "./ask.js";
 import type { Account, Partner } from "./match.js";
 
 /** reserving: waiting to see the dollars locked. waiting: the customer can pay. checking:
@@ -38,7 +39,19 @@ export type LocalOrder = {
   history: { at: Date; what: string }[];
 };
 
+/** A question waiting for a partner's app. An empty answer is a no. */
+export type AskRow = { id: string; partnerId: string; ask: Ask; until: Date; answer?: string };
+
 export interface LocalStore {
+  /** Asks, or asks again. An answer already given is kept. */
+  putAsk(a: AskRow): Promise<AskRow>;
+  ask(id: string): Promise<AskRow | null>;
+  openAsks(partnerId: string, now: Date): Promise<AskRow[]>;
+  /** The first answer stands. False when it was answered before, has run out or isn't theirs. */
+  answerAsk(partnerId: string, id: string, answer: string, now: Date): Promise<boolean>;
+  dropAsks(before: Date): Promise<void>;
+  /** A checkout's latest order. */
+  forCheckout(checkoutId: string): Promise<LocalOrder | null>;
   putPartner(p: Partner): Promise<void>;
   changePartner(id: string, change: (p: Partner) => Partner): Promise<Partner | null>;
   partner(id: string): Promise<Partner | null>;
@@ -65,6 +78,31 @@ export class MemoryLocalStore implements LocalStore {
   private readonly partners = new Map<string, string>();
   private readonly orders = new Map<string, string>();
   private readonly notices = new Set<string>();
+  private readonly asks = new Map<string, AskRow>();
+  async putAsk(a: AskRow) {
+    const was = this.asks.get(a.id);
+    const next = { ...a, ...(was?.answer !== undefined ? { answer: was.answer } : {}) };
+    this.asks.set(a.id, next);
+    return next;
+  }
+  async ask(id: string) {
+    return this.asks.get(id) ?? null;
+  }
+  async openAsks(partnerId: string, now: Date) {
+    return [...this.asks.values()].filter((a) => a.partnerId === partnerId && a.answer === undefined && a.until > now);
+  }
+  async answerAsk(partnerId: string, id: string, answer: string, now: Date) {
+    const a = this.asks.get(id);
+    if (!a || a.partnerId !== partnerId || a.answer !== undefined || a.until <= now) return false;
+    this.asks.set(id, { ...a, answer });
+    return true;
+  }
+  async dropAsks(before: Date) {
+    for (const a of this.asks.values()) if (a.until < before) this.asks.delete(a.id);
+  }
+  async forCheckout(checkoutId: string) {
+    return this.all().filter((o) => o.checkoutId === checkoutId).at(-1) ?? null;
+  }
   private all = () => [...this.orders.values()].map((x) => decode<LocalOrder>(x));
   async putPartner(p: Partner) {
     this.partners.set(p.id, encode(p));
@@ -141,9 +179,20 @@ create table if not exists recievr_local_notices (
   notice text not null,
   order_id text not null,
   primary key (partner_id, notice)
-)`;
+);
+create index if not exists recievr_local_by_checkout on recievr_local_orders (checkout, created_at);
+create table if not exists recievr_local_asks (
+  id text primary key,
+  partner_id text not null,
+  until timestamptz not null,
+  answer text,
+  data jsonb not null
+);
+create index if not exists recievr_local_asks_open on recievr_local_asks (partner_id) where answer is null`;
 
 type Row = { id: string; data: string };
+type AskSql = Row & { partner_id: string; until: string | Date; answer: string | null };
+const ASK = "id, partner_id, until, answer, data::text as data";
 export class SqlLocalStore implements LocalStore {
   constructor(
     private readonly db: SqlClient,
@@ -151,6 +200,28 @@ export class SqlLocalStore implements LocalStore {
   ) {}
   async migrate() {
     for (const s of LOCAL_SCHEMA.split(";").map((x) => x.trim()).filter(Boolean)) await this.db.query(s);
+  }
+  private a = (r: AskSql): AskRow => ({ id: r.id, partnerId: r.partner_id, until: new Date(r.until), ask: decode<Ask>(this.sealer.open(r.data, `localask:${r.id}`)), ...(r.answer === null ? {} : { answer: r.answer }) });
+  async putAsk(a: AskRow) {
+    const r = await this.db.query<AskSql>(`insert into recievr_local_asks (id, partner_id, until, data) values ($1, $2, $3, $4::jsonb) on conflict (id) do update set until = excluded.until returning ${ASK}`, [a.id, a.partnerId, a.until.toISOString(), this.seal(a.ask, `localask:${a.id}`)]);
+    return this.a(r.rows[0] as AskSql);
+  }
+  async ask(id: string) {
+    const r = (await this.db.query<AskSql>(`select ${ASK} from recievr_local_asks where id = $1`, [id])).rows[0];
+    return r ? this.a(r) : null;
+  }
+  async openAsks(partnerId: string, now: Date) {
+    return (await this.db.query<AskSql>(`select ${ASK} from recievr_local_asks where partner_id = $1 and answer is null and until > $2 order by until limit 50`, [partnerId, now.toISOString()])).rows.map(this.a);
+  }
+  async answerAsk(partnerId: string, id: string, answer: string, now: Date) {
+    return (await this.db.query(`update recievr_local_asks set answer = $3 where id = $1 and partner_id = $2 and answer is null and until > $4 returning id`, [id, partnerId, answer, now.toISOString()])).rows.length === 1;
+  }
+  async dropAsks(before: Date) {
+    await this.db.query(`delete from recievr_local_asks where until < $1`, [before.toISOString()]);
+  }
+  async forCheckout(checkoutId: string) {
+    const r = (await this.db.query<Row>(`select id, data::text as data from recievr_local_orders where checkout = $1 order by created_at desc limit 1`, [checkoutId])).rows[0];
+    return r ? this.o(r) : null;
   }
   private seal = (v: unknown, bind: string) => this.sealer.seal(encode(v), bind);
   private p = (r: Row) => decode<Partner>(this.sealer.open(r.data, `localpartner:${r.id}`));

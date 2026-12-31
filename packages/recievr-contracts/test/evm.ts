@@ -82,6 +82,13 @@ export class Chain {
     return decodeFunctionResult({ abi: art.abi, functionName: fn, data: r.returned }) as T;
   }
 
+  /** The same contract at an address of our choosing, with nothing stored. */
+  async copyCode(from: string, to: string): Promise<string> {
+    const code = await this.vm.stateManager.getCode(createAddressFromString(from));
+    await this.vm.stateManager.putCode(createAddressFromString(to), code);
+    return to;
+  }
+
   async codeAt(a: string): Promise<number> {
     return (await this.vm.stateManager.getCode(createAddressFromString(a))).length;
   }

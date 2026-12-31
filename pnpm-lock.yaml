@@ -331,6 +331,9 @@ importers:
       '@recievr/engine':
         specifier: workspace:*
         version: link:../../packages/recievr-engine
+      '@recievr/local':
+        specifier: workspace:*
+        version: link:../../packages/recievr-local
       '@scure/bip32':
         specifier: 2.4.0
         version: 2.4.0

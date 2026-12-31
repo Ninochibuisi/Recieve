@@ -1,0 +1,229 @@
+/**
+ * Paying with local money end to end over HTTP: a real contract on a local chain, a partner's app that signs only what
+ * it has checked, and the shop's own checkout. PEN tests are someone trying to cheat.
+ */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { PGlite } from "@electric-sql/pglite";
+import { VERIFIED_TOKENS } from "@recievr/core";
+import { parsePaidLog } from "@recievr/chain";
+import { checkAsk, Mailbox, SqlLocalStore, type Ask } from "@recievr/local";
+import { $, signWith, town } from "../../../packages/recievr-local/test/town.js";
+import { LocalService } from "../src/local.js";
+import { pgliteClient } from "../src/runtime.js";
+import { harness } from "./harness.js";
+
+const USDC = VERIFIED_TOKENS.find((t) => t.chain === "ethereum" && t.symbol === "USDC")!.address;
+const SHOP = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8";
+const NAME = "Maria da Silva Souza";
+
+async function world(opts: { checked?: boolean } = {}) {
+  const store = new SqlLocalStore(pgliteClient(new PGlite()));
+  await store.migrate();
+  let box: Mailbox;
+  const t = await town({ store, dollarAt: USDC, partners: { reserve: (p, a) => box.reserve(p, a), received: (p, a) => box.received(p, a) } });
+  /** The partner's app looks whenever the customer's side waits. */
+  let app: () => Promise<void> = async () => {};
+  box = new Mailbox(store, t.now, { waitMs: 900, lookMs: 300, sleep: () => app() });
+  const at = { chain: "ethereum" as const, address: t.contract, token: USDC };
+  let service!: LocalService;
+  const h = await harness({
+    local: { at, held: (id) => LocalService.held(store, id), service: (engine) => (service = new LocalService({ engine, desk: t.desk, store, person: async (id) => (opts.checked === false ? null : { id: `person-${id}`, name: NAME }), pepper: "p".repeat(40), now: t.now })) },
+  });
+  const m = await h.merchant("Shop", SHOP, { settlement: { chain: "ethereum", symbol: "USDC", address: SHOP } });
+  h.advance(t.now().getTime() - Date.now() + 25 * 3_600_000); // Past the hold on a new payout address.
+  await t.addPartner(1);
+  const key = await service.newKey("p1");
+  const auth = { authorization: `Bearer ${key}` };
+  const ask = async (method: "GET" | "POST", url: string, headers: Record<string, string>, payload?: object) => {
+    const r = await h.app.inject({ method, url, headers, ...(payload ? { payload } : {}) });
+    return { code: r.statusCode, body: r.json() };
+  };
+  const partner = (method: "GET" | "POST", url: string, payload?: object) => ask(method, `/v1/partner/${url}`, auth, payload);
+  /** As a real app would: read the question, check it, sign it. */
+  const revive = (a: any): Ask => ({ ...a, localAmount: BigInt(a.localAmount), terms: { ...a.terms, amount: BigInt(a.terms.amount) } });
+  const answer = async () => {
+    for (const raw of (await partner("GET", "asks")).body.data) {
+      const a = revive(raw);
+      if (checkAsk(a, { chain: "ethereum", address: t.contract }, a.kind)) await partner("POST", `asks/${raw.id}`, { signature: signWith(t.keyFor(1), a.digest) });
+    }
+  };
+  app = answer;
+  const checkout = async () => {
+    const r = await h.app.inject({ method: "POST", url: "/v1/sessions", headers: { authorization: `Bearer ${m.api_key}`, "idempotency-key": `idem-${Math.random()}` }, payload: { amount_cents: 2_000, reference: "Bag" } });
+    const s = r.json() as { id: string; client_token: string };
+    const as = { "x-checkout-token": s.client_token };
+    return { id: s.id, go: (method: "GET" | "POST", url: string, payload?: object) => ask(method, `/v1/checkout${url}`, as, payload) };
+  };
+  /** What the payment watcher does with the contract's events. */
+  const watch = async (depth = 200) => {
+    for (const [i, l] of t.logs.entries()) {
+      const hash = `0x${"b".repeat(64)}`;
+      const e = parsePaidLog("ethereum", { ...l, blockNumber: "0x1", blockHash: hash, transactionHash: `0x${String(i).padStart(64, "0")}`, logIndex: "0x0" }, depth, hash, true);
+      if (e) await h.engine.ingestRouterEvent(e);
+    }
+    await h.engine.tick();
+  };
+  return { t, h, store, service, m, key, partner, ask, checkout, watch, setApp: (f: () => Promise<void>) => (app = f), answer, revive };
+}
+type World = Awaited<ReturnType<typeof world>>;
+const start = async (c: Awaited<ReturnType<World["checkout"]>>) => c.go("POST", "/local", { country: "BR", agreed: "99999999" });
+const arrival = (w: World, o: any, over: object = {}) => ({ id: `in-${Math.random()}`, amount: o.amount, currency: "BRL", sender: NAME.toUpperCase(), text: `PIX ${o.pay_to.code}`, at: w.t.now().toISOString(), ...over });
+
+test("a customer pays in reais, the partner's app confirms, and the shop's checkout completes on the real payment", async () => {
+  const w = await world();
+  const c = await w.checkout();
+  const p = await c.go("GET", "/local/price?country=BR");
+  assert.equal(p.body.price.amount, "10980");
+  const first = await c.go("POST", "/local", { country: "BR", agreed: p.body.price.amount });
+  assert.equal(first.code, 201, JSON.stringify(first.body));
+  assert.equal(first.body.pay_to, undefined, "no account until the dollars are seen locked");
+  const o = (await c.go("GET", "/local")).body;
+  assert.equal(o.step, "pay");
+  assert.equal(o.pay_to.holder, "Partner 1");
+  assert.equal((await c.go("POST", "/local/sent")).body.step, "checking");
+  assert.equal((await w.partner("GET", "orders")).body.data[0].from, NAME);
+  assert.equal((await w.partner("POST", "arrivals", arrival(w, o))).body.result, "matched");
+  assert.equal(await w.t.bal(SHOP), 0n, "matching alone pays nobody: the partner hasn't signed");
+  await w.answer();
+  assert.equal(await w.t.bal(SHOP), $(19.8));
+  assert.equal((await c.go("GET", "/local")).body.step, "paid");
+  assert.equal((await c.go("GET", "/status")).body.state, "awaiting_payment", "our own record isn't enough");
+  await w.watch(2);
+  assert.equal((await c.go("GET", "/status")).body.state, "confirming");
+  await w.watch();
+  assert.equal((await c.go("GET", "/status")).body.state, "settled");
+});
+
+test("one checkout is paid one way: no crypto while a local payment is open, and it can't run out under a dispute", async () => {
+  const w = await world();
+  const c = await w.checkout();
+  await start(c);
+  const o = (await c.go("GET", "/local")).body;
+  const quote = () => c.go("POST", "/quote", { option_id: `arbitrum:${VERIFIED_TOKENS.find((t) => t.chain === "arbitrum" && t.symbol === "USDC")!.address}`, mode: "deposit" });
+  const q = await quote();
+  assert.equal(q.code, 409);
+  assert.match(q.body.error.message, /twice/);
+  assert.equal((await start(c)).code, 409);
+  // Paid from someone else's account: a person has to look, long after the checkout would have ended.
+  assert.equal((await w.partner("POST", "arrivals", arrival(w, o, { sender: "JOSE PEREIRA LIMA" }))).body.result, "send_back");
+  w.h.advance(3 * 86_400_000);
+  await w.watch();
+  assert.equal((await c.go("GET", "/status")).body.state, "awaiting_payment");
+  await w.t.wait(3 * 86_400);
+  const id = (await w.store.forCheckout(c.id))!.id;
+  const r = await w.t.resolve(id, true);
+  assert.ok(r.ok, r.error);
+  w.t.logs.push(...r.logs);
+  await w.watch();
+  assert.equal((await c.go("GET", "/status")).body.state, "settled", "a late decision still completes the order");
+});
+
+test("nobody can take it, or the customer never pays: the checkout is free to be paid another way, and then ends", async () => {
+  const w = await world();
+  const c = await w.checkout();
+  w.setApp(async () => {});
+  const r = await start(c);
+  assert.equal(r.code, 503);
+  assert.match(r.body.error.message, /another way/);
+  w.setApp(w.answer);
+  assert.equal((await start(c)).code, 201, "tried again at once");
+  await c.go("GET", "/local");
+  await w.t.wait(3_600 * 2);
+  await w.service.tick();
+  await w.service.tick();
+  assert.equal((await c.go("GET", "/local")).body.step, "ended");
+  assert.equal((await w.t.funds(1)).held, 0n);
+  w.h.advance(2 * 3_600_000);
+  await w.h.engine.tick();
+  assert.equal((await c.go("GET", "/status")).body.state, "expired");
+});
+
+test("PEN: without a checked identity nobody is shown a price they can take or an account", async () => {
+  const w = await world({ checked: false });
+  const c = await w.checkout();
+  const r = await start(c);
+  assert.equal(r.code, 403);
+  assert.equal(r.body.error.code, "ID_NEEDED");
+  assert.equal((await c.go("GET", "/local")).code, 404);
+});
+
+test("PEN: a hijacked server can't get a partner's app to sign something other than what it shows", async () => {
+  const w = await world();
+  const c = await w.checkout();
+  let seen: Ask | null = null;
+  w.setApp(async () => {
+    const raw = (await w.partner("GET", "asks")).body.data[0];
+    if (raw) seen = w.revive(raw);
+    await w.answer();
+  });
+  await start(c);
+  const a = seen as unknown as Ask;
+  const home = { chain: "ethereum" as const, address: w.t.contract };
+  assert.equal(checkAsk(a, home, "reserve"), true);
+  const thief = "0x000000000000000000000000000000000000dEaD";
+  assert.equal(checkAsk({ ...a, terms: { ...a.terms, merchant: thief } }, home, "reserve"), false, "another business");
+  assert.equal(checkAsk({ ...a, terms: { ...a.terms, amount: a.terms.amount * 10n } }, home, "reserve"), false, "more dollars");
+  assert.equal(checkAsk({ ...a, localAmount: a.localAmount * 2n }, home, "reserve"), false, "a nicer local amount");
+  assert.equal(checkAsk({ ...a, account: { ...a.account, number: "1" } }, home, "reserve"), false, "another account");
+  assert.equal(checkAsk({ ...a, contract: { ...a.contract, address: thief } }, home, "reserve"), false, "another contract");
+  assert.equal(checkAsk({ ...a, kind: "received" }, home, "received"), false, "a reservation dressed as a confirmation");
+  const { localReceivedDigest } = await import("@recievr/chain");
+  assert.equal(checkAsk({ ...a, digest: localReceivedDigest(home, a.digest) }, home, "reserve"), false, "a confirmation dressed as a reservation");
+});
+
+test("PEN: one partner can't read or answer another's questions, and an old key is dead", async () => {
+  const w = await world();
+  await w.t.addPartner(2, { rate: 5_530_000 });
+  const other = { authorization: `Bearer ${await w.service.newKey("p2")}` };
+  const c = await w.checkout();
+  let tried: number[] = [];
+  w.setApp(async () => {
+    const mine = (await w.partner("GET", "asks")).body.data;
+    assert.equal((await w.ask("GET", "/v1/partner/asks", other)).body.data.length, 0);
+    for (const a of mine) tried.push((await w.ask("POST", `/v1/partner/asks/${a.id}`, other, { signature: "" })).code);
+    await w.answer();
+  });
+  assert.equal((await start(c)).code, 201);
+  assert.deepEqual(tried, [404]);
+  assert.equal((await w.ask("GET", "/v1/partner/orders", other)).body.data.length, 0);
+  const old = { authorization: `Bearer ${w.key}` };
+  await w.service.newKey("p1");
+  assert.equal((await w.ask("GET", "/v1/partner/asks", old)).code, 401);
+  assert.equal((await w.ask("GET", "/v1/partner/asks", {})).code, 401);
+});
+
+test("PEN: another customer's checkout shows nothing of this one, and saying it was sent pays nobody", async () => {
+  const w = await world();
+  const [c, d] = [await w.checkout(), await w.checkout()];
+  await start(c);
+  await c.go("GET", "/local");
+  assert.equal((await d.go("GET", "/local")).code, 404);
+  assert.equal((await d.go("POST", "/local/sent")).code, 404);
+  await c.go("POST", "/local/sent");
+  await w.service.tick();
+  await w.watch();
+  assert.equal(await w.t.bal(SHOP), 0n);
+  assert.equal((await c.go("GET", "/status")).body.state, "awaiting_payment");
+});
+
+test("the partner changes nothing by staying silent about a match, and the next tick finishes when they answer", async () => {
+  const w = await world();
+  const c = await w.checkout();
+  await start(c);
+  const o = (await c.go("GET", "/local")).body;
+  await w.partner("POST", "arrivals", arrival(w, o));
+  const q = (await w.partner("GET", "asks")).body.data[0];
+  assert.equal(q.kind, "received");
+  await w.partner("POST", `asks/${q.id}`, { signature: "" });
+  assert.equal((await w.partner("GET", "asks")).body.data.length, 1, "still asked");
+  await w.t.wait(120);
+  await w.service.tick();
+  await w.answer();
+  assert.equal((await c.go("GET", "/local")).body.step, "paid");
+});
+
+test("a server without local payments has none of these routes", async () => {
+  const h = await harness();
+  for (const url of ["/v1/checkout/local", "/v1/checkout/local/price?country=BR", "/v1/partner/asks"]) assert.equal((await h.app.inject({ url })).statusCode, 404);
+});

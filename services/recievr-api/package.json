@@ -18,6 +18,7 @@
     "@recievr/chain": "workspace:*",
     "@recievr/core": "workspace:*",
     "@recievr/engine": "workspace:*",
+    "@recievr/local": "workspace:*",
     "@electric-sql/pglite": "0.5.16",
     "@scure/bip32": "2.4.0",
     "@scure/bip39": "2.4.0",

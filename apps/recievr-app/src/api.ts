@@ -134,7 +134,7 @@ export type PaymentRecord = {
   linkId: string | null;
   coin: Coin | null;
   quotedAmount: string | null;
-  how: "address" | "wallet" | null;
+  how: "address" | "wallet" | "local" | null;
   depositAddress: string | null;
   payTo: string | null;
   settlesIn: Coin | null;

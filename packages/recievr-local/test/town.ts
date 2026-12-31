@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import { keccak_256 } from "@noble/hashes/sha3";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { decodeLocalOrder, decodeLocalPartner, encodeLocalOrderRead, encodeLocalPartnerRead } from "@recievr/chain";
-import { Chain, addr, type Art } from "../../recievr-contracts/test/evm.js";
-import { COUNTRIES, LocalDesk, MemoryLocalStore, type Ask, type BankNotice, type Country, type LocalOrder, type LocalStore, type Partner } from "../src/index.js";
+import { Chain, addr, type Art, type Log } from "../../recievr-contracts/test/evm.js";
+import { checkAsk, COUNTRIES, LocalDesk, type DeskPorts, MemoryLocalStore, type Ask, type BankNotice, type Country, type LocalOrder, type LocalStore, type Partner } from "../src/index.js";
 
 const art = (p: string) => JSON.parse(readFileSync(new URL(`../../recievr-contracts/${p}`, import.meta.url), "utf8")) as Record<string, Art>;
 const Local = art("src/artifacts.json").RecievrLocal as Art;
@@ -21,15 +21,17 @@ export const signWith = (key: Uint8Array, digest: string) => {
 const addressOf = (key: Uint8Array) => `0x${Buffer.from(keccak_256(secp256k1.getPublicKey(key, false).slice(1))).toString("hex").slice(24)}`;
 
 export type Mood = "honest" | "asleep" | "denies" | "forges";
-export async function town(opts: { store?: LocalStore; in?: string; country?: Partial<Country>; market?: number | null } = {}) {
+export async function town(opts: { store?: LocalStore; in?: string; country?: Partial<Country>; market?: number | null; /** Puts the test dollar at a real coin's address. */ dollarAt?: string; partners?: DeskPorts["partners"] } = {}) {
   const here: Country = { ...(COUNTRIES[opts.in ?? "BR"] as Country), open: true, ...opts.country };
   const c = await Chain.start();
-  const usd = (await c.deploy(Token, [false])) as `0x${string}`;
+  let usd = (await c.deploy(Token, [false])) as `0x${string}`;
+  if (opts.dollarAt) usd = (await c.copyCode(usd, opts.dollarAt)) as `0x${string}`;
   const local = (await c.deploy(Local, [usd, addr(0x7e), DESK, RESOLVER])) as string;
   const store = opts.store ?? new MemoryLocalStore();
   const now = () => new Date(c.time() * 1000);
   const moods = new Map<string, Mood>();
   const alerts: { what: string; order: LocalOrder }[] = [];
+  const logs: Log[] = [];
   const sent: { id: string; data: string; ok: boolean; error?: string }[] = [];
   const asked: string[] = [];
   const net = { down: false, market: opts.market === undefined ? 5_450_000 : opts.market };
@@ -39,6 +41,8 @@ export async function town(opts: { store?: LocalStore; in?: string; country?: Pa
     asked.push(`${when}:${id}`);
     const mood = moods.get(id) ?? "honest";
     if (mood === "asleep" || (mood === "denies" && when === "received")) return null;
+    // What their app does before it signs anything.
+    if (!checkAsk(ask, { chain: "ethereum", address: local }, when)) return null;
     return signWith(mood === "forges" ? keyFor(200) : keyFor(Number(id.slice(1))), ask.digest);
   };
   const desk = new LocalDesk(
@@ -50,9 +54,10 @@ export async function town(opts: { store?: LocalStore; in?: string; country?: Pa
       send: async (id, data) => {
         if (net.down || sent.some((s) => s.id === id && s.ok)) return;
         const r = await c.raw(DESK, local, data as `0x${string}`);
+        logs.push(...r.logs);
         sent.push({ id, data, ok: r.ok, ...(r.error ? { error: r.error } : {}) });
       },
-      partners: { reserve: async (id, a) => answer(id, a, "reserve"), received: async (id, a) => answer(id, a, "received") },
+      partners: opts.partners ?? { reserve: async (id, a) => answer(id, a, "reserve"), received: async (id, a) => answer(id, a, "received") },
       market: async () => net.market,
       alert: (what, order) => void alerts.push({ what, order }),
       now,
@@ -89,5 +94,5 @@ export async function town(opts: { store?: LocalStore; in?: string; country?: Pa
   const bal = (who: string) => c.read<bigint>(Token, usd, "balanceOf", [who]);
   const funds = async (i: number) => decodeLocalPartner(await chainCall(encodeLocalPartnerRead(addr(0xa00 + i))));
   const resolve = async (id: string, toMerchant: boolean) => c.send(Local, local, "resolve", [(await store.order(id))!.key, toMerchant], RESOLVER);
-  return { c, contract: local, desk, store, moods, alerts, sent, asked, net, addPartner, wait, buyer, start, notice, bal, funds, resolve, now };
+  return { c, here, logs, keyFor, contract: local, desk, store, moods, alerts, sent, asked, net, addPartner, wait, buyer, start, notice, bal, funds, resolve, now };
 }

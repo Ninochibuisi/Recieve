@@ -39,6 +39,8 @@ export type Partner = {
   seconds: number;
   /** Accounts and wallets that belong to the same person, so nobody serves their own order. */
   same?: string[];
+  /** A hash of the key their app signs in with. Gone: the app is signed out. */
+  keyHash?: string;
 };
 
 /** A rate counts ten-thousandths of a cent, penny, paisa or yen. */

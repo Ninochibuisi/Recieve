@@ -285,7 +285,7 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
               {p.how ? (
                 <div>
                   <dt>How</dt>
-                  <dd>{p.how === "address" ? "Sent to a payment address" : "Paid from a connected wallet"}</dd>
+                  <dd>{p.how === "address" ? "Sent to a payment address" : p.how === "local" ? "Paid with local money" : "Paid from a connected wallet"}</dd>
                 </div>
               ) : null}
               {p.depositAddress ? (

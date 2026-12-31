@@ -191,6 +191,8 @@ export type EnginePorts = {
   walletExists?: (chain: ChainId, address: string) => Promise<boolean>;
   /** Emailed receipts. Without it the checkout doesn't offer them. See receipts.ts. */
   receipts?: ReceiptPort;
+  /** Is a local payment open, or already paid, for this checkout? While it is, nothing else may be paid and it can't run out. */
+  localHeld?: (sessionId: string) => Promise<boolean>;
 };
 
 export type EngineConfig = {
@@ -213,6 +215,8 @@ export type EngineConfig = {
   checkoutBase: string;
   /** Deployed router contract per chain (wallet mode). */
   routers: Partial<Record<ChainId, string>>;
+  /** The local-payments contract and the one dollar coin it pays in. Unset: paying with local money doesn't exist. */
+  local?: { chain: ChainId; address: string; token: string };
   /** Recievr hot wallet per chain (deposit mode sweeps and forwards). */
   hotWallets: Partial<Record<ChainId, string>>;
   feeBps: number;
@@ -580,7 +584,7 @@ const worthLooking = (t: Token, amount: bigint) => t.class !== "usd-stable" || a
 const MONTH_MS = 30 * 86_400_000;
 
 export type SessionQuote = {
-  mode: PaymentMode;
+  mode: PaymentMode | "local";
   token: Token;
   payAmount: bigint;
   minOut: bigint;
@@ -640,6 +644,11 @@ export type Session = {
   /** Index of the deposit address under the deposit key, so the signer can derive its key to move the payment. */
   depositIndex?: number;
   quote?: SessionQuote;
+  /**
+   * Paying with local money: the contract and business address fixed when it began, because a disputed payment can
+   * finish days later. `until` covers the moment before an order exists; from then on the order itself is asked.
+   */
+  local?: { contract: string; merchant: string; until: Date };
   deposits: DepositTransfer[];
   routerEvents: RouterPaidEvent[];
   payment?: { txHash: string; chain: ChainId };
@@ -765,7 +774,7 @@ export type CheckoutView = {
   settlement: { symbol: string; chain: ChainId };
   state: SessionState;
   expiresAt: string;
-  quote?: { mode: PaymentMode; chain: ChainId; token: string; symbol: string; decimals: number; payAmount: string; expiresAt: string; depositAddress?: string; uri?: string | null; addressExpiresAt?: string };
+  quote?: { mode: PaymentMode | "local"; chain: ChainId; token: string; symbol: string; decimals: number; payAmount: string; expiresAt: string; depositAddress?: string; uri?: string | null; addressExpiresAt?: string };
   progress?: { have: number; need: number; etaSeconds: number };
   payment?: { txHash: string; chain: ChainId };
   /** The customer sent it on another network than the one shown, and it was matched: the network they were asked to use. */
@@ -2325,6 +2334,8 @@ export class RecievrEngine {
     if (s.state !== "open" && s.state !== "awaiting_payment") throw new EngineError("SESSION_CLOSED", "this checkout can no longer change token");
     if (now >= s.expiresAt) throw new EngineError("SESSION_CLOSED", "this checkout has expired");
     if (s.deposits.length > 0 || s.routerEvents.length > 0) throw new EngineError("SESSION_CLOSED", "a payment has already been seen for this checkout");
+    if (await this.localHolds(s, now)) throw new EngineError("SESSION_CLOSED", "You already have a payment open for this. Finish it first, so you don't pay twice.");
+    delete s.local;
     if (this.cfg.payerDetailsCents > 0 && s.amountCents >= this.cfg.payerDetailsCents && !s.payer) throw new EngineError("QUOTE_REFUSED", "For a payment this size, add your name and country first.");
 
     const c = CHAINS[pick.chain];
@@ -2670,6 +2681,62 @@ export class RecievrEngine {
       tokenIn: q.token,
       amountIn: q.payAmount,
     };
+  }
+
+  /* ---------- paying with local money ---------- */
+
+  private async localHolds(s: Session, now: Date): Promise<boolean> {
+    if (!s.local) return false;
+    return now < s.local.until || (this.ports.localHeld ? await this.ports.localHeld(s.id) : true);
+  }
+
+  /** What a payment partner must lock for this checkout. Looking changes nothing. */
+  async localTerms(clientToken: string): Promise<{ sessionId: string; merchant: string; units: bigint }> {
+    const { s, merchant, units } = await this.localReady(await this.sessionIdByToken(clientToken));
+    return { sessionId: s.id, merchant, units };
+  }
+
+  private async localReady(id: string): Promise<{ s: Session; version: number; merchant: string; units: bigint; address: string }> {
+    this.limit(`quote:${id}`, LIMITS.quote);
+    const local = this.cfg.local;
+    const st = await this.store.getSession(id);
+    if (!local || !st) throw new EngineError("NOT_FOUND", "not found");
+    const s = st.value;
+    const now = this.ports.clock.now();
+    if ((s.state !== "open" && s.state !== "awaiting_payment") || now >= s.expiresAt) throw new EngineError("SESSION_CLOSED", "this checkout can no longer be paid this way");
+    if (s.deposits.length > 0 || s.routerEvents.length > 0) throw new EngineError("SESSION_CLOSED", "a payment has already been seen for this checkout");
+    if (await this.localHolds(s, now)) throw new EngineError("SESSION_CLOSED", "You already have a payment open for this. Finish it first, so you don't pay twice.");
+    if (this.cfg.payerDetailsCents > 0 && s.amountCents >= this.cfg.payerDetailsCents && !s.payer) throw new EngineError("QUOTE_REFUSED", "For a payment this size, add your name and country first.");
+    const m = (await this.store.getMerchant(s.merchantId)) as Merchant;
+    const refused = new EngineError("QUOTE_REFUSED", "This shop can't take local money right now. Pay another way.");
+    if (!this.networksFor(m, now).includes(local.chain)) throw refused;
+    this.aim(s, m, local.chain, now);
+    const payout = s.away?.payout ?? m.settlement;
+    if (!canForwardTo(payout, now) || s.settlementToken.chain !== local.chain || !sameAddress(local.chain, s.settlementToken.address, local.token)) throw refused;
+    const facts = await this.ports.tokens.facts(local.chain, local.token);
+    if (!facts || !assessToken(facts, "wallet", s.amountCents).ok) throw refused;
+    return { s, version: st.version, merchant: s.payTo ?? payout.address, units: requiredSettlement(s.amountCents, s.settlementToken), address: local.address };
+  }
+
+  /** Keeps this checkout for a local payment while a partner is found, so it can't be paid in crypto as well. */
+  async beginLocal(clientToken: string): Promise<{ sessionId: string; ref: string; merchant: string; units: bigint }> {
+    const { s, version, merchant, units, address } = await this.localReady(await this.sessionIdByToken(clientToken));
+    const now = this.ports.clock.now();
+    s.local = { contract: address, merchant, until: new Date(now.getTime() + 180_000) };
+    s.quote = { mode: "local", token: s.settlementToken, payAmount: units, minOut: units, expiresAt: s.expiresAt };
+    this.apply(s, "quote_issued");
+    try {
+      await this.store.saveSession(s, version, []);
+    } catch (err) {
+      if (err instanceof ConflictError) throw new EngineError("BUSY", "this checkout just changed; try again");
+      throw err;
+    }
+    return { sessionId: s.id, ref: s.ref, merchant, units };
+  }
+
+  /** The search is over: from here only a real order keeps the checkout. */
+  async localSearched(sessionId: string): Promise<void> {
+    await this.mutate(sessionId, (s) => (s.local ? void (s.local.until = this.ports.clock.now()) : false));
   }
 
   /* ---------- the customer's voice ---------- */
@@ -3201,7 +3268,7 @@ export class RecievrEngine {
     const q = s.quote;
     if (!q) return;
     if (["awaiting_payment", "confirming", "expired", "underpaid", "held", "paid"].includes(s.state)) {
-      if (q.mode === "wallet") this.evaluateWallet(s, q, now, (await this.store.getMerchant(s.merchantId)) as Merchant);
+      if (q.mode === "wallet" || q.mode === "local") this.evaluateWallet(s, q, now, (await this.store.getMerchant(s.merchantId)) as Merchant, await this.localHolds(s, now));
       else await this.evaluateDeposits(s, q, now);
     }
     if (q.mode === "deposit" && s.sameCoin) {
@@ -3219,15 +3286,18 @@ export class RecievrEngine {
     }
   }
 
-  private evaluateWallet(s: Session, q: SessionQuote, now: Date, m: Merchant): void {
-    const router = this.cfg.routers[q.token.chain] as string;
+  /** `held`: a local payment is still being settled, so the checkout can't run out yet. */
+  private evaluateWallet(s: Session, q: SessionQuote, now: Date, m: Merchant, held: boolean): void {
+    const router = q.mode === "local" ? (s.local?.contract ?? (this.cfg.local?.address as string)) : (this.cfg.routers[q.token.chain] as string);
+    // An address shown earlier for this checkout was paid too: nothing else would ever mention it.
+    if (q.mode === "local" && s.deposits.length) noteOnce(s, "crypto also reached this checkout's address while it was being paid with local money: a person needs to look");
     const split = splitFee(q.minOut, this.cfg.feeBps);
     const r = evaluateWalletPayment(
       {
         chain: s.settlementToken.chain,
         router,
         ref: s.ref,
-        merchant: s.payTo ?? m.settlement.address,
+        merchant: s.local?.merchant ?? s.payTo ?? m.settlement.address,
         token: s.settlementToken.address,
         merchantAmount: split.merchant,
         feeAmount: split.fee,
@@ -3245,16 +3315,16 @@ export class RecievrEngine {
     }
     switch (r.status) {
       case "confirming":
-        if (this.apply(s, "payment_seen")) this.emit(s, "checkout.session.payment_detected", { mode: "wallet", confirmations_needed: CHAINS[s.settlementToken.chain].confirmations });
+        if (this.apply(s, "payment_seen")) this.emit(s, "checkout.session.payment_detected", { mode: q.mode, confirmations_needed: CHAINS[s.settlementToken.chain].confirmations });
         break;
       case "paid":
         s.payment = { txHash: (r.payment as RouterPaidEvent).txHash, chain: s.settlementToken.chain };
         this.apply(s, "payment_confirmed");
         // The router already paid the merchant inside the customer's transaction.
-        if (this.apply(s, "settled_direct")) this.emit(s, "checkout.session.completed", { mode: "wallet", tx_hash: s.payment.txHash });
+        if (this.apply(s, "settled_direct")) this.emit(s, "checkout.session.completed", { mode: q.mode, tx_hash: s.payment.txHash });
         break;
       case "expired":
-        if (s.state === "awaiting_payment" && now >= s.expiresAt && this.apply(s, "window_closed_empty")) this.emit(s, "checkout.session.expired", {});
+        if (!held && s.state === "awaiting_payment" && now >= s.expiresAt && this.apply(s, "window_closed_empty")) this.emit(s, "checkout.session.expired", {});
         break;
       case "reorged":
         this.apply(s, "payment_reorged");

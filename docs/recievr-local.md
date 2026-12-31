@@ -33,6 +33,29 @@ No owner, upgrade or pause. If the desk and resolver both vanish, a marked order
 
 The contract emits the same `Paid` event as the router, so a checkout can recognise it with the checks it already has.
 
+## Over HTTP
+
+`services/recievr-api/src/local.ts`. The routes exist only when the server is given a `LocalService`, and `main.ts` never builds one, so no setting can turn this on yet.
+
+| Customer's checkout | |
+| --- | --- |
+| `GET /v1/checkout/local/price?country=BR` | The price now |
+| `POST /v1/checkout/local` | Take it, at no more than `agreed` |
+| `GET /v1/checkout/local` | Where it stands, and where to pay once the dollars are locked |
+| `POST /v1/checkout/local/sent` | "I've sent it" |
+
+| Partner's app (its own key, `rclp_...`) | |
+| --- | --- |
+| `GET /v1/partner/asks`, `POST /v1/partner/asks/:id` | Questions to sign, and the answer |
+| `POST /v1/partner/rate` | Their price |
+| `GET /v1/partner/orders`, `POST /v1/partner/arrivals` | Open payments, and money that arrived |
+
+- **The app must call `checkAsk` before signing.** It rebuilds the signature's contents from the words on screen, so a hijacked server can't show one thing and have another signed. The app must have the contract's address built in, never take it from us.
+- **One checkout, one way to pay.** While an order is open the engine refuses a crypto quote and the checkout can't run out, even through a long dispute. The business's address is fixed when the order starts.
+- **A checkout completes only on the contract's own event**, seen by the payment watcher. Our record of the order is never enough.
+- **The buyer's name comes from the identity check**, never from what they type.
+- If a crypto address was shown before the customer chose local money and is paid too, the checkout is flagged for a person. It isn't refunded automatically.
+
 ## Known limits
 
 - **A customer who pays but never presses "I've sent it"** isn't protected if the partner also stays silent: the dollars go back 11 minutes after the time to pay. The page must make that button impossible to miss and offer help afterwards.
@@ -46,7 +69,8 @@ The contract emits the same `Paid` event as the router, so a checkout can recogn
 1. **Law:** a written answer for each country. Large markets generally want this kind of platform licensed (see the plan). `Country.open` stays false until then.
 2. **Audit** of `RecievrLocal.sol` by an outside firm.
 3. **The signer** (Senfive repository) must offer the calls below. Recievr has no keys of its own.
-4. The API, checkout, partner app, identity check, bank-message connections and dispute screen.
+4. The checkout screens, partner app, identity check, independent market rates, bank-message connections and dispute screen.
+5. In `main.ts`: build the `LocalService`, watch the contract's `Paid` events with a `RouterWatcher`, and call `tick` in the loop.
 
 ### What the signer must do
 

@@ -10,10 +10,10 @@
  *  4. Once a customer says they paid, the dollars can't quietly return to the partner.
  *  5. When it isn't clear, a person decides, and the dollars wait.
  */
-import { keccak_256 } from "@noble/hashes/sha3";
 import { encodeLocalConfirm, encodeLocalMark, encodeLocalRelease, encodeLocalReserve, localOrderKey, localReceivedDigest, recoverSigner, type LocalContract, type LocalHeld, type LocalPartnerFunds } from "@recievr/chain";
 import { sameAddress, unitsToCentsCeil } from "@recievr/core";
 import { accountFor, candidates, localAmount, type Account, type Country, type Partner } from "./match.js";
+import { termsHash, type Ask } from "./ask.js";
 import { sameName } from "./names.js";
 import type { BankNotice, LocalOrder, LocalStage, LocalStore } from "./store.js";
 
@@ -25,9 +25,6 @@ export class LocalError extends Error {
     super(message);
   }
 }
-
-/** What a partner is asked to put their name to, in words their own app can show and check. */
-export type Ask = { orderId: string; key: string; digest: string; currency: string; localAmount: bigint; code: string; account: Account; amount: bigint; merchant: string; payBy: Date };
 
 export type DeskPorts = {
   store: LocalStore;
@@ -56,8 +53,6 @@ const ANSWER = 30 * MINUTE;
 const RESERVE_WAIT = 90_000;
 const LIMITS = { tries: 4, unpaidPerDay: 3 };
 const PENALTY_BPS = 500n;
-
-const hash = (x: unknown) => `0x${Buffer.from(keccak_256(new TextEncoder().encode(JSON.stringify(x)))).toString("hex")}`;
 
 export type CustomerView = {
   id: string;
@@ -128,9 +123,9 @@ export class LocalDesk {
     const at = now();
     const payBy = new Date(Math.floor(at.getTime() / 1000 + c.payMinutes * 60) * 1000);
     const [id, code, amount] = [this.ports.id(), this.ports.code(), localAmount(x.units, decimals, p.rate)];
-    const terms = { ref: x.ref, partner: p.wallet, merchant: x.merchant, amount: x.units, payBy: payBy.getTime() / 1000, terms: hash([id, c.currency, String(amount), account, code]) };
+    const terms = { ref: x.ref, partner: p.wallet, merchant: x.merchant, amount: x.units, payBy: payBy.getTime() / 1000, terms: termsHash({ orderId: id, currency: c.currency, localAmount: amount, account, code }) };
     const key = localOrderKey(contract, terms);
-    const sig = await this.ports.partners.reserve(p.id, { orderId: id, key, digest: key, currency: c.currency, localAmount: amount, code, account, amount: x.units, merchant: x.merchant, payBy }).catch(() => null);
+    const sig = await this.ports.partners.reserve(p.id, { kind: "reserve", contract, terms, orderId: id, digest: key, currency: c.currency, localAmount: amount, code, account }).catch(() => null);
     // Checked here too, so a bad signature costs a second and not a failed transaction.
     if (!sig || !sameAddress(contract.chain, recoverSigner(key, sig) ?? "", funds.signer)) return null;
     return { id, checkoutId: x.checkoutId, buyer: { id: x.buyer.id, name: x.buyer.name }, country: c.code, currency: c.currency, localAmount: amount, code, partnerId: p.id, account, key, terms, reserveSig: sig, stage: "reserving", createdAt: at, payBy, history: [{ at, what: "partner agreed" }] };
@@ -205,7 +200,7 @@ export class LocalDesk {
     let sig = o.confirmSig;
     if (!sig) {
       const digest = localReceivedDigest(contract, o.key);
-      const given = await this.ports.partners.received(o.partnerId, { orderId: o.id, key: o.key, digest, currency: o.currency, localAmount: o.localAmount, code: o.code, account: o.account, amount: o.terms.amount, merchant: o.terms.merchant, payBy: o.payBy }).catch(() => null);
+      const given = await this.ports.partners.received(o.partnerId, { kind: "received", contract, terms: o.terms, orderId: o.id, digest, currency: o.currency, localAmount: o.localAmount, code: o.code, account: o.account }).catch(() => null);
       const signer = (await reader.partner(o.terms.partner)).signer;
       if (!given || !sameAddress(contract.chain, recoverSigner(digest, given) ?? "", signer)) return;
       sig = given;
@@ -255,6 +250,12 @@ export class LocalDesk {
     if ((o.stage === "dispute" || o.stage === "sendback") && held.state === "reserved") await this.ports.send(`mark:${o.key}`, encodeLocalMark(o.key));
     if ((o.stage === "waiting" || o.stage === "letgo") && held.state === "reserved" && now.getTime() > o.payBy.getTime() + MARK_GRACE + MINUTE) await this.ports.send(`release:${o.key}`, encodeLocalRelease(o.key));
     return o;
+  }
+
+  /** Takes one payment's next step now instead of at the next tick. */
+  async step(id: string): Promise<void> {
+    const o = await this.ports.store.order(id);
+    if (o && o.stage !== "paid" && o.stage !== "closed") await this.follow(o);
   }
 
   private async score(o: LocalOrder, stage: "paid" | "closed"): Promise<void> {

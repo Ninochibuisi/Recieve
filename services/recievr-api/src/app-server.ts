@@ -693,7 +693,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
         linkId: s.linkId ?? null,
         coin: coinOf(s.quote?.token),
         quotedAmount: s.quote ? s.quote.payAmount.toString() : null,
-        how: s.quote ? (s.quote.mode === "deposit" ? "address" : "wallet") : null,
+        how: s.quote ? (s.quote.mode === "deposit" ? "address" : s.quote.mode) : null,
         depositAddress: s.quote?.depositAddress ?? null,
         payTo: s.payTo ?? g.merchant.settlement?.address ?? null,
         settlesIn: coinOf(s.settlementToken),

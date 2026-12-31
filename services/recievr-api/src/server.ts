@@ -13,6 +13,7 @@
 import { checkDelivery, type SalePage } from "@recievr/engine";
 import { salePageHtml, type SalePageInput } from "./sale-page.js";
 import type { LocalRates } from "./local-prices.js";
+import { localRoutes, type LocalService } from "./local.js";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
@@ -65,6 +66,8 @@ export type ServerDeps = {
    * Without a header name nothing is read, and the country the customer gives is still checked.
    */
   geo?: { header: string; blocked: readonly string[] };
+  /** Paying with local money. Absent, and nothing sets it yet, its routes don't exist. */
+  local?: LocalService;
 };
 
 /** What the customer's wallet sends: exact allowances first (never unlimited), then the payment. */
@@ -232,7 +235,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   // Path, method, status and timing only. Never the query, the body or the key itself.
   app.addHook("onResponse", async (req, reply) => {
     const path = req.url.split("?")[0] ?? "";
-    if (!path.startsWith("/v1/") || checkoutRoute(path) || path.startsWith("/v1/merchants") || req.method === "OPTIONS") return;
+    if (!path.startsWith("/v1/") || checkoutRoute(path) || path.startsWith("/v1/merchants") || path.startsWith("/v1/partner") || req.method === "OPTIONS") return;
     const h = req.headers.authorization;
     if (typeof h !== "string" || !h.startsWith("Bearer ")) return;
     const ms = Math.round(reply.elapsedTime);
@@ -670,6 +673,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     // Sent on another network than the one shown, and matched: the page says which, so nobody worries.
     return { state: v.state, progress: { ...progressOf(v), ...(v.movedFrom && v.quote ? { paidOn: { chain: v.quote.chain, chainName: CHAINS[v.quote.chain].name, symbol: v.quote.symbol } } : {}) } };
   });
+
+  if (deps.local) app.register(localRoutes(deps.local, checkoutToken));
 
   /* ----- the customer's voice: reports and a rating ----- */
   app.post(
