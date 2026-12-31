@@ -13,7 +13,7 @@
 import { keccak_256 } from "@noble/hashes/sha3";
 import { encodeLocalConfirm, encodeLocalMark, encodeLocalRelease, encodeLocalReserve, localOrderKey, localReceivedDigest, recoverSigner, type LocalContract, type LocalHeld, type LocalPartnerFunds } from "@recievr/chain";
 import { sameAddress, unitsToCentsCeil } from "@recievr/core";
-import { candidates, localAmount, type Account, type Country, type Partner } from "./match.js";
+import { accountFor, candidates, localAmount, type Account, type Country, type Partner } from "./match.js";
 import { sameName } from "./names.js";
 import type { BankNotice, LocalOrder, LocalStage, LocalStore } from "./store.js";
 
@@ -38,7 +38,7 @@ export type DeskPorts = {
   send(id: string, data: string): Promise<void>;
   /** The partner's own app signs. Null when they don't answer in time. */
   partners: { reserve(partnerId: string, ask: Ask): Promise<string | null>; received(partnerId: string, ask: Ask): Promise<string | null> };
-  /** Local money for a dollar from independent sources that agree, or null. */
+  /** Local money for a dollar, on the same scale as a partner's rate, from independent sources that agree. Or null. */
   market(currency: string): Promise<number | null>;
   /** A person is needed. */
   alert(what: "dispute" | "sendback" | "partner", o: LocalOrder): void;
@@ -99,7 +99,7 @@ export class LocalDesk {
   async start(x: { checkoutId: string; ref: string; merchant: string; units: bigint; /** The price the customer said yes to. Never more than this. */ agreed: bigint; country: string; buyer: { id: string; name: string; idChecked: boolean; wallets?: string[] } }): Promise<CustomerView> {
     const { store, now } = this.ports;
     const c = this.country(x.country);
-    if (sameName(x.buyer.name, x.buyer.name) !== "yes") throw new LocalError("INVALID", "Enter your full name as your bank has it.");
+    if (sameName(x.buyer.name, x.buyer.name, c) !== "yes") throw new LocalError("INVALID", "Enter your full name as your bank has it.");
     if (c.needsId && !x.buyer.idChecked) throw new LocalError("ID_NEEDED", "Confirm who you are before paying this way.");
     const recent = await store.buyerSince(x.buyer.id, new Date(now().getTime() - 86_400_000));
     if (recent.filter((o) => o.stage === "closed" && o.shownAt && !o.notice).length >= LIMITS.unpaidPerDay) throw new LocalError("WAIT", "Several payments weren't finished today. Try again tomorrow, or pay another way.");
@@ -124,7 +124,7 @@ export class LocalDesk {
     const { contract, decimals, now, reader } = this.ports;
     const funds = await reader.partner(p.wallet).catch(() => null);
     if (!funds || funds.free < x.units + (x.units * PENALTY_BPS) / 10_000n || funds.maxOrder < x.units) return null;
-    const account = p.accounts[0] as Account;
+    const account = accountFor(p, c) as Account;
     const at = now();
     const payBy = new Date(Math.floor(at.getTime() / 1000 + c.payMinutes * 60) * 1000);
     const [id, code, amount] = [this.ports.id(), this.ports.code(), localAmount(x.units, decimals, p.rate)];
@@ -184,7 +184,7 @@ export class LocalDesk {
     };
     if (n.currency !== o.currency) return person("arrived in another currency");
     if (n.amount < o.localAmount) return person("less than agreed arrived");
-    const who = sameName(o.buyer.name, n.sender);
+    const who = sameName(o.buyer.name, n.sender, this.countries[o.country]);
     if (who === "no") {
       const b = await this.move(o.id, ["waiting", "checking"], "paid from someone else's account", { stage: "sendback", notice: n, why: "paid from someone else's account" });
       // Held as well: a partner who only says the name was wrong must not get the dollars back and keep the money too.

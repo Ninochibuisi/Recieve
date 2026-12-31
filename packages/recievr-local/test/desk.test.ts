@@ -3,16 +3,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { AesGcmSealer, type SqlClient } from "@recievr/engine";
-import { LocalError, sameName, SqlLocalStore, trustCents } from "../src/index.js";
+import { COUNTRIES, LocalError, localAmount, sameName, SqlLocalStore, trustCents } from "../src/index.js";
 import { $, SHOP, town } from "./town.js";
 
 const refused = (code: LocalError["code"]) => (e: unknown) => e instanceof LocalError && e.code === code;
 
-test("a customer pays in naira and the shop is paid in dollars, with nobody touching anything in between", async () => {
+test("a customer pays in reais and the shop is paid in dollars, with nobody touching anything in between", async () => {
   const t = await town();
   await t.addPartner(1);
-  const q = await t.desk.quote("NG", $(20));
-  assert.equal(q!.localAmount, 2_920_000n, "20 dollars at 1,460 naira, in kobo");
+  const q = await t.desk.quote("BR", $(20));
+  assert.equal(q!.localAmount, 10_980n, "20 dollars at 5.49 reais, in centavos");
   const o = await t.start();
   assert.equal(o.stage, "waiting");
   assert.equal(o.payTo!.holder, "Partner 1");
@@ -28,7 +28,7 @@ test("a customer pays in naira and the shop is paid in dollars, with nobody touc
 test("no bank details until the dollars are seen locked; if they never are, the customer can move on and nothing is left locked", async () => {
   const t = await town();
   await t.addPartner(1);
-  await t.addPartner(2, { rate: 147_000 });
+  await t.addPartner(2, { rate: 5_530_000 });
   t.net.down = true;
   const o = await t.start();
   assert.equal(o.stage, "reserving");
@@ -124,10 +124,10 @@ test("PEN: one bank message pays one order, once; too little, another currency a
   const b = await t.start();
   assert.equal(await t.desk.arrived("p1", { ...n, text: `TRF/${b.payTo!.code}` }), "used");
   assert.equal(await t.desk.arrived("p1", t.notice(b, { amount: b.localAmount - 1n })), "person");
-  await t.addPartner(2, { rate: 145_500 });
+  await t.addPartner(2, { rate: 5_470_000 });
   const c = await t.start();
   assert.equal(await t.desk.arrived("p2", t.notice(c, { currency: "KES" })), "person");
-  await t.addPartner(3, { rate: 145_000 });
+  await t.addPartner(3, { rate: 5_450_000 });
   const d = await t.start();
   assert.equal(await t.desk.arrived("p3", t.notice(d, { sender: "C OKORO" })), "person");
   assert.equal(await t.desk.arrived("p3", t.notice(d, { text: "nothing here", amount: 5n })), "unknown");
@@ -138,10 +138,10 @@ test("PEN: one bank message pays one order, once; too little, another currency a
 
 test("PEN: a partner's forged signature, silence or missing dollars just moves the customer on to the next one", async () => {
   const t = await town();
-  await t.addPartner(1, { rate: 145_000 });
-  await t.addPartner(2, { rate: 145_100 });
-  await t.addPartner(3, { rate: 145_200 }, 0);
-  await t.addPartner(4, { rate: 146_000 });
+  await t.addPartner(1, { rate: 5_450_000 });
+  await t.addPartner(2, { rate: 5_454_000 });
+  await t.addPartner(3, { rate: 5_458_000 }, 0);
+  await t.addPartner(4, { rate: 5_490_000 });
   t.moods.set("p1", "forges");
   t.moods.set("p2", "asleep");
   const o = await t.start();
@@ -151,27 +151,27 @@ test("PEN: a partner's forged signature, silence or missing dollars just moves t
 
 test("the customer never pays more than the price they agreed to", async () => {
   const t = await town();
-  await t.addPartner(1, { rate: 145_000 });
-  const q = (await t.desk.quote("NG", $(20)))!;
-  await t.store.changePartner("p1", (p) => ({ ...p, rate: 147_000 }));
+  await t.addPartner(1, { rate: 5_450_000 });
+  const q = (await t.desk.quote("BR", $(20)))!;
+  await t.store.changePartner("p1", (p) => ({ ...p, rate: 5_530_000 }));
   await assert.rejects(t.start({ agreed: q.localAmount }), refused("BUSY"));
 });
 
 test("PEN: rates far from the market, in either direction, are never offered; with no market price nobody is", async () => {
   const t = await town();
-  await t.addPartner(1, { rate: 149_351 });
-  await t.addPartner(2, { rate: 140_649 });
-  assert.equal(await t.desk.quote("NG", $(20)), null);
-  await t.addPartner(3, { rate: 149_350 });
-  assert.ok(await t.desk.quote("NG", $(20)));
+  await t.addPartner(1, { rate: 5_613_501 });
+  await t.addPartner(2, { rate: 5_286_499 });
+  assert.equal(await t.desk.quote("BR", $(20)), null);
+  await t.addPartner(3, { rate: 5_613_500 });
+  assert.ok(await t.desk.quote("BR", $(20)));
   t.net.market = null;
-  assert.equal(await t.desk.quote("NG", $(20)), null);
+  assert.equal(await t.desk.quote("BR", $(20)), null);
 });
 
 test("who is offered: the cheapest with a good record, never someone away, untested for the size, or the shop itself", async () => {
   const t = await town();
-  const p1 = await t.addPartner(1, { rate: 145_000, missed: 40, seconds: 600 });
-  await t.addPartner(2, { rate: 146_000 });
+  const p1 = await t.addPartner(1, { rate: 5_450_000, missed: 40, seconds: 600 });
+  await t.addPartner(2, { rate: 5_490_000 });
   assert.equal((await t.start()).payTo!.holder, "Partner 2", "a slightly better price doesn't make up for a bad record");
   await assert.rejects(t.start({ merchant: p1.wallet, units: $(20), buyer: { ...t.buyer(), wallets: [(await t.store.partner("p2"))!.wallet] } }), refused("NOBODY"));
   assert.deepEqual([trustCents({ done: 0, lost: 0 }), trustCents({ done: 20, lost: 0 }), trustCents({ done: 500, lost: 1 })], [5_000, 25_000, 5_000]);
@@ -221,10 +221,53 @@ test("the partner's app is away when the money lands: paid as soon as it's back"
   assert.equal(await t.bal(SHOP), $(19.8));
 });
 
+test("the same payment works in every kind of place: currency, transfer, script and way of naming", async () => {
+  for (const x of [
+    { in: "DE", rate: 912_345, units: $(20), due: 1825n, name: "Jürgen Müller", bank: "MUELLER JUERGEN" },
+    { in: "GB", rate: 784_321, units: $(20), due: 1569n, name: "Siobhán O'Neill", bank: "ONEILL S SIOBHAN" },
+    { in: "IN", rate: 85_123_400, units: $(20), due: 170_247n, name: "राजेश कुमार", bank: "कुमार राजेश" },
+    { in: "ID", rate: 16_250_000_000, units: $(20), due: 32_500_000n, name: "Suharto", bank: "SUHARTO" },
+    { in: "KE", rate: 129_150_000, units: $(20), due: 258_300n, name: "Wanjiru Kamau", bank: "KAMAU WANJIRU N" },
+    { in: "MX", rate: 18_432_100, units: $(20), due: 36_865n, name: "María de la Cruz Peña", bank: "MARIA CRUZ PENA" },
+  ]) {
+    const t = await town({ in: x.in, market: x.rate });
+    await t.addPartner(1, { rate: x.rate });
+    const o = await t.start({ units: x.units, buyer: t.buyer(x.name) });
+    assert.equal(o.localAmount, x.due, x.in);
+    assert.ok(COUNTRIES[x.in]!.methods.includes(o.payTo!.method));
+    assert.equal(await t.desk.arrived("p1", t.notice(o, { sender: x.bank })), "paid", x.in);
+    assert.equal((await t.desk.status(o.id, o.who.id)).stage, "paid", x.in);
+    assert.equal(await t.bal(SHOP), $(19.8), x.in);
+  }
+});
+
+test("every country starts closed, and lists nothing a sender can simply reverse", () => {
+  assert.ok(Object.keys(COUNTRIES).length > 15);
+  for (const c of Object.values(COUNTRIES)) {
+    assert.equal(c.open, false, c.code);
+    assert.ok(c.methods.length > 0 && !c.methods.some((m) => /card|paypal|debit|venmo|cheque|check|mpesa/.test(m)), c.code);
+  }
+});
+
+test("PEN: a partner offering an account that can be reversed is never used", async () => {
+  const t = await town();
+  await t.addPartner(1, { accounts: [{ method: "paypal", bank: "PayPal", number: "x@y.example", holder: "Partner 1" }] });
+  await assert.rejects(t.start(), refused("NOBODY"));
+});
+
+test("a price is exact to the smallest coin, even where a dollar is worth less than one euro or a pound", () => {
+  assert.equal(localAmount($(100), 6, 912_345), 9124n, "91.2345 cents a dollar: rounding the rate first would ask 91.00 or 92.00");
+  assert.equal(localAmount($(100), 6, 1_553_700), 15_537n, "155.37 yen a dollar, and no smaller coin than a yen");
+});
+
 test("names: the same person however a bank writes it, and never a stranger or a guess", () => {
-  for (const [a, b] of [["Chibuisi Michael", "MICHAEL CHIBUISI"], ["Chibuisi Michael Okoro", "OKORO, CHIBUISI M."], ["Zoë Adébáyọ̀", "Adebayo Zoe"], ["Mrs. Ada Obi", "ADA OBI"], ["Kemi O'Brien", "OBRIEN KEMI"], ["Ada Ngozi Obi", "Ada Obi"]]) assert.equal(sameName(a!, b!), "yes", `${a} / ${b}`);
-  for (const [a, b] of [["Chibuisi Michael", "Chibuisi Okoro"], ["Ada Obi", "A O"], ["Ada Obi", "ADA"], ["Ada Obi", "Ada Obinna"]]) assert.notEqual(sameName(a!, b!), "yes", `${a} / ${b}`);
-  for (const [a, b] of [["Ada Obi", "Fatima Bello"], ["Ada Obi", ""], ["", ""]]) assert.equal(sameName(a!, b!), "no", `${a} / ${b}`);
+  for (const [a, b] of [["Chibuisi Michael Okoro", "OKORO, CHIBUISI M."], ["Zoë Adébáyọ̀", "Adebayo Zoe"], ["Mrs. Ada Obi", "ADA OBI"], ["Kemi O'Brien", "OBRIEN KEMI"], ["João da Silva", "JOAO SILVA"], ["Ahmad bin Ali", "ALI AHMAD"], ["Łukasz Wójcik", "WOJCIK LUKASZ"], ["Søren Kjær", "KJAER SOREN"], ["Işıl Yılmaz", "ISIL YILMAZ"], ["王小明", "王 小明"], ["김민준", "김민준"], ["Анна Королёва", "КОРОЛЕВА АННА"], ["สมชาย ใจดี", "ใจดี สมชาย"]]) assert.equal(sameName(a!, b!), "yes", `${a} / ${b}`);
+  for (const [a, b] of [["Ada Obi", "Fatima Bello"], ["Ada Obi", ""], ["", ""], ["王小明", "王小红"], ["राम सिंह", "रमा सेठ"]]) assert.equal(sameName(a!, b!), "no", `${a} / ${b}`);
+  for (const [a, b] of [["Chibuisi Michael", "Chibuisi Okoro"], ["Ada Obi", "A O"], ["Ada Obi", "ADA"], ["Ada Obi", "Ada Obinna"], ["कमल सिंह", "कमला सिंह"], ["Suharto", "Suharto Wijaya"]]) assert.notEqual(sameName(a!, b!), "yes", `${a} / ${b}`);
+  for (const [a, b] of [["王小明", "WANG XIAOMING"], ["Анна Королёва", "ANNA KOROLEVA"], ["محمد علي", "MOHAMED ALI"]]) assert.equal(sameName(a!, b!), "unsure", `${a} / ${b}: another alphabet is for a person to judge`);
+  assert.equal(sameName("Suharto", "SUHARTO"), "unsure");
+  assert.equal(sameName("Suharto", "SUHARTO", { oneName: true }), "yes");
+  assert.notEqual(sameName("Suharto", "SUKARNO", { oneName: true }), "yes");
 });
 
 test("kept in Postgres, sealed: the same rules hold, and two servers can't open two payments or use a message twice", async () => {

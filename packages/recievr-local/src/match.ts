@@ -12,6 +12,10 @@ export type Country = {
   needsId: boolean;
   /** How far above the market rate a partner may charge. */
   maxSpreadBps: number;
+  /** The transfers a customer may use here: only ones that can't be reversed. */
+  methods: string[];
+  /** Many people here have a single name. */
+  oneName?: boolean;
 };
 export type Account = { method: string; bank: string; number: string; holder: string };
 export type Partner = {
@@ -21,7 +25,7 @@ export type Partner = {
   name: string;
   country: string;
   accounts: Account[];
-  /** Local money for one dollar, in the currency's smallest unit (kobo, cents). */
+  /** Local money for one dollar, in ten-thousandths of the currency's smallest unit, so euros and yen stay exact. */
   rate: number;
   rateAt: Date;
   seenAt: Date;
@@ -37,6 +41,8 @@ export type Partner = {
   same?: string[];
 };
 
+/** A rate counts ten-thousandths of a cent, penny, paisa or yen. */
+export const RATE_SCALE = 10_000n;
 export const ONLINE_MS = 60_000;
 const RATE_MS = 10 * 60_000;
 /** Better than the market by more than this is a mistake or a trap. */
@@ -48,7 +54,7 @@ export function trustCents(p: Pick<Partner, "done" | "lost">): number {
 }
 
 export const localAmount = (units: bigint, decimals: number, rate: number): bigint => {
-  const one = 10n ** BigInt(decimals);
+  const one = 10n ** BigInt(decimals) * RATE_SCALE;
   return (units * BigInt(rate) + one - 1n) / one;
 };
 
@@ -61,12 +67,15 @@ export function cost(p: Partner): number {
   return p.rate * (10_000 + record + Math.min(1000, failures) + slow);
 }
 
+/** Where the customer sends it: the partner's first account of a kind allowed here. */
+export const accountFor = (p: Partner, c: Country): Account | undefined => p.accounts.find((a) => c.methods.includes(a.method));
+
 export function candidates(all: Partner[], x: { country: Country; cents: number; market: number | null; now: Date; notWallets: string[]; busyAmounts: (partnerId: string) => bigint[]; units: bigint; decimals: number }): Partner[] {
   // No market price from independent sources, no offer: a rate can't be judged fair against nothing.
   if (x.market === null || x.market <= 0) return [];
   const avoid = new Set(x.notWallets.map((w) => w.toLowerCase()));
   return all
-    .filter((p) => p.status === "active" && p.country === x.country.code && p.accounts.length > 0)
+    .filter((p) => p.status === "active" && p.country === x.country.code && accountFor(p, x.country) !== undefined)
     .filter((p) => x.now.getTime() - p.seenAt.getTime() <= ONLINE_MS && x.now.getTime() - p.rateAt.getTime() <= RATE_MS)
     .filter((p) => Number.isSafeInteger(p.rate) && p.rate * 10_000 <= (x.market as number) * (10_000 + x.country.maxSpreadBps) && p.rate * 10_000 >= (x.market as number) * (10_000 - TOO_GOOD_BPS))
     .filter((p) => x.cents <= Math.min(trustCents(p), x.country.maxCents))

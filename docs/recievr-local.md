@@ -4,6 +4,9 @@ A customer with no crypto and no card sends a bank or mobile transfer to a **pay
 partner's dollars, locked in a contract beforehand, go to the business. Recievr matches the two and watches; it holds
 nothing and can move nothing.
 
+It is built to run in any country: rates are exact in any currency, names are matched across scripts and naming habits,
+and each country lists its own instant transfers (`packages/recievr-local/src/countries.ts`, all closed).
+
 Use it when the business wants dollars or the customer is in another country. A local sale to a local seller who wants
 local money is cheaper through a licensed local payment company, and shouldn't touch this.
 
@@ -40,7 +43,7 @@ The contract emits the same `Paid` event as the router, so a checkout can recogn
 
 ## Before it can be used
 
-1. **Law:** a written answer for each country. In Nigeria this kind of platform needs central bank approval (see the plan). `Country.open` stays false until then.
+1. **Law:** a written answer for each country. Large markets generally want this kind of platform licensed (see the plan). `Country.open` stays false until then.
 2. **Audit** of `RecievrLocal.sol` by an outside firm.
 3. **The signer** (Senfive repository) must offer the calls below. Recievr has no keys of its own.
 4. The API, checkout, partner app, identity check, bank-message connections and dispute screen.
