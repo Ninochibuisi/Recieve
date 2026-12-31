@@ -360,6 +360,8 @@ try {
     await buyer.goto(`${shopAt}/l/${sale.id}`);
     await buyer.getByRole("heading", { name: "Leather tote bag" }).waitFor();
     assert.ok(await buyer.evaluate(() => [...document.images].every((i) => i.loading === "lazy" || (i.complete && i.naturalWidth > 0))), "photos load");
+    const second = await buyer.getByRole("img", { name: /photo 2 of 2/ }).boundingBox();
+    assert.ok(second && second.x < 380, "the next photo peeks in, so a buyer knows to swipe");
     await shot(buyer, "8f3-sale-phone");
     await buyer.setViewportSize({ width: 320, height: 700 });
     await noSideScrollIn(buyer, "sale page");
