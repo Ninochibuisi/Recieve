@@ -1,5 +1,8 @@
 /** French ("vous"). Keys are the English text. */
 export const fr: Record<string, string> = {
+  "Something went wrong. Try again.": "Un problème est survenu. Réessayez.",
+  "Switch your wallet to the right network and try again.": "Passez votre portefeuille sur le bon réseau et réessayez.",
+  "Only listed tokens can be used right now.": "Pour le moment, seules les cryptos de la liste sont acceptées.",
   "Can't reach us right now. Check your connection and try again.": "Impossible de nous joindre pour le moment. Vérifiez votre connexion et réessayez.",
   "Try again": "Réessayer",
   "Open my wallet app": "Ouvrir mon portefeuille",

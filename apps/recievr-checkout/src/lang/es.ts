@@ -1,5 +1,8 @@
 /** Spanish, readable in Spain and Latin America ("tú"). Keys are the English text. */
 export const es: Record<string, string> = {
+  "Something went wrong. Try again.": "Algo salió mal. Inténtalo de nuevo.",
+  "Switch your wallet to the right network and try again.": "Cambia tu billetera a la red correcta e inténtalo de nuevo.",
+  "Only listed tokens can be used right now.": "Por ahora solo se pueden usar las monedas de la lista.",
   "Can't reach us right now. Check your connection and try again.": "No podemos conectarnos ahora mismo. Revisa tu conexión e inténtalo de nuevo.",
   "Try again": "Intentar de nuevo",
   "Open my wallet app": "Abrir mi billetera",

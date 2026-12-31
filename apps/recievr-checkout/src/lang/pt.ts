@@ -1,5 +1,8 @@
 /** Portuguese, Brazilian wording ("você"). Keys are the English text. */
 export const pt: Record<string, string> = {
+  "Something went wrong. Try again.": "Algo deu errado. Tente de novo.",
+  "Switch your wallet to the right network and try again.": "Mude sua carteira para a rede certa e tente de novo.",
+  "Only listed tokens can be used right now.": "Por enquanto, só é possível usar as moedas da lista.",
   "Can't reach us right now. Check your connection and try again.": "Não conseguimos conectar agora. Verifique sua conexão e tente de novo.",
   "Try again": "Tentar de novo",
   "Open my wallet app": "Abrir minha carteira",
