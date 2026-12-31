@@ -35,6 +35,10 @@ export type LocalOrder = {
   /** Why a person is needed, in our words. */
   why?: string;
   confirmSig?: string;
+  /** What our team chose, and why. It moves nothing: the resolver's own group approval does. */
+  decision?: { at: Date; by: string; to: "shop" | "partner"; why: string };
+  /** A person checked the money that arrived and asked the partner to confirm: they get the full time again. */
+  clearedAt?: Date;
   endedAt?: Date;
   history: { at: Date; what: string }[];
 };
@@ -63,6 +67,8 @@ export interface LocalStore {
   order(id: string): Promise<LocalOrder | null>;
   openOrders(limit: number): Promise<LocalOrder[]>;
   openForPartner(partnerId: string): Promise<LocalOrder[]>;
+  /** Orders waiting for a person, oldest first. */
+  forPerson(): Promise<LocalOrder[]>;
   /** A customer's orders since then, newest first. */
   buyerSince(buyerId: string, since: Date): Promise<LocalOrder[]>;
   /** Uses a bank notice once, for good. False if it was used before. */
@@ -73,6 +79,8 @@ export interface LocalStore {
 const isOpen = (o: LocalOrder) => !ENDED.includes(o.stage);
 /** Still the customer's one open payment. */
 const isTheirs = (o: LocalOrder) => isOpen(o) && o.stage !== "letgo";
+
+const needsPerson = (o: LocalOrder) => o.stage === "dispute" || o.stage === "sendback";
 
 export class MemoryLocalStore implements LocalStore {
   private readonly partners = new Map<string, string>();
@@ -140,6 +148,9 @@ export class MemoryLocalStore implements LocalStore {
   }
   async openForPartner(partnerId: string) {
     return this.all().filter((o) => isOpen(o) && o.partnerId === partnerId);
+  }
+  async forPerson() {
+    return this.all().filter(needsPerson);
   }
   async buyerSince(buyerId: string, since: Date) {
     return this.all().filter((o) => o.buyer.id === buyerId && o.createdAt >= since).reverse();
@@ -274,6 +285,10 @@ export class SqlLocalStore implements LocalStore {
   }
   async openForPartner(partnerId: string) {
     return (await this.db.query<Row>(`select id, data::text as data from recievr_local_orders where open and partner_id = $1`, [partnerId])).rows.map(this.o);
+  }
+  async forPerson() {
+    // The stage is sealed with the rest, so the open ones are read and looked at here.
+    return (await this.db.query<Row>(`select id, data::text as data from recievr_local_orders where open order by created_at`)).rows.map(this.o).filter(needsPerson);
   }
   async buyerSince(buyerId: string, since: Date) {
     return (await this.db.query<Row>(`select id, data::text as data from recievr_local_orders where buyer = $1 and created_at >= $2 order by created_at desc`, [this.sealer.tag(buyerId), since.toISOString()])).rows.map(this.o);

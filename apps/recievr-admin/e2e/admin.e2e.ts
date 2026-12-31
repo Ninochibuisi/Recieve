@@ -13,6 +13,7 @@ import { buildAdminServer } from "../../../services/recievr-api/src/admin-server
 import { addOwner, OwnerAuth, OwnerStore, totp, unbase32 } from "../../../services/recievr-api/src/owner.ts";
 import { Accounts, AccountStore } from "../../../services/recievr-api/src/accounts.ts";
 import { pgliteClient } from "../../../services/recievr-api/src/runtime.ts";
+import { town } from "../../../packages/recievr-local/test/town.ts";
 import { harness } from "../../../services/recievr-api/test/harness.ts";
 
 const PORT = 5391;
@@ -75,7 +76,16 @@ await accountStore.putOrg({
   projects: [],
   createdAt: new Date().toISOString(),
 });
-const admin = buildAdminServer({ accounts, revenue, outflows, signer, approverSite: { origin: ORIGIN, rpId: "localhost" }, engine: h.engine, payouts: h.payouts, auth, owner, publicUrl: "https://pay.example.com", dist: new URL("../dist", import.meta.url).pathname, alertsOn: true });
+// Local payments waiting for a person, on a real contract: an unclear name, a stranger's account, and nothing seen.
+const local = await town();
+for (const i of [1, 2, 3]) await local.addPartner(i, { rate: 5_490_000 + i * 1000, name: ["Lucia Prado", "Bruno Reis", "Rafael Nunes"][i - 1]! });
+const unclear = await local.start({ buyer: local.buyer("Maria da Silva Souza") });
+await local.desk.arrived("p1", local.notice(unclear, { sender: "M SOUZA", text: `PIX ${unclear.payTo!.code} <b>paid</b>` }));
+const silent = await local.start({ buyer: local.buyer("Pedro Alves Costa"), units: 42_500_000n });
+await local.desk.iPaid(silent.id, silent.who.id);
+await local.wait(40 * 60);
+await local.desk.tick();
+const admin = buildAdminServer({ local: local.desk, accounts, revenue, outflows, signer, approverSite: { origin: ORIGIN, rpId: "localhost" }, engine: h.engine, payouts: h.payouts, auth, owner, publicUrl: "https://pay.example.com", dist: new URL("../dist", import.meta.url).pathname, alertsOn: true });
 await admin.listen({ port: PORT, host: "127.0.0.1" });
 
 // some history: one existing project with checkouts
@@ -291,6 +301,36 @@ try {
     await page.getByRole("dialog").getByLabel("What happened").fill("Arrived late from the exchange; matched to the order.");
     await page.getByRole("button", { name: "Close report" }).click();
     await page.getByText("Nothing to look at").waitFor();
+  });
+
+  await step("disputes: agreed beside arrived, a decision by passkey, and the exact call the group wallet approves", async () => {
+    await page.getByRole("link", { name: "Overview" }).first().click();
+    await page.getByText("2 local payments need a decision").click();
+    await page.getByRole("heading", { name: "Disputes" }).waitFor();
+    const first = page.getByRole("region", { name: /doesn't clearly match/ });
+    await first.getByText("M SOUZA").waitFor();
+    await first.getByText("Name unclear").waitFor();
+    assert.equal(await first.locator(".side b").count(), 0, "bank messages are never markup");
+    await shot(page, "10f-disputes");
+    const second = page.getByRole("region", { name: /hasn't confirmed/ });
+    await second.getByRole("button", { name: "Decide" }).click();
+    const box = page.getByRole("dialog");
+    assert.equal(await box.getByText("Ask the partner to confirm").count(), 0, "not offered when nothing arrived");
+    assert.ok(await box.getByRole("button", { name: "Continue" }).isDisabled());
+    await box.getByText("The customer paid. Pay the shop").click();
+    await box.getByLabel("Why").fill("The customer's bank letter shows it arrived");
+    await shot(page, "10g-decide");
+    await box.getByRole("button", { name: "Continue" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Confirm" }).click();
+    await second.getByText(/Nothing has moved yet/).waitFor();
+    await shot(page, "10h-decided");
+    await first.getByRole("button", { name: "Decide" }).click();
+    await box.getByText("It's fine. Ask the partner to confirm").click();
+    await box.getByLabel("Why").fill("Checked with her bank: same person");
+    await box.getByRole("button", { name: "Continue" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Confirm" }).click();
+    await first.waitFor({ state: "detached" });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, "nothing runs off the side");
   });
 
   await step("overview: how many businesses and people, sign-ups per day, and the checks, each linking to where it's handled", async () => {

@@ -2718,6 +2718,12 @@ export class RecievrEngine {
     return { s, version: st.version, merchant: s.payTo ?? payout.address, units: requiredSettlement(s.amountCents, s.settlementToken), address: local.address };
   }
 
+  /** One checkout for the owner dashboard: which shop and order it is. */
+  async sessionForOwner(id: string): Promise<{ merchantId: string; reference: string } | null> {
+    const s = (await this.store.getSession(id))?.value;
+    return s ? { merchantId: s.merchantId, reference: s.reference } : null;
+  }
+
   /** Keeps this checkout for a local payment while a partner is found, so it can't be paid in crypto as well. */
   async beginLocal(clientToken: string): Promise<{ sessionId: string; ref: string; merchant: string; units: bigint }> {
     const { s, version, merchant, units, address } = await this.localReady(await this.sessionIdByToken(clientToken));

@@ -82,7 +82,7 @@ export function Overview() {
           <ul className="list">
             {data.attention.map((a) => (
               <li key={`${a.kind}-${a.id}`}>
-                <a className="list-row" href={a.kind === "report" ? "#/reports" : a.kind === "review" ? "#/businesses" : `#/projects/${a.project}/${a.kind === "payout" ? "payouts" : a.kind === "webhook" ? "webhooks" : "payments"}`}>
+                <a className="list-row" href={a.kind === "dispute" ? "#/disputes" : a.kind === "report" ? "#/reports" : a.kind === "review" ? "#/businesses" : `#/projects/${a.project}/${a.kind === "payout" ? "payouts" : a.kind === "webhook" ? "webhooks" : "payments"}`}>
                   <span className={`dot tone-${a.kind === "payout" ? "warn" : "bad"}`} aria-hidden />
                   <span className="grow">
                     <span className="strong">{a.note}</span>
@@ -108,6 +108,7 @@ function CheckList({ checks, reviews }: { checks: Checks; reviews: number }) {
     { label: "Payouts waiting for approval", n: checks.payoutsWaiting, href: "#/approvals", tone: "warn" },
     { label: "Projects with failing webhooks", n: checks.webhooksFailing, href: "#/projects", tone: "warn" },
     { label: "Customer reports open", n: checks.reports, href: "#/reports", tone: "warn" },
+    ...(checks.disputes === undefined ? [] : [{ label: "Local payments in dispute", n: checks.disputes, href: "#/disputes", tone: "bad" as const }]),
     { label: "Business reviews waiting", n: reviews, href: "#/businesses", tone: "warn" },
     { label: "Projects paused", n: checks.pausedProjects, href: "#/projects", tone: "warn" },
   ];

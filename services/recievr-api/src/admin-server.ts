@@ -21,6 +21,7 @@ import { EngineError, type RecievrEngine, type Merchant, type Outflows, type Pay
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { decodeCredentialPublicKey } from "@simplewebauthn/server/helpers";
 import type { SignerApprovals, SignerAssertion } from "./adapters.js";
+import { LocalError, type LocalDesk } from "@recievr/local";
 import type { OwnerAuth, OwnerSession, OwnerStore, Refused } from "./owner.js";
 
 export type AdminDeps = {
@@ -52,6 +53,8 @@ export type AdminDeps = {
   revenue?: RevenueService;
   /** Live merchant accounts, for reviewing business details and setting limits on one business (live server only). */
   accounts?: Accounts;
+  /** Paying with local money: the payments a person has to settle. Absent while it's off. */
+  local?: Pick<LocalDesk, "disputes" | "decide" | "askToConfirm">;
 };
 
 /**
@@ -186,6 +189,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
 
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof Denied) return reply.code(403).send({ error: { code: "STEP_UP_REQUIRED", message: err.message } });
+    if (err instanceof LocalError) return reply.code(err.code === "NOT_FOUND" ? 404 : err.code === "INVALID" ? 400 : 409).send({ error: { code: err.code, message: err.message } });
     if (err instanceof EngineError) return reply.code(STATUS[err.code] ?? 400).send({ error: { code: err.code, message: err.message } });
     const e = err as { validation?: unknown; statusCode?: number };
     if (e.validation || (e.statusCode && e.statusCode < 500)) return reply.code(400).send({ error: { code: "INVALID_REQUEST", message: "Check the form and try again." } });
@@ -269,7 +273,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
   });
   app.get("/admin/api/me", async (req) => {
     const s = deps.auth.session(tokenOf(req));
-    return s ? { signedIn: true, mode: s.kind, email: s.email, ...(deps.sandbox ? { testServer: true } : {}) } : { signedIn: false };
+    return s ? { signedIn: true, mode: s.kind, email: s.email, ...(deps.sandbox ? { testServer: true } : {}), ...(deps.local ? { disputes: true } : {}) } : { signedIn: false };
   });
 
   /* ----- a fresh passkey touch, for one sensitive change ----- */
@@ -345,7 +349,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     let open = 0;
     const attention: { project: string; projectName: string; kind: string; id: string; note: string; at: string }[] = [];
     // The general checks, as counts, so an owner can see at a glance what's waiting.
-    const checks = { held: 0, failed: 0, unconfirmed: 0, payoutsWaiting: 0, webhooksFailing: 0, reports: 0, pausedProjects: projects.filter((m) => m.pausedAt).length };
+    const checks = { held: 0, failed: 0, unconfirmed: 0, payoutsWaiting: 0, webhooksFailing: 0, reports: 0, ...(deps.local ? { disputes: 0 } : {}), pausedProjects: projects.filter((m) => m.pausedAt).length };
     const daily = new Map<string, number>();
     const ratings: number[] = [];
     for (let i = 13; i >= 0; i--) daily.set(new Date(now - i * 86_400_000).toISOString().slice(0, 10), 0);
@@ -379,6 +383,11 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     }
     const reports = await deps.engine.openReports(200);
     checks.reports = reports.length;
+    if (deps.local) {
+      const open = await deps.local.disputes();
+      checks.disputes = open.length;
+      if (open.length) attention.push({ project: "", projectName: "Local payments", kind: "dispute", id: open[0]!.order.id, note: `${open.length} local ${open.length === 1 ? "payment needs" : "payments need"} a decision`, at: open[0]!.order.createdAt.toISOString() });
+    }
     if (reports.length) attention.push({ project: reports[0]!.session.merchantId, projectName: reports[0]!.merchantName, kind: "report", id: reports[0]!.report.id, note: `${reports.length} customer ${reports.length === 1 ? "report needs" : "reports need"} a person`, at: new Date(reports[0]!.report.at).toISOString() });
     // Satisfaction over the last 30 days: the share of 4 and 5 ratings, and how many answered.
     const satisfaction = ratings.length ? { score: Math.round((ratings.filter((r) => r >= 4).length / ratings.length) * 100), average: Math.round((ratings.reduce((a, b) => a + b, 0) / ratings.length) * 10) / 10, answers: ratings.length } : null;
@@ -712,6 +721,47 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
       return { ok: true };
     },
   );
+
+  /* ----- local payments a person has to settle ----- */
+  if (deps.local) {
+    const local = deps.local;
+    app.get("/admin/api/disputes", async () => {
+      const shops = new Map((await deps.engine.merchants()).map((m) => [m.id, m.name]));
+      return Promise.all(
+        (await local.disputes()).map(async ({ order: o, partner: p, ...d }) => {
+          const s = await deps.engine.sessionForOwner(o.checkoutId);
+          return json({
+            ...d,
+            id: o.id,
+            kind: o.stage === "sendback" ? "other_account" : o.notice ? "unclear" : "unconfirmed",
+            why: o.why ?? null,
+            openedAt: o.createdAt,
+            shop: s ? { id: s.merchantId, name: shops.get(s.merchantId) ?? "", reference: s.reference } : null,
+            buyer: o.buyer.name,
+            currency: o.currency,
+            amount: o.localAmount,
+            code: o.code,
+            account: o.account,
+            claimedAt: o.claimedAt ?? null,
+            arrived: o.notice ? { amount: o.notice.amount, currency: o.notice.currency, sender: o.notice.sender, text: o.notice.text, at: o.notice.at, source: o.notice.source } : null,
+            partner: p ? { name: p.name, done: p.done, missed: p.missed, lost: p.lost, status: p.status } : null,
+            decision: o.decision ?? null,
+            history: o.history,
+          });
+        }),
+      );
+    });
+    app.post("/admin/api/disputes/:id/decide", { schema: { ...idParams, body: obj({ to: { type: "string", enum: ["shop", "partner", "confirm"] }, why: { type: "string", minLength: 10, maxLength: 600 }, proof: PROOF }, ["to", "why", "proof"]) } }, async (req) => {
+      await stepUp(req);
+      const id = (req.params as { id: string }).id;
+      const b = req.body as { to: "shop" | "partner" | "confirm"; why: string };
+      const by = deps.auth.session(tokenOf(req))?.email ?? "owner";
+      if (b.to === "confirm") await local.askToConfirm(id, by, b.why);
+      else await local.decide(id, b.to, by, b.why);
+      await audit(req, b.to === "confirm" ? "partner asked to confirm a local payment" : `local payment decided: ${b.to === "shop" ? "pay the shop" : "return to the partner"}`, undefined, `${id}: ${b.why}`);
+      return { ok: true };
+    });
+  }
 
   /* ----- payouts the signer holds for a person ----- */
   app.get("/admin/api/approvals", async () => {

@@ -61,6 +61,9 @@ export const encodeLocalConfirm = (key: string, sig: string) => `0x${selector("c
 export const encodeLocalMark = (key: string) => `0x${selector("mark(bytes32)")}${word(key, "order")}`;
 export const encodeLocalRelease = (key: string) => `0x${selector("release(bytes32)")}${word(key, "order")}`;
 
+/** The resolver's decision. Only its group wallet can send this: never the desk, the signer or a server of ours. */
+export const encodeLocalResolve = (key: string, toMerchant: boolean) => `0x${selector("resolve(bytes32,bool)")}${word(key, "order")}${encUint(toMerchant ? 1n : 0n)}`;
+
 export type LocalState = "none" | "reserved" | "marked" | "paid" | "returned";
 const STATES: LocalState[] = ["none", "reserved", "marked", "paid", "returned"];
 export type LocalHeld = { state: LocalState; partner: string; merchant: string; amount: bigint; payBy: number; markedAt: number; ref: string };

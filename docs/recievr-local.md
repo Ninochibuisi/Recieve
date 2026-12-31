@@ -56,6 +56,18 @@ The contract emits the same `Paid` event as the router, so a checkout can recogn
 - **The buyer's name comes from the identity check**, never from what they type.
 - If a crypto address was shown before the customer chose local money and is paid too, the checkout is flagged for a person. It isn't refunded automatically.
 
+## Settling a dispute
+
+In the owner dashboard, under Disputes. Each case shows what was agreed beside what arrived. Every choice takes a passkey and a written reason.
+
+| Choice | When | What happens |
+| --- | --- | --- |
+| Ask the partner to confirm | The full amount was seen arriving and the name isn't clearly someone else's | The partner gets a fresh 30 minutes to sign. The shop is paid, no penalty |
+| Pay the shop | The partner kept the customer's money | The partner also loses the 5% penalty and is paused |
+| Return the dollars | Nothing arrived, or it was sent back | The shop isn't paid |
+
+The last two only record a decision and show the exact call for the resolver's group wallet. **The dashboard can't move the dollars.** Money reported after a dispute opened still counts as evidence.
+
 ## Known limits
 
 - **A customer who pays but never presses "I've sent it"** isn't protected if the partner also stays silent: the dollars go back 11 minutes after the time to pay. The page must make that button impossible to miss and offer help afterwards.
@@ -69,7 +81,7 @@ The contract emits the same `Paid` event as the router, so a checkout can recogn
 1. **Law:** a written answer for each country. Large markets generally want this kind of platform licensed (see the plan). `Country.open` stays false until then.
 2. **Audit** of `RecievrLocal.sol` by an outside firm.
 3. **The signer** (Senfive repository) must offer the calls below. Recievr has no keys of its own.
-4. The checkout screens, partner app, identity check, independent market rates, bank-message connections and dispute screen.
+4. The checkout screens, partner app, identity check, independent market rates and bank-message connections.
 5. In `main.ts`: build the `LocalService`, watch the contract's `Paid` events with a `RouterWatcher`, and call `tick` in the loop.
 
 ### What the signer must do

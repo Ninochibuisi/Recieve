@@ -339,3 +339,17 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 
 .level-row { padding: 14px 0; border-top: 1px solid var(--line); }
 .level-row:first-of-type { border-top: 0; }
+
+/* disputes: what was agreed beside what arrived */
+.versus { display: grid; gap: 10px; }
+@media (min-width: 640px) { .versus { grid-template-columns: 1fr 1fr; } }
+.side { padding: 16px; border-radius: var(--r-md); background: var(--sunken); min-width: 0; overflow-wrap: anywhere; }
+.side.empty-side { display: grid; place-content: center; text-align: center; }
+.side-value { font-size: 24px; font-weight: 600; letter-spacing: -0.02em; margin: 4px 0 2px; }
+.marks { list-style: none; margin: 14px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.choices { display: grid; gap: 10px; border: 0; margin: 0; padding: 0; min-width: 0; }
+.choice { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; border: 1px solid var(--line-strong); border-radius: var(--r-md); cursor: pointer; }
+.choice:has(input:checked) { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+.choice input { margin: 3px 0 0; accent-color: var(--ink); }
+.choice:focus-within { outline: 2px solid var(--ink); outline-offset: 2px; }
+.facts.gap-top { margin-top: 18px; }

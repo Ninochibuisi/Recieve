@@ -47,6 +47,8 @@ export const pt: Record<string, string> = {
   "Paying from a connected wallet isn't available for this checkout right now. Send to an address instead.": "No momento não é possível pagar este pedido com uma carteira conectada. Envie para um endereço.",
   "For a payment this size, add your name and country first.": "Para um pagamento deste valor, informe primeiro seu nome e país.",
   "This network isn't available for payments. Pick another one.": "Esta rede não está disponível para pagamentos. Escolha outra.",
+  "This shop can't take local money right now. Pay another way.": "Esta loja não pode aceitar dinheiro local agora. Pague de outra forma.",
+  "You already have a payment open for this. Finish it first, so you don't pay twice.": "Você já tem um pagamento aberto para isto. Conclua-o primeiro para não pagar duas vezes.",
   "This network isn't available right now. Try another one.": "Esta rede não está disponível agora. Tente outra.",
   "This coin can't be sent to an address on this network yet. Pick a dollar coin such as USDC or USDT instead.": "Esta moeda ainda não pode ser enviada para um endereço nesta rede. Escolha uma moeda em dólar como USDC ou USDT.",
   "This shop doesn't take payments on this network. Pick another one.": "Esta loja não aceita pagamentos nesta rede. Escolha outra.",

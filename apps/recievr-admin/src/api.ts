@@ -58,7 +58,7 @@ export type PeopleStats = {
   reviewsWaiting: number;
   daily: { day: string; people: number; businesses: number }[];
 };
-export type Checks = { held: number; failed: number; unconfirmed: number; payoutsWaiting: number; webhooksFailing: number; reports: number; pausedProjects: number };
+export type Checks = { held: number; failed: number; unconfirmed: number; payoutsWaiting: number; webhooksFailing: number; reports: number; disputes?: number; pausedProjects: number };
 export type Overview = {
   checks: Checks;
   /** Only on the live server, where businesses and people are kept. */
@@ -93,6 +93,33 @@ export type CustomerReport = {
   deposits: { txHash: string; amount: string; depth: number; succeeded: boolean }[];
   earlier: { at: string; outcome: string; resolved: string | null }[];
 };
+export type Dispute = {
+  id: string;
+  /** other_account: paid from someone else's account. unclear: something didn't match. unconfirmed: nothing seen arriving. */
+  kind: "other_account" | "unclear" | "unconfirmed";
+  why: string | null;
+  openedAt: string;
+  shop: { id: string; name: string; reference: string } | null;
+  buyer: string;
+  cents: number;
+  penaltyCents: number;
+  currency: string;
+  amount: string;
+  code: string;
+  account: { method: string; bank: string; number: string; holder: string };
+  claimedAt: string | null;
+  arrived: { amount: string; currency: string; sender: string; text: string; at: string; source: "bank" | "partner" } | null;
+  checks: { amount: boolean; name: "yes" | "no" | "unsure"; code: boolean } | null;
+  partner: { name: string; done: number; missed: number; lost: number; status: string } | null;
+  held: boolean;
+  decideFrom: string | null;
+  canDecide: boolean;
+  returnsAt: string | null;
+  canConfirm: boolean;
+  decision: { at: string; by: string; to: "shop" | "partner"; why: string } | null;
+  call: { chain: string; to: string; data: string } | null;
+  history: { at: string; what: string }[];
+};
 export type Activity = { at: string; action: string; by?: string; project?: string; detail?: string; ip: string };
 export type NewProject = { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: string; symbol: string; address: string };
 
@@ -122,7 +149,7 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Pr
 export type Approver = { name: string; credentialId: string; publicKey: string; rpId: string; origin: string };
 export type HeldPayout = { id: string; reason: string; summary: Record<string, string>; createdAt: string; expiresAt: string; challenge: string };
 export type Approvals = { available: boolean; approvals: HeldPayout[]; credentials: string[]; rpId: string | null };
-export type Me = { signedIn: false } | { signedIn: true; mode: "full" | "recovery"; email: string; testServer?: boolean };
+export type Me = { signedIn: false } | { signedIn: true; mode: "full" | "recovery"; email: string; testServer?: boolean; disputes?: boolean };
 export type Security = { email: string; recoveryEmail: string | null; passkeys: { id: string; name: string; createdAt: string; lastUsedAt: string | null; synced: boolean; approver: Approver | null }[]; recoveryCodesLeft: number; otherOwners: string[]; alerts: boolean };
 
 /* ---------- passkeys ---------- */
@@ -185,6 +212,8 @@ export type DirectoryEntry = {
 };
 
 export const api = {
+  disputes: () => call<Dispute[]>("GET", "/disputes"),
+  decideDispute: (id: string, to: "shop" | "partner" | "confirm", why: string, proof: string) => call<{ ok: true }>("POST", `/disputes/${id}/decide`, { to, why, proof }),
   directory: (q: string) => call<{ results: DirectoryEntry[] }>("GET", `/directory?q=${encodeURIComponent(q)}`),
   suspendPerson: (id: string, suspend: boolean, reason: string | null, proof: string) => call<{ suspended: boolean }>("POST", `/people/${id}/suspend`, { suspend, ...(reason ? { reason } : {}), proof }),
   pauseBusiness: (id: string, paused: boolean, proof: string) => call<{ paused: boolean }>("POST", `/orgs/${id}/pause`, { paused, proof }),

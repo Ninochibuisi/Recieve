@@ -291,3 +291,76 @@ test("kept in Postgres, sealed: the same rules hold, and two servers can't open 
   const raw = JSON.stringify((await pg.query("select * from recievr_local_orders")).rows) + JSON.stringify((await pg.query("select * from recievr_local_partners")).rows);
   for (const x of ["Chibuisi", "Test Bank", "0000000001", who.id]) assert.ok(!raw.includes(x), `${x} is readable`);
 });
+
+test("a person settles it: an unclear name goes back to the partner with no penalty and time to answer", async () => {
+  const t = await town();
+  await t.addPartner(1);
+  const o = await t.start();
+  assert.equal(await t.desk.arrived("p1", t.notice(o, { sender: "C OKORO" })), "person");
+  await t.wait(40 * 60);
+  await t.desk.tick();
+  const [d] = await t.desk.disputes();
+  assert.deepEqual([d!.held, d!.canConfirm, d!.checks!.amount, d!.checks!.name, d!.checks!.code, d!.cents], [true, true, true, "unsure", true, 2000]);
+  t.moods.set("p1", "asleep");
+  await t.desk.askToConfirm(o.id, "ada@example.com", "Called the bank: same person");
+  await t.wait(20 * 60);
+  await t.desk.tick();
+  assert.equal((await t.store.order(o.id))!.stage, "checking", "not straight back to dispute");
+  t.moods.set("p1", "honest");
+  await t.desk.tick();
+  await t.desk.tick();
+  assert.equal((await t.store.order(o.id))!.stage, "paid");
+  assert.equal(await t.bal(SHOP), $(19.8), "no penalty taken");
+  assert.equal((await t.funds(1)).held, 0n);
+  assert.equal((await t.store.partner("p1"))!.lost, 0);
+});
+
+test("a decision moves nothing by itself, waits for the partner's time, and names exactly the call the group approves", async () => {
+  const t = await town();
+  await t.addPartner(1);
+  t.moods.set("p1", "denies");
+  const o = await t.start();
+  await t.desk.iPaid(o.id, o.who.id);
+  await assert.rejects(t.desk.decide(o.id, "shop", "ada@example.com", "too soon to say"), refused("NOT_FOUND"));
+  await t.wait(32 * 60);
+  await t.desk.tick();
+  assert.equal((await t.desk.disputes())[0]!.canConfirm, false, "nothing was seen arriving");
+  await assert.rejects(t.desk.askToConfirm(o.id, "ada@example.com", "no evidence"), refused("INVALID"));
+  await t.desk.decide(o.id, "partner", "ada@example.com", "changed my mind later");
+  await t.desk.decide(o.id, "shop", "ada@example.com", "bank letter shows it arrived");
+  assert.equal(await t.bal(SHOP), 0n);
+  const [d] = await t.desk.disputes();
+  assert.equal(d!.call!.to, t.contract);
+  const { DESK, RESOLVER, STRANGER } = await import("./town.js");
+  for (const who of [DESK, STRANGER]) assert.equal((await t.c.raw(who, t.contract, d!.call!.data as `0x${string}`)).ok, false, "only the group");
+  const done = await t.c.raw(RESOLVER, t.contract, d!.call!.data as `0x${string}`);
+  assert.ok(done.ok, done.error);
+  await t.desk.tick();
+  assert.equal(await t.bal(SHOP), $(20.8));
+  assert.deepEqual(await t.desk.disputes(), []);
+});
+
+test("PEN: a transfer from a stranger can never be waved through as the customer's", async () => {
+  const t = await town();
+  await t.addPartner(1);
+  const o = await t.start();
+  await t.desk.arrived("p1", t.notice(o, { sender: "FATIMA BELLO" }));
+  await t.wait(40 * 60);
+  await t.desk.tick();
+  assert.equal((await t.desk.disputes())[0]!.canConfirm, false);
+  await assert.rejects(t.desk.askToConfirm(o.id, "ada@example.com", "looks fine to me"), refused("NOT_FOUND"));
+});
+
+test("money seen after the dispute opened still counts, and pays the shop with no penalty", async () => {
+  const t = await town();
+  await t.addPartner(1);
+  const o = await t.start();
+  await t.desk.iPaid(o.id, o.who.id);
+  await t.wait(32 * 60);
+  await t.desk.tick();
+  assert.equal((await t.desk.disputes()).length, 1);
+  assert.equal(await t.desk.arrived("p1", t.notice(o)), "paid");
+  await t.desk.tick();
+  assert.equal((await t.store.order(o.id))!.stage, "paid");
+  assert.equal(await t.bal(SHOP), $(19.8));
+});
