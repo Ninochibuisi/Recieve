@@ -1,0 +1,214 @@
+/** Local orders and partners, sealed at rest. Every change to an order is made against the version that was read. */
+import { decode, encode, PLAIN, type Sealer, type SqlClient } from "@recievr/engine";
+import type { Account, Partner } from "./match.js";
+
+/** reserving: waiting to see the dollars locked. waiting: the customer can pay. checking:
+ * they say they have. sendback: paid from someone else's account. dispute: a person decides. letgo: the dollars weren't
+ * locked in time, so the customer has moved on; we still make sure a late lock is undone. */
+export type LocalStage = "reserving" | "waiting" | "checking" | "sendback" | "dispute" | "letgo" | "paid" | "closed";
+const ENDED: LocalStage[] = ["paid", "closed"];
+
+export type BankNotice = { id: string; amount: bigint; currency: string; sender: string; text: string; at: Date; source: "bank" | "partner" };
+export type LocalOrder = {
+  id: string;
+  checkoutId: string;
+  buyer: { id: string; name: string };
+  country: string;
+  currency: string;
+  /** What to send, in the currency's smallest unit. */
+  localAmount: bigint;
+  code: string;
+  partnerId: string;
+  account: Account;
+  key: string;
+  terms: { ref: string; partner: string; merchant: string; amount: bigint; payBy: number; terms: string };
+  reserveSig: string;
+  stage: LocalStage;
+  createdAt: Date;
+  payBy: Date;
+  /** When the customer was first shown where to pay. */
+  shownAt?: Date;
+  claimedAt?: Date;
+  markedAt?: Date;
+  notice?: BankNotice;
+  /** Why a person is needed, in our words. */
+  why?: string;
+  confirmSig?: string;
+  endedAt?: Date;
+  history: { at: Date; what: string }[];
+};
+
+export interface LocalStore {
+  putPartner(p: Partner): Promise<void>;
+  changePartner(id: string, change: (p: Partner) => Partner): Promise<Partner | null>;
+  partner(id: string): Promise<Partner | null>;
+  partnersIn(country: string): Promise<Partner[]>;
+  /** Refused (false) when this checkout or this customer already has an open order. */
+  addOrder(o: LocalOrder): Promise<boolean>;
+  /** Changes an order as it stands, with nothing in between. Return null to leave it alone. */
+  changeOrder(id: string, change: (o: LocalOrder) => LocalOrder | null): Promise<LocalOrder | null>;
+  order(id: string): Promise<LocalOrder | null>;
+  openOrders(limit: number): Promise<LocalOrder[]>;
+  openForPartner(partnerId: string): Promise<LocalOrder[]>;
+  /** A customer's orders since then, newest first. */
+  buyerSince(buyerId: string, since: Date): Promise<LocalOrder[]>;
+  /** Uses a bank notice once, for good. False if it was used before. */
+  useNotice(partnerId: string, noticeId: string, orderId: string): Promise<boolean>;
+}
+
+/** Still needs following. */
+const isOpen = (o: LocalOrder) => !ENDED.includes(o.stage);
+/** Still the customer's one open payment. */
+const isTheirs = (o: LocalOrder) => isOpen(o) && o.stage !== "letgo";
+
+export class MemoryLocalStore implements LocalStore {
+  private readonly partners = new Map<string, string>();
+  private readonly orders = new Map<string, string>();
+  private readonly notices = new Set<string>();
+  private all = () => [...this.orders.values()].map((x) => decode<LocalOrder>(x));
+  async putPartner(p: Partner) {
+    this.partners.set(p.id, encode(p));
+  }
+  async changePartner(id: string, change: (p: Partner) => Partner) {
+    const p = await this.partner(id);
+    if (p) await this.putPartner(change(p));
+    return this.partner(id);
+  }
+  async partner(id: string) {
+    const t = this.partners.get(id);
+    return t ? decode<Partner>(t) : null;
+  }
+  async partnersIn(country: string) {
+    return [...this.partners.values()].map((x) => decode<Partner>(x)).filter((p) => p.country === country);
+  }
+  async addOrder(o: LocalOrder) {
+    if (this.all().some((x) => isTheirs(x) && (x.checkoutId === o.checkoutId || x.buyer.id === o.buyer.id))) return false;
+    this.orders.set(o.id, encode(o));
+    return true;
+  }
+  async changeOrder(id: string, change: (o: LocalOrder) => LocalOrder | null) {
+    const t = this.orders.get(id);
+    if (!t) return null;
+    const next = change(decode<LocalOrder>(t));
+    if (next) this.orders.set(id, encode(next));
+    return next ?? decode<LocalOrder>(t);
+  }
+  async order(id: string) {
+    const t = this.orders.get(id);
+    return t ? decode<LocalOrder>(t) : null;
+  }
+  async openOrders(limit: number) {
+    return this.all().filter(isOpen).slice(0, limit);
+  }
+  async openForPartner(partnerId: string) {
+    return this.all().filter((o) => isOpen(o) && o.partnerId === partnerId);
+  }
+  async buyerSince(buyerId: string, since: Date) {
+    return this.all().filter((o) => o.buyer.id === buyerId && o.createdAt >= since).reverse();
+  }
+  async useNotice(partnerId: string, noticeId: string, _orderId: string) {
+    const k = JSON.stringify([partnerId, noticeId]);
+    if (this.notices.has(k)) return false;
+    this.notices.add(k);
+    return true;
+  }
+}
+
+export const LOCAL_SCHEMA = `
+create table if not exists recievr_local_partners (
+  id text primary key,
+  country text not null,
+  data jsonb not null
+);
+create index if not exists recievr_local_partners_country on recievr_local_partners (country);
+create table if not exists recievr_local_orders (
+  id text primary key,
+  partner_id text not null references recievr_local_partners(id),
+  checkout text not null,
+  buyer text not null,
+  open boolean not null,
+  theirs boolean not null,
+  created_at timestamptz not null,
+  data jsonb not null
+);
+create unique index if not exists recievr_local_one_per_checkout on recievr_local_orders (checkout) where theirs;
+create unique index if not exists recievr_local_one_per_buyer on recievr_local_orders (buyer) where theirs;
+create index if not exists recievr_local_open on recievr_local_orders (created_at) where open;
+create index if not exists recievr_local_by_partner on recievr_local_orders (partner_id) where open;
+create index if not exists recievr_local_by_buyer on recievr_local_orders (buyer, created_at);
+create table if not exists recievr_local_notices (
+  partner_id text not null,
+  notice text not null,
+  order_id text not null,
+  primary key (partner_id, notice)
+)`;
+
+type Row = { id: string; data: string };
+export class SqlLocalStore implements LocalStore {
+  constructor(
+    private readonly db: SqlClient,
+    private readonly sealer: Sealer = PLAIN,
+  ) {}
+  async migrate() {
+    for (const s of LOCAL_SCHEMA.split(";").map((x) => x.trim()).filter(Boolean)) await this.db.query(s);
+  }
+  private seal = (v: unknown, bind: string) => this.sealer.seal(encode(v), bind);
+  private p = (r: Row) => decode<Partner>(this.sealer.open(r.data, `localpartner:${r.id}`));
+  private o = (r: Row) => decode<LocalOrder>(this.sealer.open(r.data, `localorder:${r.id}`));
+  async putPartner(p: Partner) {
+    await this.db.query(`insert into recievr_local_partners (id, country, data) values ($1, $2, $3::jsonb) on conflict (id) do update set country = excluded.country, data = excluded.data`, [p.id, p.country, this.seal(p, `localpartner:${p.id}`)]);
+  }
+  async changePartner(id: string, change: (p: Partner) => Partner) {
+    return this.db.transaction(async (tx) => {
+      const r = (await tx.query<Row>(`select id, data::text as data from recievr_local_partners where id = $1 for update`, [id])).rows[0];
+      if (!r) return null;
+      const next = change(this.p(r));
+      await tx.query(`update recievr_local_partners set country = $2, data = $3::jsonb where id = $1`, [id, next.country, this.seal(next, `localpartner:${id}`)]);
+      return next;
+    });
+  }
+  async partner(id: string) {
+    const r = (await this.db.query<Row>(`select id, data::text as data from recievr_local_partners where id = $1`, [id])).rows[0];
+    return r ? this.p(r) : null;
+  }
+  async partnersIn(country: string) {
+    return (await this.db.query<Row>(`select id, data::text as data from recievr_local_partners where country = $1`, [country])).rows.map(this.p);
+  }
+  async addOrder(o: LocalOrder) {
+    try {
+      await this.db.query(`insert into recievr_local_orders (id, partner_id, checkout, buyer, open, theirs, created_at, data) values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)`, [o.id, o.partnerId, o.checkoutId, this.sealer.tag(o.buyer.id), isOpen(o), isTheirs(o), o.createdAt.toISOString(), this.seal(o, `localorder:${o.id}`)]);
+      return true;
+    } catch (e) {
+      if (/recievr_local_one_per/.test(String(e))) return false;
+      throw e;
+    }
+  }
+  async changeOrder(id: string, change: (o: LocalOrder) => LocalOrder | null) {
+    return this.db.transaction(async (tx) => {
+      const r = (await tx.query<Row>(`select id, data::text as data from recievr_local_orders where id = $1 for update`, [id])).rows[0];
+      if (!r) return null;
+      const now = this.o(r);
+      const next = change(now);
+      if (!next) return now;
+      await tx.query(`update recievr_local_orders set open = $2, theirs = $3, data = $4::jsonb where id = $1`, [id, isOpen(next), isTheirs(next), this.seal(next, `localorder:${id}`)]);
+      return next;
+    });
+  }
+  async order(id: string) {
+    const r = (await this.db.query<Row>(`select id, data::text as data from recievr_local_orders where id = $1`, [id])).rows[0];
+    return r ? this.o(r) : null;
+  }
+  async openOrders(limit: number) {
+    return (await this.db.query<Row>(`select id, data::text as data from recievr_local_orders where open order by created_at limit $1`, [limit])).rows.map(this.o);
+  }
+  async openForPartner(partnerId: string) {
+    return (await this.db.query<Row>(`select id, data::text as data from recievr_local_orders where open and partner_id = $1`, [partnerId])).rows.map(this.o);
+  }
+  async buyerSince(buyerId: string, since: Date) {
+    return (await this.db.query<Row>(`select id, data::text as data from recievr_local_orders where buyer = $1 and created_at >= $2 order by created_at desc`, [this.sealer.tag(buyerId), since.toISOString()])).rows.map(this.o);
+  }
+  async useNotice(partnerId: string, noticeId: string, orderId: string) {
+    const r = await this.db.query(`insert into recievr_local_notices (partner_id, notice, order_id) values ($1, $2, $3) on conflict do nothing`, [partnerId, this.sealer.tag(noticeId), orderId]);
+    return (r.affectedRows ?? r.rowCount ?? 0) === 1;
+  }
+}
