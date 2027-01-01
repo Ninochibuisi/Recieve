@@ -22,7 +22,6 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import { CHAINS, FEE_LEVEL, NATIVE, SAME_COIN_CHAINS, VERIFIED_TOKENS, confirmationsFor, etaSeconds, isCheckoutChain, isSameToken, settlementAsset, take, BoundedMap, clientKeys, type Bucket, type ChainId, type Token } from "@recievr/core";
 import type { LivePrices } from "@recievr/chain";
 import { cardRoutes, type CardService } from "./cards.js";
-import { holdRoutes, type HoldService } from "./hold.js";
 import { CONSENT_LANGUAGES, EngineError, RECEIPT_CONSENT, REPORT_CATEGORIES, SIMULATED_OUTCOMES, refundedCents, type CheckoutView, type ConsentLanguage, type RecievrEngine, type PayoutService, type ReportCategory, type SandboxSimulator, type Session, type SimulatedOutcome } from "@recievr/engine";
 
 export type ServerDeps = {
@@ -74,8 +73,6 @@ export type ServerDeps = {
   local?: LocalService;
   /** Paying by card, in the business's own account with a card provider. */
   cards?: CardService;
-  /** Protected payments. Absent, and nothing sets it yet, its routes don't exist. */
-  hold?: HoldService;
 };
 
 /** What the customer's wallet sends: exact allowances first (never unlimited), then the payment. */
@@ -675,7 +672,6 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   app.get("/v1/checkout", async (req) => {
     const localMoney = await deps.local?.offered(checkoutToken(req));
     const card = await deps.cards?.offered(checkoutToken(req));
-    const protect = await deps.hold?.offered(checkoutToken(req));
     const v = await deps.engine.checkout(checkoutToken(req));
     const allowed = v.merchant.networks;
     const only = v.merchant.onlyCoin ?? {};
@@ -703,7 +699,6 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       ...(localRates ? { localRates } : {}),
       ...(localMoney ? { localMoney } : {}),
       ...(card ? { card } : {}),
-      ...(protect ? { protect } : {}),
       ...(v.merchant.color ? { brandColor: v.merchant.color } : {}),
       ...(v.merchant.logo ? { merchantLogo: `/img/${v.merchant.logo}` } : {}),
       ...(await resume(v)),
@@ -740,7 +735,6 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   if (deps.local) app.register(localRoutes(deps.local, checkoutToken));
   if (deps.cards) app.register(cardRoutes(deps.cards, checkoutToken));
-  if (deps.hold) app.register(holdRoutes(deps.hold, checkoutToken));
 
   /* ----- the customer's voice: reports and a rating ----- */
   app.post(

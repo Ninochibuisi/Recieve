@@ -195,8 +195,6 @@ export type EnginePorts = {
   localHeld?: (sessionId: string) => Promise<boolean>;
   /** Could a card payment for this checkout still go through? While it could, the same holds. Without it, no cards. */
   cardHeld?: (sessionId: string) => Promise<boolean>;
-  /** Is a buyer's wallet in the middle of a protected payment for this checkout? */
-  holdHeld?: (sessionId: string) => Promise<boolean>;
 };
 
 export type EngineConfig = {
@@ -221,8 +219,6 @@ export type EngineConfig = {
   routers: Partial<Record<ChainId, string>>;
   /** The local-payments contract and the one dollar coin it pays in. Unset: paying with local money doesn't exist. */
   local?: { chain: ChainId; address: string; token: string };
-  /** The protected-payments contract, the same way. Unset: it isn't offered. */
-  hold?: { chain: ChainId; address: string; token: string };
   /** Recievr hot wallet per chain (deposit mode sweeps and forwards). */
   hotWallets: Partial<Record<ChainId, string>>;
   feeBps: number;
@@ -571,9 +567,7 @@ const cleanLabel = (x: unknown) => (typeof x === "string" ? x.replace(/[\u0000-\
  * What a business can choose for its checkout: the networks customers may pay on (all when unset), how long a
  * checkout stays open, and an accent colour.
  */
-export type CheckoutSettings = { networks?: ChainId[]; checkoutMinutes?: number; color?: string; customerPaysFee?: boolean; /** Buyers may have their money wait until the order arrives. */ protect?: { sendDays: number; checkDays: number } };
-/** What the contract allows, and what a sale can reasonably take. */
-export const PROTECT_DAYS = { send: [1, 30], check: [2, 30] } as const;
+export type CheckoutSettings = { networks?: ChainId[]; checkoutMinutes?: number; color?: string; customerPaysFee?: boolean };
 
 /**
  * The price to ask when the customer pays Recievr's fee: the smallest amount that still leaves the business its
@@ -663,8 +657,6 @@ export type Session = {
    * there is no fee and nothing to send on. `until` covers the moment before the provider's page exists.
    */
   card?: { until: Date; paid?: CardPaid };
-  /** A protected payment: where its money is, as two providers show it. `until` covers the moment before the wallet is asked. */
-  hold?: { until: Date; facts?: HoldFacts };
   deposits: DepositTransfer[];
   routerEvents: RouterPaidEvent[];
   payment?: { txHash: string; chain: ChainId };
@@ -702,9 +694,6 @@ export type Session = {
   refunds?: Refund[];
 };
 
-export type HoldFacts = { stage: "held" | "sent" | "disputed" | "paid" | "returned"; sendBy: Date; objectBy?: Date; fee?: bigint; paidCents?: number; returnedCents?: number; txHash?: string };
-/** Paid, but still in the contract: not the business's yet. */
-export const isWaiting = (s: Pick<Session, "hold">) => !!s.hold?.facts && s.hold.facts.stage !== "paid" && s.hold.facts.stage !== "returned";
 /** A card payment can be refunded by the business or taken back by the buyer's bank, so this changes after the sale. */
 export type CardPaid = { id: string; provider: string; amountCents: number; refundedCents: number; disputed: boolean; paidAt: Date };
 export type SessionCustomer = { id?: string; email?: string; name?: string };
@@ -1105,12 +1094,6 @@ export class RecievrEngine {
         clean.color = color.toLowerCase();
       }
       if (input.settings.customerPaysFee) clean.customerPaysFee = true;
-      const p = input.settings.protect;
-      if (p) {
-        const fits = (n: number, [min, max]: readonly [number, number]) => Number.isSafeInteger(n) && n >= min && n <= max;
-        if (!fits(p.sendDays, PROTECT_DAYS.send) || !fits(p.checkDays, PROTECT_DAYS.check)) throw new EngineError("INVALID_REQUEST", `give yourself ${PROTECT_DAYS.send.join(" to ")} days to send, and buyers ${PROTECT_DAYS.check.join(" to ")} to check`);
-        clean.protect = { sendDays: p.sendDays, checkDays: p.checkDays };
-      }
       next.settings = clean;
     }
     if (input.useCase !== undefined) {
@@ -2004,7 +1987,7 @@ export class RecievrEngine {
     const by = new Map(months.map((x) => [x.month, x]));
     const payers = new Map<string, number>();
     for (const s of all) {
-      if (!DONE_STATES.has(s.state) || isWaiting(s)) continue; // Waiting in the contract isn't income yet.
+      if (!DONE_STATES.has(s.state)) continue;
       const at = s.history.find((h) => DONE_STATES.has(h.state))?.at;
       const row = at && by.get(new Date(at).toISOString().slice(0, 7));
       if (!row) continue;
@@ -2771,7 +2754,7 @@ export class RecievrEngine {
 
   /** Another way of paying is under way, so nothing else may be paid and the checkout can't run out. */
   private async holds(s: Session, now: Date): Promise<boolean> {
-    return (await this.localHolds(s, now)) || (!!s.card && (now < s.card.until || !!(await this.ports.cardHeld?.(s.id)))) || (!!s.hold && !s.hold.facts && (now < s.hold.until || !!(await this.ports.holdHeld?.(s.id))));
+    return (await this.localHolds(s, now)) || (!!s.card && (now < s.card.until || !!(await this.ports.cardHeld?.(s.id))));
   }
 
   /* ---------- paying by card ---------- */
@@ -2788,7 +2771,7 @@ export class RecievrEngine {
       if (mine) return false;
       if (now >= s.expiresAt) throw new EngineError("SESSION_CLOSED", "this checkout has expired");
       if (s.deposits.length > 0 || s.routerEvents.length > 0) throw new EngineError("SESSION_CLOSED", "a payment has already been seen for this checkout");
-      if (await this.holds(s, now)) throw new EngineError("SESSION_CLOSED", "You already have a payment open for this. Finish it first, so you don't pay twice.");
+      if (await this.localHolds(s, now)) throw new EngineError("SESSION_CLOSED", "You already have a payment open for this. Finish it first, so you don't pay twice.");
       if (this.cfg.payerDetailsCents > 0 && s.amountCents >= this.cfg.payerDetailsCents && !s.payer) throw new EngineError("QUOTE_REFUSED", "For a payment this size, add your name and country first.");
       s.card = { until: new Date(now.getTime() + 60_000) };
     });
@@ -2835,85 +2818,25 @@ export class RecievrEngine {
     });
   }
 
-  /* ---------- protected payments ---------- */
-
-  /** What a protected payment of this checkout would be, or null where it can't be one. Changes nothing. */
-  async holdOffer(clientToken: string): Promise<{ sessionId: string; sendDays: number; checkDays: number; chain: ChainId; token: string } | null> {
-    const s = (await this.store.getSession(await this.sessionIdByToken(clientToken)))?.value;
-    const at = this.cfg.hold;
-    const m = s && at ? await this.store.getMerchant(s.merchantId) : null;
-    const p = m?.settings?.protect;
-    if (!s || !at || !m || !p || (s.state !== "open" && s.state !== "awaiting_payment") || !this.networksFor(m, this.ports.clock.now()).includes(at.chain)) return null;
-    return { sessionId: s.id, ...p, chain: at.chain, token: at.token };
-  }
-
-  /** Keeps this checkout for a protected payment while the buyer's wallet is asked. The same wallet may ask again. */
-  async beginHold(clientToken: string): Promise<{ sessionId: string; merchantId: string; shop: string; reference: string; ref: string; merchant: string; units: bigint; amountCents: number; sendDays: number; checkDays: number }> {
-    const offer = await this.holdOffer(clientToken);
-    if (!offer) throw new EngineError("QUOTE_REFUSED", "This shop can't take protected payments right now. Pay another way.");
-    const { s, version, merchant, units } = await this.localReady(offer.sessionId, this.cfg.hold, (s) => !!s.hold);
-    const now = this.ports.clock.now();
-    s.hold = { until: new Date(now.getTime() + 60_000) };
-    try {
-      await this.store.saveSession(s, version, []);
-    } catch (err) {
-      if (err instanceof ConflictError) throw new EngineError("BUSY", "this checkout just changed; try again");
-      throw err;
-    }
-    const m = (await this.store.getMerchant(s.merchantId)) as Merchant;
-    return { sessionId: s.id, merchantId: m.id, shop: m.name, reference: s.reference, ref: s.ref, merchant, units, amountCents: s.amountCents, sendDays: offer.sendDays, checkDays: offer.checkDays };
-  }
-
-  /** Where the money is now. Saying the same thing twice changes nothing. */
-  async holdSeen(sessionId: string, facts: HoldFacts): Promise<void> {
-    await this.mutate(sessionId, (s) => {
-      const was = s.hold?.facts?.stage;
-      if (was === facts.stage) return false;
-      const mode = "protected";
-      if (!was) {
-        if (s.state === "open") this.apply(s, "quote_issued");
-        if (s.card?.paid || s.deposits.length || s.routerEvents.length || !canTransition(s.state, "payment_confirmed")) {
-          const mark = `protected_${s.ref.slice(2, 14)}`;
-          if (s.duplicates.includes(mark)) return false;
-          s.duplicates.push(mark);
-          noteOnce(s, "also paid as a protected payment: don't send it twice, and the money goes back by itself");
-          this.emit(s, "checkout.session.refund_due", { mode, reason: "duplicate_payment" });
-          return;
-        }
-        delete s.quote;
-        delete s.progress;
-        this.apply(s, "payment_confirmed");
-        this.emit(s, "checkout.session.protected", { mode, send_by: facts.sendBy.toISOString() });
-      }
-      s.hold = { until: s.hold?.until ?? this.ports.clock.now(), facts };
-      if (facts.stage === "disputed") this.emit(s, "checkout.session.disputed", { mode });
-      if (facts.stage === "returned" && this.apply(s, "refund_confirmed")) this.emit(s, "checkout.session.refunded", { mode, refunded_cents: facts.returnedCents, tx_hash: facts.txHash });
-      if (facts.stage === "paid") {
-        if (facts.txHash) s.payment = { txHash: facts.txHash, chain: (this.cfg.hold as { chain: ChainId }).chain };
-        if (this.apply(s, "settled_direct")) this.emit(s, "checkout.session.completed", { mode, tx_hash: facts.txHash, ...(facts.returnedCents ? { refunded_cents: facts.returnedCents } : {}) });
-      }
-    });
-  }
-
   /** What a payment partner must lock for this checkout. Looking changes nothing. */
   async localTerms(clientToken: string): Promise<{ sessionId: string; merchant: string; units: bigint }> {
     const { s, merchant, units } = await this.localReady(await this.sessionIdByToken(clientToken));
     return { sessionId: s.id, merchant, units };
   }
 
-  /** `mine`: this same way of paying may begin again over itself. */
-  private async localReady(id: string, local = this.cfg.local, mine: (s: Session) => boolean = () => false): Promise<{ s: Session; version: number; merchant: string; units: bigint; address: string }> {
+  private async localReady(id: string): Promise<{ s: Session; version: number; merchant: string; units: bigint; address: string }> {
     this.limit(`quote:${id}`, LIMITS.quote);
+    const local = this.cfg.local;
     const st = await this.store.getSession(id);
     if (!local || !st) throw new EngineError("NOT_FOUND", "not found");
     const s = st.value;
     const now = this.ports.clock.now();
     if ((s.state !== "open" && s.state !== "awaiting_payment") || now >= s.expiresAt) throw new EngineError("SESSION_CLOSED", "this checkout can no longer be paid this way");
     if (s.deposits.length > 0 || s.routerEvents.length > 0) throw new EngineError("SESSION_CLOSED", "a payment has already been seen for this checkout");
-    if (!mine(s) && (await this.holds(s, now))) throw new EngineError("SESSION_CLOSED", "You already have a payment open for this. Finish it first, so you don't pay twice.");
+    if (await this.holds(s, now)) throw new EngineError("SESSION_CLOSED", "You already have a payment open for this. Finish it first, so you don't pay twice.");
     if (this.cfg.payerDetailsCents > 0 && s.amountCents >= this.cfg.payerDetailsCents && !s.payer) throw new EngineError("QUOTE_REFUSED", "For a payment this size, add your name and country first.");
     const m = (await this.store.getMerchant(s.merchantId)) as Merchant;
-    const refused = new EngineError("QUOTE_REFUSED", local === this.cfg.hold ? "This shop can't take protected payments right now. Pay another way." : "This shop can't take local money right now. Pay another way.");
+    const refused = new EngineError("QUOTE_REFUSED", "This shop can't take local money right now. Pay another way.");
     if (!this.networksFor(m, now).includes(local.chain)) throw refused;
     this.aim(s, m, local.chain, now);
     const payout = s.away?.payout ?? m.settlement;
@@ -4196,12 +4119,12 @@ function countedAmount(s: Session, q: SessionQuote, r: DepositEvaluation): bigin
 
 /** Cents refunded so far; with `waiting`, refunds not yet sent count too. */
 /** What can still go back: everything the customer really paid, so an overpayment can be returned too. */
-export const refundableCents = (s: Pick<Session, "refunds" | "amountCents" | "receivedCents" | "card" | "hold">): number => s.card?.paid ? 0 : Math.max(s.amountCents, s.receivedCents ?? 0) - refundedCents(s, true);
+export const refundableCents = (s: Pick<Session, "refunds" | "amountCents" | "receivedCents" | "card">): number => s.card?.paid ? 0 : Math.max(s.amountCents, s.receivedCents ?? 0) - refundedCents(s, true);
 /** How long a buyer's delivery details are kept after they paid. */
 export const DELIVERY_DAYS = 90;
 
-export function refundedCents(s: Pick<Session, "refunds" | "card" | "hold">, waiting: boolean): number {
-  return (s.card?.paid?.refundedCents ?? 0) + (s.hold?.facts?.returnedCents ?? 0) + (s.refunds ?? []).filter((r) => r.status === "confirmed" || (waiting && (r.status === "waiting" || r.status === "asking"))).reduce((a, r) => a + r.amountCents, 0);
+export function refundedCents(s: Pick<Session, "refunds" | "card">, waiting: boolean): number {
+  return (s.card?.paid?.refundedCents ?? 0) + (s.refunds ?? []).filter((r) => r.status === "confirmed" || (waiting && (r.status === "waiting" || r.status === "asking"))).reduce((a, r) => a + r.amountCents, 0);
 }
 
 /** Settlement coins are dollar stablecoins: one cent is 10^(decimals-2) units. */
@@ -4239,7 +4162,6 @@ export const SUBSCRIBABLE_EVENTS: readonly WebhookEventType[] = [
   "checkout.session.held",
   "checkout.session.refund_due",
   "checkout.session.disputed",
-  "checkout.session.protected",
   "checkout.session.issue_reported",
   "payout.settled",
   "payout.sent",
@@ -4284,8 +4206,6 @@ function sampleData(type: WebhookEventType): Record<string, unknown> {
       return { ...session, reason: "screening" };
     case "checkout.session.refund_due":
       return { ...session, tx_hash: tx, reason: "duplicate_payment" };
-    case "checkout.session.protected":
-      return { ...session, mode: "protected", send_by: new Date(7 * 86_400_000).toISOString() };
     case "checkout.session.disputed":
       return { ...session, mode: "card", card_payment: "sample_card_0001" };
     case "checkout.session.refunded":

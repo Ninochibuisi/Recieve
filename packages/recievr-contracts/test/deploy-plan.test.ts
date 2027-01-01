@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { JsonRpc } from "@recievr/chain";
-import { checkEscrowPlan, checkPlan, type EscrowPlan, type Plan } from "../scripts/deploy-plan.js";
+import { checkPlan, type Plan } from "../scripts/deploy-plan.js";
 
 const SAFE = "0x976EA74026E726554dB657fA54763abd0C3a0aa9";
 const RELAYER = "0x14dC79964da2C08b23698B3D3cc7Ca32193d9955";
@@ -37,23 +37,4 @@ test("the plan is refused when the treasury is one key, the network is wrong, or
   assert.match((await checkPlan(plan({ feeds: [{ token: USDC, feed: FEED, maxAge: 86_400, maxBelowBps: 500 }] }), node())).problems.join(), /maxBelowBps must be 1 to 200/);
   assert.match((await checkPlan(plan({ treasury: SAFE.toLowerCase() }), node())).problems.join(), /not a checksummed address/);
   assert.match((await checkPlan(plan({ feeds: [{ token: "0x0000000000000000000000000000000000000001", feed: FEED, maxAge: 60, maxBelowBps: 50 }] }), node())).problems.join(), /not a verified token/);
-});
-
-test("the contracts that keep money waiting can't be deployed with one key deciding disputes", async () => {
-  const DESK = "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65";
-  const GROUP = "0xa0Ee7A142d267C1f36714E4a8F75612F20a79720";
-  for (const kind of ["hold", "local"] as const) {
-    const plan = (over: Partial<EscrowPlan> = {}): EscrowPlan => ({ kind, chain: "arbitrum", token: USDC, treasury: SAFE, desk: DESK, resolver: GROUP, ...over });
-    const at = node({ contracts: [SAFE, GROUP, USDC] });
-    const good = await checkEscrowPlan(plan(), at);
-    assert.deepEqual(good.problems, []);
-    for (const a of [USDC, SAFE, DESK, GROUP]) assert.ok(good.contract!.toLowerCase().includes(a.slice(2).toLowerCase()));
-    assert.match((await checkEscrowPlan(plan(), node({ contracts: [SAFE, USDC] }))).problems.join(), /resolver is a plain address/);
-    assert.match((await checkEscrowPlan(plan({ resolver: DESK }), at)).problems.join(), /resolver is a plain address.*must all be different/);
-    assert.match((await checkEscrowPlan(plan({ resolver: SAFE }), at)).problems.join(), /must all be different/);
-    assert.match((await checkEscrowPlan(plan({ desk: GROUP }), at)).problems.join(), /desk must be the signer's/);
-    assert.match((await checkEscrowPlan(plan({ token: WETH }), at)).problems.join(), /isn't a dollar coin/);
-    assert.match((await checkEscrowPlan(plan(), node({ chainId: 1, contracts: [SAFE, GROUP] }))).problems.join(), /network 1, not arbitrum/);
-    assert.equal((await checkEscrowPlan(plan({ resolver: GROUP.toLowerCase() }), at)).contract, undefined);
-  }
 });

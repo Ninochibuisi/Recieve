@@ -2,7 +2,6 @@
  * Payments across every project, and one payment's full record: what was asked, what arrived on the
  * network and when, what was sent on to the business, and every update sent to its server.
  */
-import { Protected } from "./protected";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, ApiError, cancelled, type CardMoney, type OrgRef, type PaymentRecord, type PaymentRow, type Project, type RefundRow, type Tx } from "./api";
 import { peek, useKept } from "./cache";
@@ -14,9 +13,9 @@ const DAY = 86_400_000;
 
 const FILTERS = {
   all: { label: "All", states: null },
-  paid: { label: "Paid", states: ["paid", "converting", "forwarding", "settled", "protected_send", "protected_sent"] },
+  paid: { label: "Paid", states: ["paid", "converting", "forwarding", "settled"] },
   waiting: { label: "Waiting", states: ["open", "awaiting_payment", "confirming"] },
-  attention: { label: "Needs a look", states: ["underpaid", "held", "failed", "protected_send", "disputed"] },
+  attention: { label: "Needs a look", states: ["underpaid", "held", "failed"] },
   closed: { label: "Expired or refunded", states: ["expired", "refunded"] },
 } as const;
 type Filter = keyof typeof FILTERS;
@@ -206,7 +205,6 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
       {!p && !error ? <div className="panel"><PayGhosts n={4} /></div> : null}
       {p ? (
         <>
-          {p.hold ? <Protected org={org.id} project={project} id={p.id} hold={p.hold} onChange={load} /> : null}
           {p.delivery ? (
             <div className="panel stack-sm">
               <div className="row between">
@@ -254,7 +252,7 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
               ) : null}
               <div>
                 <dt>Paid with</dt>
-                <dd>{p.hold ? "Their wallet, protected" : p.card ? `Card, through ${p.card.provider}` : p.coin ? `${p.coin.symbol} on ${p.coin.chainName}` : "Not chosen yet"}</dd>
+                <dd>{p.card ? `Card, through ${p.card.provider}` : p.coin ? `${p.coin.symbol} on ${p.coin.chainName}` : "Not chosen yet"}</dd>
               </div>
               {p.quotedAmount ? (
                 <div>
@@ -327,7 +325,7 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
           {p.card ? <CardMoneyPanel card={p.card} /> : null}
           {p.paidTwiceByCard ? <p className="notice tone-warn">The customer also paid this by card. Refund that one in your card account.</p> : null}
 
-          {p.card || p.hold ? null : <div className="panel">
+          {p.card ? null : <div className="panel">
             <h2 className="h2">On the network</h2>
             {p.deposits.length + p.walletPayments.length + p.sentToYou.length + p.sentPending.length === 0 ? (
               <p className="empty-line">Nothing on the network yet.</p>
@@ -400,7 +398,7 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
             ) : null}
           </div>}
 
-          {p.card || p.state === "refunded" ? null : p.state === "settled" || p.refunds.length ? <Refunds org={org} project={project} p={p} onChange={load} /> : null}
+          {p.card ? null : p.state === "settled" || p.refunds.length ? <Refunds org={org} project={project} p={p} onChange={load} /> : null}
 
           <div className="grid2">
             <div className="panel">

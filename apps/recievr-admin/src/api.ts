@@ -120,8 +120,6 @@ export type Dispute = {
   call: { chain: string; to: string; data: string } | null;
   history: { at: string; what: string }[];
 };
-/** A protected payment its buyer says is wrong. */
-export type HeldOrder = { id: string; amountCents: number; shop: { id: string; name: string; reference: string }; tracking: string | null; notes: { from: "buyer" | "shop"; text: string; at: string }[]; openedAt: string; decideFrom: string; returnsAt: string; canDecide: boolean; decision: { by: string; why: string; toShopBps: number; at: string } | null; call?: { chain: string; to: string; data: string } };
 export type Activity = { at: string; action: string; by?: string; project?: string; detail?: string; ip: string };
 export type NewProject = { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: string; symbol: string; address: string };
 
@@ -227,9 +225,7 @@ export const api = {
   addPartner: (p: NewPartner, proof: string) => call<{ id: string; key: string }>("POST", "/partners", { ...p, checked: true, proof }),
   changePartner: (id: string, change: { status?: Partner["status"]; limitCents?: number | null }, proof: string) => call<{ ok: true }>("POST", `/partners/${id}/change`, { ...change, proof }),
   partnerKey: (id: string, proof: string) => call<{ key: string }>("POST", `/partners/${id}/key`, { proof }),
-  disputes: () => call<Dispute[]>("GET", "/disputes").catch((e: unknown) => (e instanceof ApiError && e.status === 404 ? [] : Promise.reject(e))),
-  heldOrders: () => call<HeldOrder[]>("GET", "/holds"),
-  decideHeld: (id: string, toShopBps: number, why: string, proof: string) => call<{ ok: true }>("POST", `/holds/${id}/decide`, { toShopBps, why, proof }),
+  disputes: () => call<Dispute[]>("GET", "/disputes"),
   decideDispute: (id: string, to: "shop" | "partner" | "confirm", why: string, proof: string) => call<{ ok: true }>("POST", `/disputes/${id}/decide`, { to, why, proof }),
   directory: (q: string) => call<{ results: DirectoryEntry[] }>("GET", `/directory?q=${encodeURIComponent(q)}`),
   suspendPerson: (id: string, suspend: boolean, reason: string | null, proof: string) => call<{ suspended: boolean }>("POST", `/people/${id}/suspend`, { suspend, ...(reason ? { reason } : {}), proof }),

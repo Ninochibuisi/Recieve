@@ -388,8 +388,7 @@ Every checkout event's `data` carries `session_id`, `reference` and `amount_cent
 | `checkout.session.expired` | Nothing arrived in time | |
 | `checkout.session.held` | The payer was flagged; a person must look | |
 | `checkout.session.refund_due` | A second payment arrived for a completed checkout | |
-| `checkout.session.disputed` | A card payment the buyer's bank is taking back (`mode: "card"`), or a protected payment the buyer says is wrong (`mode: "protected"`) | `card_payment` |
-| `checkout.session.protected` | Paid and waiting for the buyer. **Send the order now**; `completed` follows when the money is yours, or `refunded` if it went back | `send_by` |
+| `checkout.session.disputed` | A card payment the buyer's bank is taking back | `mode: "card"`, `card_payment` |
 | `checkout.session.issue_reported` | The customer reported a problem on the checkout page | |
 | `payout.settled` | Your share of a payment reached your wallet | `amount`, `fee`, `tx_hash`, and `batch_id`, `batch_size`, `batch_amount` or `direct: true`. A Bitcoin payment is paid out in Bitcoin, with `amount` in satoshis and `network_fee` |
 | `payout.sent`, `payout.failed` | A payout you created was sent or failed | |

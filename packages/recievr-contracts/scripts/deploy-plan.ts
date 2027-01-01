@@ -25,7 +25,7 @@ import { isContract, JsonRpc } from "@recievr/chain";
 import { encodeDeployData, getAddress, isAddress, type Abi } from "viem";
 
 type Art = { abi: Abi; bytecode: `0x${string}` };
-const arts = JSON.parse(readFileSync(new URL("../src/artifacts.json", import.meta.url), "utf8")) as Record<"RecievrRouter" | "RecievrForwarderFactory" | "RecievrHold" | "RecievrLocal", Art> & { compiler: string };
+const arts = JSON.parse(readFileSync(new URL("../src/artifacts.json", import.meta.url), "utf8")) as Record<"RecievrRouter" | "RecievrForwarderFactory", Art> & { compiler: string };
 
 export type Plan = {
   chain: ChainId;
@@ -40,32 +40,6 @@ export type Plan = {
 const ZERO = "0x0000000000000000000000000000000000000000";
 /** A checksummed address, so a typo is caught: all-lowercase is refused too. */
 const checked = (v: string) => typeof v === "string" && isAddress(v, { strict: false }) && (v === ZERO || getAddress(v) === v);
-
-export type EscrowPlan = { kind: "hold" | "local"; chain: ChainId; token: string; treasury: string; desk: string; resolver: string };
-
-/**
- * The two contracts that keep money waiting: protected and local payments. Whoever decides disputes must be a group
- * approval and never the desk, or one stolen key could settle them all.
- */
-export async function checkEscrowPlan(plan: EscrowPlan, rpc: JsonRpc): Promise<{ problems: string[]; contract?: `0x${string}` }> {
-  const problems: string[] = [];
-  const c = CHAINS[plan.chain];
-  if (!c || c.family !== "evm") return { problems: [`"${plan.chain}" isn't an EVM network Recievr supports`] };
-  const roles = { token: plan.token, treasury: plan.treasury, desk: plan.desk, resolver: plan.resolver };
-  for (const [k, v] of Object.entries(roles)) if (!checked(v) || v === ZERO) problems.push(`${k} is not a checksummed address: ${v}`);
-  if (problems.length) return { problems };
-  const chainId = Number(await rpc.call<string>("eth_chainId", []));
-  if (chainId !== c.evmChainId) problems.push(`the RPC is on network ${chainId}, not ${plan.chain} (${c.evmChainId})`);
-  const coin = findVerified(plan.chain, plan.token);
-  if (coin?.class !== "usd-stable") problems.push("the token isn't a dollar coin in the catalog for that network");
-  if (!(await isContract(rpc, plan.resolver))) problems.push("the resolver is a plain address: use a group approval, so no single lost or stolen key can decide disputes");
-  if (!(await isContract(rpc, plan.treasury))) problems.push("the treasury is a plain address: use a multisig contract, so no single lost or stolen key loses the fees");
-  if (await isContract(rpc, plan.desk)) problems.push("the desk must be the signer's desk key's own address, not a contract");
-  if (new Set([plan.desk, plan.resolver, plan.treasury].map((a) => a.toLowerCase())).size < 3) problems.push("the desk, the resolver and the treasury must all be different");
-  if (problems.length) return { problems };
-  const art = plan.kind === "hold" ? arts.RecievrHold : arts.RecievrLocal;
-  return { problems, contract: encodeDeployData({ abi: art.abi, bytecode: art.bytecode, args: [plan.token, plan.treasury, plan.desk, plan.resolver].map((a) => getAddress(a)) }) };
-}
 
 /** Checks a plan; returns the problems in plain words (none means it may be deployed) and the deployment data. */
 export async function checkPlan(plan: Plan, rpc: JsonRpc): Promise<{ problems: string[]; router?: `0x${string}`; factory?: `0x${string}` }> {
@@ -112,17 +86,7 @@ async function main(argv: string[]) {
     console.error("usage: deploy-plan <plan.json> --rpc <https url>");
     return 2;
   }
-  const read = JSON.parse(readFileSync(file, "utf8")) as Plan | EscrowPlan;
-  if ("kind" in read) {
-    const e = await checkEscrowPlan(read, new JsonRpc([url]));
-    if (e.problems.length) {
-      console.error(`Not ready to deploy on ${read.chain}:\n - ${e.problems.join("\n - ")}`);
-      return 1;
-    }
-    console.log(`Ready to deploy on ${read.chain}, compiled with ${arts.compiler}. Send it as a contract creation (no 'to') from your own wallet:\n${e.contract}`);
-    return 0;
-  }
-  const plan = read;
+  const plan = JSON.parse(readFileSync(file, "utf8")) as Plan;
   const r = await checkPlan(plan, new JsonRpc([url]));
   if (r.problems.length) {
     console.error(`Not ready to deploy on ${plan.chain}:\n - ${r.problems.join("\n - ")}`);

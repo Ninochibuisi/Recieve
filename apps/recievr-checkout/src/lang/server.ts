@@ -92,13 +92,4 @@ export const FROM_SERVER = [
   "This is already paid.",
   "Your card payment is starting. Try again in a moment.",
   "Your card payment is still open. Finish it or cancel it on the card page first, so you can't pay twice.",
-  "This is too large to protect. Pay another way.",
-  "This wallet can't be used here.",
-  "You have problems waiting to be settled. Settle one before protecting another payment.",
-  "You have a lot waiting already. Say what has arrived before protecting another payment.",
-  "The shop hasn't sent it yet. If it never does, you get everything back.",
-  "The time to object has ended.",
-  "Write up to 1,000 characters.",
-  "That's as many messages as one payment can have.",
-  "This shop can't take protected payments right now. Pay another way.",
 ] as const;

@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { api, ApiError, type Dispute } from "../api";
-import { GroupCall, HeldCase } from "./held";
-import { Loading, ago, Button, Dialog, Empty, Field, money, useLoad, useStepUp, useToast, when } from "../ui";
+import { Loading, Address, ago, Button, CopyButton, Dialog, Empty, Field, money, useLoad, useStepUp, useToast, when } from "../ui";
 
 /** Local money from its smallest unit, with as many decimals as that currency has. */
 function local(amount: string, currency: string): string {
@@ -20,24 +19,21 @@ const TITLE: Record<Dispute["kind"], string> = {
 /** Local payments a person has to settle. Bank messages are shown as plain text, never as markup. */
 export function Disputes() {
   const { data, error, reload } = useLoad(() => api.disputes());
-  const held = useLoad(() => api.heldOrders());
   const [deciding, setDeciding] = useState<Dispute | null>(null);
   if (error) return <div className="notice tone-bad">{error}</div>;
-  if (!data || !held.data) return held.error ? <div className="notice tone-bad">{held.error}</div> : <Loading />;
+  if (!data) return <Loading />;
   return (
     <div className="page narrow">
       <header className="page-head">
         <div>
+          <p className="eyebrow">Local payments</p>
           <h1 className="h1">Disputes</h1>
           <p className="muted">The dollars stay locked until someone decides.</p>
         </div>
       </header>
-      {!data.length && !held.data.length ? <Empty title="Nothing to settle">Nothing to settle.</Empty> : null}
+      {!data.length ? <Empty title="Nothing to settle">Nothing to settle.</Empty> : null}
       {data.map((d) => (
         <Case key={d.id} d={d} onDecide={() => setDeciding(d)} />
-      ))}
-      {held.data.map((h) => (
-        <HeldCase key={h.id} h={h} reload={held.reload} />
       ))}
       {deciding ? <Decide d={deciding} onClose={() => setDeciding(null)} reload={reload} /> : null}
     </div>
@@ -122,7 +118,20 @@ function Case({ d, onDecide }: { d: Dispute; onDecide: () => void }) {
         </ul>
       </details>
       {d.decision && d.call ? (
-        <GroupCall what={d.decision.to === "shop" ? "pay the shop" : "return the dollars to the partner"} call={d.call} />
+        <div className="notice tone-warn gap-top">
+          <p className="strong">
+            Decided: {d.decision.to === "shop" ? "pay the shop" : "return the dollars to the partner"}. Nothing has moved yet.
+          </p>
+          <p className="small">Now approve it in the group wallet. Send no money with it.</p>
+          <p className="label gap-top">Contract, on {d.call.chain}</p>
+          <Address value={d.call.to} />
+          <p className="label gap-top">Data</p>
+          <p className="mono small break">{d.call.data}</p>
+          <div className="row gap-top">
+            <CopyButton value={d.call.to} label="Copy contract" />
+            <CopyButton value={d.call.data} label="Copy data" />
+          </div>
+        </div>
       ) : null}
       <div className="row end gap-top">
         {waiting ? <span className="muted small grow">The partner can still answer until {when(d.decideFrom as string)}</span> : null}

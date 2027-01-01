@@ -135,13 +135,3 @@ export function useWalletConnection() {
   useEffect(() => () => cleanup.current?.(), []);
   return { state, connect, disconnect, setState };
 }
-
-/** The wallet that paid, asked for again later: the one last used here, on the account that has the payment. */
-export async function findAccount(wallets: DiscoveredWallet[], account: string): Promise<{ provider: Eip1193Provider; account: string } | null> {
-  const last = lastWallet();
-  const w = wallets.find((x) => x.info.rdns === last) ?? wallets[0];
-  if (!w) return null;
-  const all = (await w.provider.request({ method: "eth_requestAccounts" })) as string[];
-  const mine = all.find((a) => a.toLowerCase() === account.toLowerCase()) ?? all[0];
-  return mine ? { provider: w.provider, account: mine } : null;
-}

@@ -726,16 +726,3 @@ h1.masthead-title { margin: 0; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 .hero-sub + .to { margin-top: 20px; }
 .net-name { flex-wrap: wrap; gap: 2px 8px; }
-
-/* Money that waits for the order. */
-.protect { display: grid; gap: 4px; margin: 0; border: 0; }
-.protect-row { display: flex; align-items: center; gap: 14px; min-height: 64px; padding: 8px 4px; cursor: pointer; }
-.protect-row + .protect-row { border-top: 1px solid var(--border); }
-.protect-row input { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--text-1); }
-.protect-more { display: grid; gap: 16px; padding: 12px 4px 8px; border-top: 1px solid var(--border); }
-.protect-facts { display: grid; gap: 8px; margin: 0; padding: 0 0 0 20px; font-size: 15px; line-height: 1.45; color: var(--text-2); text-wrap: pretty; }
-.hold-head { display: grid; gap: 8px; padding: 4px 6px; }
-.hold-head .title, .hold-head .hero-sub { margin: 0; text-align: left; }
-.hold-talk, .hold-talk form { display: grid; gap: 14px; }
-.hold-notes { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
-.hold-notes p { margin: 4px 0 0; line-height: 1.45; overflow-wrap: anywhere; white-space: pre-wrap; }

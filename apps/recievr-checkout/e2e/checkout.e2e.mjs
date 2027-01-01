@@ -506,49 +506,6 @@ try {
     assert.equal(await p.getByText("Amount due").count(), 0);
   });
 
-  const waits = async (how) => {
-    const p = await newPage({ viewport: { width: 390, height: 844 } });
-    await p.goto(`${B}/?session=sess_demo0000hold&hold=${how}&lang=en`);
-    return p;
-  };
-  await step("pay when it arrives: what it means is said first, an email is needed, then the money waits", async () => {
-    const p = await waits("offer");
-    await p.getByRole("button", { name: /^USDC,/ }).click();
-    await p.getByRole("button", { name: /Arbitrum/ }).first().click();
-    await p.getByText("Pay when it arrives").click();
-    await p.getByText("Northwind Audio has 5 days to send it, or you get everything back.").waitFor();
-    await p.getByRole("button", { name: /Demo wallet/ }).click();
-    const sw = p.getByRole("button", { name: /^Switch to/ });
-    if (await sw.waitFor({ timeout: 2_000 }).then(() => true, () => false)) await sw.click();
-    const pay = p.getByRole("button", { name: "Confirm and pay" });
-    await p.getByText(/^You have /).waitFor();
-    assert.ok(await pay.isDisabled(), "not without a way to reach them");
-    await p.getByLabel("Your email, so you can come back").fill("sam@example.com");
-    await usable(p, "protected, the choice");
-    if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/hold-1.png`, fullPage: true });
-    await pay.click();
-    await p.getByRole("heading", { name: "Waiting for Northwind Audio to send it" }).waitFor();
-    assert.equal(await p.getByRole("button", { name: "Something's wrong" }).count(), 0, "nothing to object to before it's sent");
-    await usable(p, "protected, waiting to be sent");
-  });
-  await step("on its way: one tap says it came, one says it's wrong, and what happened can be written", async () => {
-    const p = await waits("sent");
-    await p.getByRole("heading", { name: "It's on its way" }).waitFor();
-    await p.getByText("Sent: DHL 4471 9920").waitFor();
-    await usable(p, "protected, on its way");
-    if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/hold-2.png`, fullPage: true });
-    await p.getByRole("button", { name: "Something's wrong" }).click();
-    await p.getByRole("heading", { name: "Your money is safe while we sort this out" }).waitFor();
-    await p.getByLabel("What happened?").fill("The box was empty");
-    await p.getByRole("button", { name: "Send", exact: true }).click();
-    await p.getByText("The box was empty", { exact: true }).waitFor();
-    await usable(p, "protected, disputed");
-    if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/hold-3.png`, fullPage: true });
-    const q = await waits("sent");
-    await q.getByRole("button", { name: "I have it. Pay the shop" }).click();
-    await q.getByRole("heading", { name: "Payment complete" }).waitFor();
-  });
-
   await step("bank transfer isn't shown where it isn't offered, and its screens load only when chosen", async () => {
     const p = await newPage();
     const got = [];
