@@ -77,6 +77,11 @@ describe("paying by card", () => {
     const s = await x.session(x.m.api_key);
     await x.call("POST", "/v1/checkout/card", s.client_token);
     assert.equal(x.at.only().cents, 12_900);
+    x.at.pay(x.at.only().id);
+    x.advance(3_000);
+    await x.call("GET", "/v1/checkout/card", s.client_token);
+    const paid = (await x.engine.session(s.id)) as Session;
+    assert.deepEqual([paid.amountCents, paid.baseCents], [12_900, undefined], "every screen and report shows what was charged");
   });
 
   it("keeps the two ways apart: crypto waits while a card page is open, and comes back when it's closed", async () => {

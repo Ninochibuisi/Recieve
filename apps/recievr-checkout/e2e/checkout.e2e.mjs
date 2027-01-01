@@ -472,6 +472,40 @@ try {
     await help.getByText("Don't pay again.").waitFor();
   });
 
+  const card = async (how) => {
+    const p = await newPage({ viewport: { width: 390, height: 844 } });
+    await p.goto(`${B}/?session=sess_demo0000card&card=${how}&lang=en`);
+    return p;
+  };
+  await step("card: one tap to the card page, then paid on the server's word, and a receipt with no transaction on it", async () => {
+    const p = await card("well");
+    const row = p.getByRole("button", { name: /^Card/ });
+    await row.getByText("Apple Pay, Google Pay").waitFor();
+    await usable(p, "card, choosing");
+    if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/card-1.png` });
+    assert.equal(await p.locator("input").count(), 0, "nowhere to type a card here");
+    await row.click();
+    await p.getByRole("heading", { name: "Waiting for your card payment" }).waitFor();
+    await usable(p, "card, waiting");
+    if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/card-2.png` });
+    await p.getByRole("heading", { name: "Payment complete" }).waitFor();
+    assert.equal(await p.getByText("Transaction", { exact: true }).count(), 0);
+    await usable(p, "card, receipt");
+    if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/card-3.png` });
+  });
+  await step("card: changing your mind closes the card page first, then shows every other way", async () => {
+    const p = await card("stay");
+    await p.getByRole("button", { name: /^Card/ }).click();
+    await p.getByRole("button", { name: "Pay another way" }).click();
+    await p.getByRole("button", { name: /^USDC,/ }).waitFor();
+  });
+  await step("card: the tab the card page opened in never shows a checkout of its own", async () => {
+    const p = await newPage();
+    await p.goto(`${B}/?session=sess_0123456789&card=back`);
+    await p.getByRole("heading", { name: "You can close this tab" }).waitFor();
+    assert.equal(await p.getByText("Amount due").count(), 0);
+  });
+
   await step("bank transfer isn't shown where it isn't offered, and its screens load only when chosen", async () => {
     const p = await newPage();
     const got = [];

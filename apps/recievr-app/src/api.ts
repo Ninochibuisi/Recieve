@@ -120,7 +120,10 @@ export type Coin = { symbol: string; chain: string; chainName: string; decimals:
 export type Customer = { id?: string; email?: string; name?: string };
 /** A sale just now, for the pop-up. */
 export type Sale = { id: string; project: string; reference: string; amountCents: number; at: string };
-export type PaymentRow = { id: string; reference: string; amountCents: number; priceCents: number; state: string; createdAt: string; coin: Coin | null; receivedCents: number | null; linkId: string | null; customer: Customer | null; refundedCents: number; feeCents: number; settledAt: string | null };
+/** Taken by card: whose page, and whether any of it went back. */
+export type CardMoney = { provider: string; amountCents: number; refundedCents: number; disputed: boolean };
+export type CardSettings = { providers: { id: string; name: string; help: string; state: "off" | "on" | "broken"; since: string | null }[]; disputes: { paid: number; disputed: number; warn: boolean } };
+export type PaymentRow = { id: string; reference: string; amountCents: number; priceCents: number; state: string; createdAt: string; coin: Coin | null; card: CardMoney | null; receivedCents: number | null; linkId: string | null; customer: Customer | null; refundedCents: number; feeCents: number; settledAt: string | null };
 export type RefundRow = { id: string; amountCents: number; to: string; chain: string; chainName: string; symbol: string; amount: string; decimals: number | null; status: "asking" | "waiting" | "confirmed" | "cancelled"; tx: Tx | null; createdAt: string; confirmedAt: string | null };
 export type Tx = { hash: string; url: string | null };
 export type PaymentRecord = {
@@ -135,6 +138,7 @@ export type PaymentRecord = {
   receivedCents: number | null;
   linkId: string | null;
   coin: Coin | null;
+  card: CardMoney | null;
   quotedAmount: string | null;
   how: "address" | "wallet" | "local" | null;
   depositAddress: string | null;
@@ -145,6 +149,7 @@ export type PaymentRecord = {
   sentToYou: (Tx & { to: string; amount: string; confirmations: number })[];
   sentPending: Tx[];
   duplicates: Tx[];
+  paidTwiceByCard: boolean;
   payer: { name: string; country: string; at: string } | null;
   customer: Customer | null;
   /** There are buyer details this person's role can't see. */
@@ -340,6 +345,9 @@ export const api = {
   testWebhook: (org: string, id: string) => call<{ delivered: boolean; status: number; problem: string | null; eventId: string; ms: number }>("POST", `/orgs/${org}/projects/${id}/webhook/test`),
   setNetworkPayouts: (org: string, id: string, chains: string[], address: string, proof: string) => call<Project>("POST", `/orgs/${org}/projects/${id}/network-payouts`, { chains, address, proof }),
   removeNetworkPayout: (org: string, id: string, chain: string, proof: string) => call<Project>("POST", `/orgs/${org}/projects/${id}/network-payouts/remove`, { chain, proof }),
+  cards: (org: string, id: string) => call<{ cards: CardSettings | null }>("GET", `/orgs/${org}/projects/${id}/cards`),
+  connectCards: (org: string, id: string, provider: string, key: string, proof: string) => call<{ cards: CardSettings | null }>("POST", `/orgs/${org}/projects/${id}/cards`, { provider, key, proof }),
+  removeCards: (org: string, id: string, provider: string, proof: string) => call<{ cards: CardSettings | null }>("POST", `/orgs/${org}/projects/${id}/cards/remove`, { provider, proof }),
   setCoinPayout: (org: string, id: string, chain: string, address: string, proof: string) => call<Project>("POST", `/orgs/${org}/projects/${id}/coin-payout`, { chain, address, proof }),
   rotateKey: (org: string, id: string, proof: string) => call<{ apiKey: string }>("POST", `/orgs/${org}/projects/${id}/rotate-key`, { proof }),
   newRestrictedKey: (org: string, id: string, label: string, scopes: string[], proof: string) => call<{ key: string; key_id: string; scopes: string[] }>("POST", `/orgs/${org}/projects/${id}/restricted-keys`, { label, scopes, proof }),

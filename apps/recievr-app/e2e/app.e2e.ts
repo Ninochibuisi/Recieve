@@ -5,6 +5,9 @@
  * (SHOTS=dir saves screenshots.)
  */
 import { PHOTO } from "../../../packages/recievr-engine/test/pictures.js";
+import { CardDesk, MemoryCardStore, Mollie, Stripe } from "../../../packages/recievr-cards/src/index.js";
+import { Providers, SK } from "../../../packages/recievr-cards/test/providers.js";
+import { CardService } from "../../../services/recievr-api/src/cards.ts";
 import { usability, usable } from "../../../brand/test/usable.mjs";
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
@@ -25,7 +28,21 @@ const ADDR = "0x90F79bf6EB2c4f870365E785982E1f101E93b906";
 const ME = "ada@northwind.example";
 
 const SOLANA_WALLET = "9RgLusFPe3jZRBBK8LG49HngbRyT5XESKmydbP1G9YQR";
-const h = await harness({ sandbox: true, solanaWallets: [SOLANA_WALLET] });
+// Card providers in memory, speaking their real shapes.
+const cardPages = new Providers();
+let desk!: CardDesk;
+let cards!: CardService;
+const h = await harness({
+  sandbox: true,
+  solanaWallets: [SOLANA_WALLET],
+  cards: {
+    held: (id) => desk.held(id),
+    service: (engine, now) => {
+      desk = new CardDesk({ store: new MemoryCardStore(), providers: [new Stripe(cardPages.fetch), new Mollie(cardPages.fetch)], live: false, now, returnTo: (id) => `https://pay.example/?session=${id}`, tell: (id, n) => engine.cardPaid(id, n), alert: () => undefined });
+      return (cards = new CardService(engine, desk, true));
+    },
+  },
+});
 const store = new AccountStore(pgliteClient(new PGlite()), new AesGcmSealer([["k1", Buffer.alloc(32, 7)]]), "e2e-pepper-".repeat(4));
 await store.migrate();
 const inbox: { to: string[]; subject: string; text: string }[] = [];
@@ -34,7 +51,7 @@ const shield = new Shield();
 const LIVE_PORT = PORT + 1;
 const LIVE = `http://localhost:${LIVE_PORT}`;
 const LINK_SECRET = "e2e-link-secret-".repeat(3);
-const app = buildAppServer({ engine: h.engine, payouts: h.payouts, accounts, publicUrl: "https://pay.example", shield, otherDashboard: LIVE, testLink: { secret: LINK_SECRET }, dist: new URL("../dist", import.meta.url).pathname });
+const app = buildAppServer({ cards, engine: h.engine, payouts: h.payouts, accounts, publicUrl: "https://pay.example", shield, otherDashboard: LIVE, testLink: { secret: LINK_SECRET }, dist: new URL("../dist", import.meta.url).pathname });
 await app.listen({ port: PORT, host: "127.0.0.1" });
 // The live dashboard: its own server, engine, database and accounts. Nothing is shared with test.
 const lh = await harness({ livemode: true, freshPayouts: true });
@@ -576,6 +593,49 @@ try {
     await shot(page, "8l-payouts");
     await side("Projects");
     await page.getByRole("heading", { name: "Projects" }).waitFor();
+  });
+
+  await step("cards: a key that's wrong is explained, one that works is connected, and a sale's refund and dispute show", async () => {
+    const id = (await h.store.listMerchants())[0]!.id;
+    await page.goto(`${ORIGIN}/#/projects/${id}/payouts`);
+    const box = page.locator("[data-testid=cards]");
+    await box.getByRole("button", { name: "Connect Stripe" }).click();
+    await box.getByLabel("Your Stripe key").fill("sk_test_everything_allowed_0000000000");
+    await box.getByRole("button", { name: "Connect", exact: true }).waitFor();
+    await shot(page, "15a-cards-key");
+    expected400++;
+    await box.getByRole("button", { name: "Connect", exact: true }).click();
+    await box.getByText(/That isn't a key we can use/).waitFor();
+    await box.getByLabel("Your Stripe key").fill(SK);
+    await box.getByRole("button", { name: "Connect", exact: true }).click();
+    await box.getByText("In use").waitFor();
+    assert.ok(!(await page.content()).includes(SK), "the key is gone from the page");
+    h.advance(5 * 60_000); // The test clock stands still otherwise.
+    const made = await h.engine.tillCheckout(id, 4_200, "Card sale", "acc_test");
+    await cards.start(new URL(made.checkout_url).hash.slice(1));
+    cardPages.pay(cardPages.only().id, { refunded: 1_200 });
+    h.advance(120_000);
+    await desk.tick();
+    await page.goto(`${ORIGIN}/#/payments/${id}/${made.id}`);
+    await page.getByText("Card, through Stripe").waitFor();
+    assert.match((await page.locator(".pay-top").innerText()).replace(/\s/g, ""), /^\$42\.00/, "the amount at the top is what was charged");
+    await page.getByText(/\$12\.00 of \$42\.00 refunded/).waitFor();
+    assert.equal(await page.getByText("On the network").count(), 0, "nothing about networks for a card");
+    await shot(page, "15b-card-refunded");
+    cardPages.pay(cardPages.only().id, { disputed: true });
+    h.advance(2 * 86_400_000);
+    await desk.tick();
+    await page.reload();
+    await page.getByRole("heading", { name: "Disputed" }).waitFor();
+    await shot(page, "15c-card-disputed");
+    await page.goto(`${ORIGIN}/#/projects/${id}/payouts`);
+    await box.getByText(/1 of 1 card payments in the last 90 days was disputed/).waitFor();
+    await shot(page, "15d-cards-on");
+    await page.setViewportSize({ width: 320, height: 800 });
+    await noSideScroll(page, "card accounts");
+    await page.setViewportSize({ width: 1360, height: 900 });
+    await box.getByRole("button", { name: "Remove Stripe" }).click();
+    await box.getByRole("button", { name: "Connect Stripe" }).waitFor();
   });
 
   await step("team: invite someone as a viewer", async () => {

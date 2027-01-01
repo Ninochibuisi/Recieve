@@ -789,8 +789,8 @@ export type CheckoutView = {
   quote?: { mode: PaymentMode | "local"; chain: ChainId; token: string; symbol: string; decimals: number; payAmount: string; expiresAt: string; depositAddress?: string; uri?: string | null; addressExpiresAt?: string };
   progress?: { have: number; need: number; etaSeconds: number };
   payment?: { txHash: string; chain: ChainId };
-  /** Paid by card: what was taken. */
-  card?: { amountCents: number };
+  /** Paid by card. */
+  card?: true;
   /** The customer sent it on another network than the one shown, and it was matched: the network they were asked to use. */
   movedFrom?: ChainId;
   /** Set while the session is short: what has arrived and what is still missing. */
@@ -1992,12 +1992,11 @@ export class RecievrEngine {
       const row = at && by.get(new Date(at).toISOString().slice(0, 7));
       if (!row) continue;
       row.payments++;
-      const took = s.card?.paid?.amountCents ?? s.amountCents;
-      row.receivedCents += took;
+      row.receivedCents += s.amountCents;
       // Money a bank is taking back isn't income.
-      row.refundedCents += s.card?.paid?.disputed ? took : Math.min(took, refundedCents(s, false));
+      row.refundedCents += s.card?.paid?.disputed ? s.amountCents : Math.min(s.amountCents, refundedCents(s, false));
       const who = s.deposits[0]?.senders[0]?.toLowerCase() ?? `unknown:${s.id}`;
-      payers.set(who, (payers.get(who) ?? 0) + took);
+      payers.set(who, (payers.get(who) ?? 0) + s.amountCents);
     }
     const sum = (k: "payments" | "receivedCents" | "refundedCents") => months.reduce((a, x) => a + x[k], 0);
     const receivedCents = sum("receivedCents");
@@ -2369,7 +2368,7 @@ export class RecievrEngine {
     }
     if (s.progress && s.quote) view.progress = { ...s.progress, etaSeconds: etaSeconds(s.quote.token.chain, Math.max(0, s.progress.need - s.progress.have)) };
     if (s.payment) view.payment = s.payment;
-    if (s.card?.paid) view.card = { amountCents: s.card.paid.amountCents };
+    if (s.card?.paid) view.card = true;
     const paidAt = s.history.filter((x) => x.event === "payment_confirmed").at(-1)?.at;
     if (paidAt) view.paidAt = paidAt.toISOString();
     if (s.movedFrom) view.movedFrom = s.movedFrom;
@@ -2808,6 +2807,9 @@ export class RecievrEngine {
         return;
       }
       s.card = { until: paid.paidAt, paid };
+      // The fee a customer pays on coins was never part of this sale.
+      s.amountCents = paid.amountCents;
+      delete s.baseCents;
       // A coin picked earlier wasn't what paid.
       delete s.quote;
       delete s.progress;
@@ -3092,7 +3094,7 @@ export class RecievrEngine {
       merchantName: m.name,
       merchantDomain: m.domain,
       reference: s.reference,
-      amountCents: s.card?.paid?.amountCents ?? s.amountCents,
+      amountCents: s.amountCents,
       paidAt: new Date(paidAt),
       ...(s.card?.paid ? { byCard: true as const } : {}),
       ...(s.quote ? { paidWith: { amount: formatUnits(s.quote.payAmount, s.quote.token.decimals, 6), symbol: s.quote.token.symbol, chainName: CHAINS[s.quote.token.chain].name } } : {}),

@@ -39,7 +39,7 @@ export type CardPorts = {
 
 const MINUTE = 60_000, DAY = 86_400_000;
 /** The shortest life a page can have at every provider, with room for clocks that differ. */
-const PAGE_LIFE = 31 * MINUTE;
+const PAGE_LIFE = 35 * MINUTE;
 /** A try that never got a page: nobody can have paid on it. */
 const START_LIMIT = 2 * MINUTE;
 /** Days after paying on which refunds and disputes are looked for. Disputes can come up to 120 days later. */
@@ -143,7 +143,8 @@ export class CardDesk {
 
   private samePage(a: Attempt): { url: string } {
     if (a.state === "open" && a.url) return { url: a.url };
-    throw new CardError("TRY_AGAIN", a.state === "paid" ? "This is already paid." : "Your card payment is starting. Try again in a moment.");
+    if (a.state === "paid") throw new CardError("TRY_AGAIN", "This is already paid.");
+    throw new CardError("TRY_AGAIN", "Your card payment is starting. Try again in a moment.");
   }
 
   /** What became of it, asked now. */

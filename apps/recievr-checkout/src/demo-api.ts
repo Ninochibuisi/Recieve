@@ -8,7 +8,7 @@ import { CHAINS, CHAIN_IDS, FEE_LEVEL, NATIVE, RECEIVING_CHAINS, SAME_COIN_CHAIN
 import { rejectionMessage } from "@recievr/core/policy";
 import { buildQuote, requiredSettlement } from "@recievr/core/quote";
 import { paymentUri } from "@recievr/core/uri";
-import type { CheckoutApi, LocalApi, LocalView, Mode, PayOption, Progress, QuoteView, SessionView } from "./api";
+import type { CardApi, CheckoutApi, LocalApi, LocalView, Mode, PayOption, Progress, QuoteView, SessionView } from "./api";
 
 /** Demo prices in dollars. Real prices come from several sources, combined on the server. */
 const DEMO_USD: Record<string, number> = {
@@ -115,9 +115,28 @@ function demoLocal(cents: number, how: DemoLocal, onPaid: () => void): LocalApi 
   };
 }
 
+/** How the made-up card payment goes: paid after a moment, or never finished. */
+export type DemoCard = "well" | "stay";
+function demoCard(how: DemoCard, onPaid: () => void): CardApi {
+  let since = 0;
+  const state = () => (!since ? "none" : how === "well" && Date.now() - since > 4_000 ? "paid" : "open");
+  return {
+    // The demo has no provider's page to go to, so it stays here and the answer simply comes.
+    start: async () => (await sleep(500), (since ||= Date.now()), { url: "#" }),
+    status: async () => state(),
+    leave: async () => {
+      await sleep(400);
+      if (state() === "paid") return "paid";
+      since = 0;
+      return "free";
+    },
+    finished: async () => (state() === "paid" ? (onPaid(), { paidAt: Date.now() }) : null),
+  };
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export function demoApi(sessionId: string, opts: { testMode?: boolean; /** Paying from a bank account, and how it goes. */ local?: DemoLocal } = {}): CheckoutApi {
+export function demoApi(sessionId: string, opts: { testMode?: boolean; /** Paying from a bank account, and how it goes. */ local?: DemoLocal; card?: DemoCard } = {}): CheckoutApi {
   const session: SessionView = {
     id: sessionId,
     merchantName: "Northwind Audio",
@@ -136,6 +155,7 @@ export function demoApi(sessionId: string, opts: { testMode?: boolean; /** Payin
     receipts: { consent: "Recievr uses this email only to send you the receipt for this payment. No marketing and no newsletters. It is deleted once the receipt is sent." },
     localRates: { asOf: new Date().toISOString().slice(0, 10), perUsd: { EUR: 0.93659268, BRL: 5.6777185, MXN: 19.957760 } },
     ...(opts.testMode ? { testMode: true } : {}),
+    ...(opts.card ? { card: { wallets: ["Apple Pay", "Google Pay"], amountCents: 12_900, state: "none" as const } } : {}),
     ...(opts.local ? { localMoney: { countries: DEMO_COUNTRIES.map(({ per: _per, ...c }) => c), open: false } } : {}),
   };
   const quotes = new Map<string, QuoteView>();
@@ -244,6 +264,8 @@ export function demoApi(sessionId: string, opts: { testMode?: boolean; /** Payin
     },
 
     ...(opts.local ? { local: demoLocal(session.amountCents, opts.local, () => void (paid = true)) } : {}),
+
+    ...(opts.card ? { card: demoCard(opts.card, () => void (paid = true)) } : {}),
 
     async emailReceipt(email) {
       await sleep(500);

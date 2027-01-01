@@ -80,6 +80,15 @@ export function httpApi(token: string, base = ""): CheckoutApi {
     feedback: async (rating, comment) => {
       await call("/v1/checkout/feedback", { method: "POST", body: JSON.stringify({ rating, ...(comment ? { comment } : {}) }) });
     },
+    card: {
+      start: () => call<{ url: string }>("/v1/checkout/card", { method: "POST", body: "{}" }),
+      status: async () => (await call<{ state: "none" | "open" | "paid" }>("/v1/checkout/card")).state,
+      leave: async () => (await call<{ state: "free" | "paid" }>("/v1/checkout/card/leave", { method: "POST", body: "{}" })).state,
+      finished: async () => {
+        const { progress: p } = await call<{ progress: Progress }>("/v1/checkout/status");
+        return p.step === "completed" ? { paidAt: p.paidAt } : null;
+      },
+    },
     local: {
       price: async (country) => (await call<{ price: { currency: string; amount: string } | null }>(`/v1/checkout/local/price?country=${country}`)).price,
       person: async () => (await call<{ person: "needed" | "waiting" | "no" | "yes" }>("/v1/checkout/local/person")).person,

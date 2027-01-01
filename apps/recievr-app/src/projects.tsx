@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api, type ApiRequest, type Delivery, type OrgRef, type PaymentRow, type Project, type ProjectDetail } from "./api";
 import { peek, useKept } from "./cache";
+import { CardAccounts } from "./cards";
 import { CoinPayout } from "./coin-payout";
 import { Icon } from "./icons";
 import { IncomeRecords } from "./income-records";
@@ -275,6 +276,7 @@ export function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: 
           </>
         ) : on === "payouts" ? (
           <>
+            <CardAccounts org={org.id} project={project.id} canManage={may(org.role, "addresses")} />
             <NetworkPayouts org={org.id} project={project} canManage={may(org.role, "addresses")} onProject={setProject} />
             {["owner", "admin", "finance"].includes(org.role) ? <IncomeRecords org={org.id} project={project} /> : null}
             <CoinPayout org={org.id} project={project} canManage={may(org.role, "addresses")} onProject={setProject} />

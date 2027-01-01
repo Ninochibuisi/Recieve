@@ -63,6 +63,8 @@ export type SessionView = {
   merchantLogo?: string;
   /** This checkout can be paid from a bank account in these countries. `open`: one is already under way. */
   localMoney?: { countries: { code: string; currency: string; methods: string[] }[]; open: boolean };
+  /** This checkout can be paid by card, on the provider's own page. `amountCents` can be less than the coin price: we take no fee on cards. */
+  card?: { wallets: string[]; amountCents: number; state: "none" | "open" | "paid" };
   /** Where the customer left off, when they come back to a page they had open. */
   resume?: { progress: Progress; quote?: QuoteView };
 };
@@ -134,7 +136,18 @@ export interface LocalApi {
   finished(): Promise<{ txHash: string; paidAt: number } | null>;
 }
 
+export interface CardApi {
+  /** The page to type the card on. Asked again, the same page. */
+  start(): Promise<{ url: string }>;
+  status(): Promise<"none" | "open" | "paid">;
+  /** Closes that page so another way can be used. Rejects while it might still be paid. */
+  leave(): Promise<"free" | "paid">;
+  finished(): Promise<{ paidAt: number } | null>;
+}
+
 export interface CheckoutApi {
+  /** Paying by card, where the session offers it. */
+  card?: CardApi;
   /** Paying from a bank account, where the session offers it. */
   local?: LocalApi;
   session(): Promise<SessionView>;

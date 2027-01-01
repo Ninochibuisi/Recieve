@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { CheckoutApi, Network, PayOption, SessionView } from "../api";
 import { useToast } from "../ui/feedback";
 import { methodName } from "../local-money";
-import { BankIcon, BackIcon, Chevron, CloseIcon, SearchIcon, TokenGlyph, humanEta } from "../ui/primitives";
+import { BankIcon, BackIcon, CardIcon, Chevron, CloseIcon, SearchIcon, TokenGlyph, humanEta } from "../ui/primitives";
 import { PayCard, ToPill, useSheet } from "../ui/sheet";
 import { localPrice } from "../local-price";
 
@@ -58,7 +58,7 @@ export function shortList(assets: Asset[], last: string | null, max = 5): Asset[
 }
 
 /** First screen: the amount, who it goes to, and the coin. The network comes next. */
-export function Choose({ session, onChoose, onLocal, busy, api }: { onLocal: () => void; session: SessionView; onChoose: (o: PayOption) => void; busy: string | null; api: CheckoutApi }) {
+export function Choose({ session, onChoose, onLocal, onCard, busy, api }: { onLocal: () => void; onCard: () => void; session: SessionView; onChoose: (o: PayOption) => void; busy: string | null; api: CheckoutApi }) {
   const local = localPrice(session.amountCents, session.localRates, navigator.languages ?? [navigator.language]);
   const due = formatUsd(session.amountCents);
   const [needsPayer, setNeedsPayer] = useState(session.payerDetails === "needed");
@@ -97,6 +97,21 @@ export function Choose({ session, onChoose, onLocal, busy, api }: { onLocal: () 
       <div className="sheet-card pay-card" hidden={needsPayer}>
         <h2 className="card-label">{t("Pay with")}</h2>
         <ul className="coin-list">
+          {session.card ? (
+            <li>
+              <button className={`coin-row ${busy === "card" ? "is-busy" : ""}`} onClick={onCard} disabled={busy !== null}>
+                <span className="bank-icon" aria-hidden="true">
+                  <CardIcon />
+                </span>
+                <span className="grow">
+                  <span className="coin-sym">{t("Card")}</span>
+                  <span className="coin-name">{session.card.wallets.length ? session.card.wallets.join(", ") : t("On a secure card page")}</span>
+                </span>
+                {session.card.amountCents !== session.amountCents ? <span className="coin-net num">{formatUsd(session.card.amountCents)}</span> : null}
+                {busy === "card" ? <span className="btn-spinner dark" aria-label={t("Opening")} /> : <Chevron />}
+              </button>
+            </li>
+          ) : null}
           {session.localMoney ? (
             <li>
               <button className="coin-row" onClick={onLocal} disabled={busy !== null}>

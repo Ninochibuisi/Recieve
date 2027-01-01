@@ -3,7 +3,7 @@
  * network and when, what was sent on to the business, and every update sent to its server.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, ApiError, cancelled, type OrgRef, type PaymentRecord, type PaymentRow, type Project, type RefundRow, type Tx } from "./api";
+import { api, ApiError, cancelled, type CardMoney, type OrgRef, type PaymentRecord, type PaymentRow, type Project, type RefundRow, type Tx } from "./api";
 import { peek, useKept } from "./cache";
 import { Blank, Money, PayGhosts, PayList } from "./pay-list";
 import { errText, PAYMENT_STATE, StateTag, tokens, usd } from "./words";
@@ -65,7 +65,7 @@ export function Payments({ org }: { org: OrgRef }) {
       return `"${(/^[=+\-@\t\r]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"`;
     };
     const head = ["Payment ID", "Order", "Project", "Price (USD)", "Charged (USD)", "Status", "Coin", "Network", "Created"];
-    const lines = shown.map((r) => [r.id, r.reference, r.project.name, (r.priceCents / 100).toFixed(2), (r.amountCents / 100).toFixed(2), PAYMENT_STATE[r.state]?.label ?? r.state, r.coin?.symbol ?? "", r.coin?.chainName ?? "", r.createdAt].map(cell).join(","));
+    const lines = shown.map((r) => [r.id, r.reference, r.project.name, (r.priceCents / 100).toFixed(2), (r.amountCents / 100).toFixed(2), PAYMENT_STATE[r.state]?.label ?? r.state, r.card ? "Card" : (r.coin?.symbol ?? ""), r.coin?.chainName ?? "", r.createdAt].map(cell).join(","));
     const blob = new Blob([[head.map(cell).join(","), ...lines].join("\r\n")], { type: "text/csv" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
@@ -122,7 +122,7 @@ export function Payments({ org }: { org: OrgRef }) {
           {!rows ? (
             <PayGhosts n={7} />
           ) : shown.length ? (
-            <PayList rows={shown} side={(r) => (projects.length > 1 ? r.project.name : r.coin ? `${r.coin.symbol} on ${r.coin.chainName}` : null)} />
+            <PayList rows={shown} side={(r) => (projects.length > 1 ? r.project.name : r.card ? (r.card.disputed ? "Card, disputed" : "Card") : r.coin ? `${r.coin.symbol} on ${r.coin.chainName}` : null)} />
           ) : rows.length ? (
             <Blank title="No payments match" text="Try a longer period or another word." />
           ) : (
@@ -252,7 +252,7 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
               ) : null}
               <div>
                 <dt>Paid with</dt>
-                <dd>{p.coin ? `${p.coin.symbol} on ${p.coin.chainName}` : "Not chosen yet"}</dd>
+                <dd>{p.card ? `Card, through ${p.card.provider}` : p.coin ? `${p.coin.symbol} on ${p.coin.chainName}` : "Not chosen yet"}</dd>
               </div>
               {p.quotedAmount ? (
                 <div>
@@ -275,7 +275,7 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
                   <dd className="mono break">{p.depositAddress}</dd>
                 </div>
               ) : null}
-              {p.payTo ? (
+              {p.payTo && !p.card ? (
                 <div>
                   <dt>Pays out to</dt>
                   <dd>
@@ -322,7 +322,10 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
 
           {["paid", "converting", "forwarding", "settled"].includes(p.state) ? <Proof org={org.id} project={project} sid={p.id} /> : null}
 
-          <div className="panel">
+          {p.card ? <CardMoneyPanel card={p.card} /> : null}
+          {p.paidTwiceByCard ? <p className="notice tone-warn">The customer also paid this by card. Refund that one in your card account.</p> : null}
+
+          {p.card ? null : <div className="panel">
             <h2 className="h2">On the network</h2>
             {p.deposits.length + p.walletPayments.length + p.sentToYou.length + p.sentPending.length === 0 ? (
               <p className="empty-line">Nothing on the network yet.</p>
@@ -393,15 +396,15 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
                 The customer paid more than once. Refund {p.duplicates.length === 1 ? "this extra payment" : "these extra payments"}: {p.duplicates.map((t) => short(t.hash)).join(", ")}.
               </p>
             ) : null}
-          </div>
+          </div>}
 
-          {p.state === "settled" || p.refunds.length ? <Refunds org={org} project={project} p={p} onChange={load} /> : null}
+          {p.card ? null : p.state === "settled" || p.refunds.length ? <Refunds org={org} project={project} p={p} onChange={load} /> : null}
 
           <div className="grid2">
             <div className="panel">
               <h2 className="h2">Timeline</h2>
               <ol className="timeline">
-                {[...p.history].reverse().map((h, i) => (
+                {[...p.history].reverse().filter((h) => !p.card || (h.event !== "quote_issued" && h.event !== "settled_direct")).map((h, i) => (
                   <li key={i}>
                     <span>{EVENT_WORDS[h.event] ?? PAYMENT_STATE[h.state]?.label ?? "Updated"}</span>
                     <span className="muted small">{when(h.at)}</span>
@@ -436,6 +439,22 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
         </>
       ) : null}
     </section>
+  );
+}
+
+/** Card money can go back long after the sale, so this says plainly where it stands. */
+function CardMoneyPanel({ card }: { card: CardMoney }) {
+  return (
+    <div className="panel">
+      <h2 className="h2">{card.disputed ? "Disputed" : card.refundedCents ? "Refunds" : "Paid into your card account"}</h2>
+      {card.disputed ? (
+        <p className="notice tone-warn">The buyer asked their bank for the money back. Answer in {card.provider} before its deadline, or the bank decides without you.</p>
+      ) : (
+        <p className="muted">
+          {card.refundedCents ? `${usd(card.refundedCents)} of ${usd(card.amountCents)} refunded. ` : ""}Refund it in {card.provider}, and it shows here by itself. A buyer can dispute a card payment for about 120 days.
+        </p>
+      )}
+    </div>
   );
 }
 

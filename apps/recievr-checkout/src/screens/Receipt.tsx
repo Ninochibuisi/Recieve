@@ -4,7 +4,7 @@ import { useState } from "react";
 import type { CheckoutApi, Progress, QuoteView, SessionView } from "../api";
 import { BRAND } from "../brand";
 import { useToast } from "../ui/feedback";
-import { BankIcon, CheckIcon, CopyChip, PayButton, ReportLink, TokenGlyph, useCopy } from "../ui/primitives";
+import { BankIcon, CardIcon, CheckIcon, CopyChip, PayButton, ReportLink, TokenGlyph, useCopy } from "../ui/primitives";
 import { EmailReceipt } from "./EmailReceipt";
 import { displayPay, rateLine } from "./Review";
 
@@ -13,7 +13,7 @@ const day = (ms: number) => new Date(ms).toLocaleDateString(dateLocale(), { day:
 const time = (ms: number) => new Date(ms).toLocaleTimeString(dateLocale(), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 /** A ticket the customer can keep. */
-export function Receipt({ session, quote, local, txHash, paidAt, paidOn, embedded, onDone, api, onReport }: { session: SessionView; /** Null when it was paid from a bank account: then `local` says what was sent. */ quote: QuoteView | null; local?: { amount: string; method: string }; paidOn?: Progress["paidOn"]; txHash: string; paidAt: number; embedded: boolean; onDone: () => void; api: CheckoutApi; onReport: () => void }) {
+export function Receipt({ session, quote, local, cardCents, txHash, paidAt, paidOn, embedded, onDone, api, onReport }: { session: SessionView; /** Null when it was paid from a bank account: then `local` says what was sent. */ quote: QuoteView | null; local?: { amount: string; method: string }; /** What was paid by card. There is no transaction to show. */ cardCents?: number; paidOn?: Progress["paidOn"]; txHash: string; paidAt: number; embedded: boolean; onDone: () => void; api: CheckoutApi; onReport: () => void }) {
   const { copied, copy } = useCopy();
   const receiptId = session.id.replace(/^sess_/, "").toUpperCase();
   return (
@@ -37,7 +37,7 @@ export function Receipt({ session, quote, local, txHash, paidAt, paidOn, embedde
             </div>
             <div className="right">
               <span className="t-label">{t("Amount")}</span>
-              <span className="t-value num">{formatUsd(session.amountCents)}</span>
+              <span className="t-value num">{formatUsd(cardCents ?? session.amountCents)}</span>
             </div>
             <div>
               <span className="t-label">{t("Date and time")}</span>
@@ -62,6 +62,17 @@ export function Receipt({ session, quote, local, txHash, paidAt, paidOn, embedde
               </span>
             </div>
           ) : null}
+          {cardCents !== undefined ? (
+            <div className="paid-with">
+              <span className="bank-icon" aria-hidden="true">
+                <CardIcon />
+              </span>
+              <span className="grow">
+                <span className="pw-amount">{t("Card")}</span>
+                <span className="pw-sub">{t("Paid straight to {merchantName}", { merchantName: session.merchantName })}</span>
+              </span>
+            </div>
+          ) : null}
           {quote ? (
           <div className="paid-with">
             <TokenGlyph symbol={paidOn?.symbol ?? quote.option.symbol} chain={paidOn?.chain ?? quote.option.chain} size={36} />
@@ -75,13 +86,15 @@ export function Receipt({ session, quote, local, txHash, paidAt, paidOn, embedde
           ) : null}
         </div>
 
-        <div className="ticket-stub">
-          <span className="t-label">{t("Transaction")}</span>
-          <span className="stub-row">
-            <span className="mono">{short(txHash)}</span>
-            <CopyChip copied={copied === t("Transaction")} onClick={() => copy(t("Transaction"), txHash)} label={t("Transaction")} />
-          </span>
-        </div>
+        {txHash ? (
+          <div className="ticket-stub">
+            <span className="t-label">{t("Transaction")}</span>
+            <span className="stub-row">
+              <span className="mono">{short(txHash)}</span>
+              <CopyChip copied={copied === t("Transaction")} onClick={() => copy(t("Transaction"), txHash)} label={t("Transaction")} />
+            </span>
+          </div>
+        ) : null}
       </article>
 
       <div className="actions">

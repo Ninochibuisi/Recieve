@@ -62,7 +62,10 @@ test("everything the server can tell a customer is translated", () => {
   // And what a customer paying from their bank can be told.
   const local = (f: string) => readFileSync(new URL(`../../../packages/recievr-local/src/${f}.ts`, import.meta.url), "utf8");
   for (const m of (local("desk").split("Money arrived in a partner's account")[0] + local("people")).matchAll(/LocalError\("(?!NOT_FOUND)[A-Z_]+", "([^"]+)"\)/g)) said.add(m[1] as string);
-  assert.ok(said.size > 45);
+  // And by card.
+  const cards = ["../../../packages/recievr-cards/src/desk.ts", "../../../services/recievr-api/src/cards.ts"].map((f) => readFileSync(new URL(f, import.meta.url), "utf8").split("/* ---------- the buyer").at(-1)).join("");
+  for (const m of cards.matchAll(/CardError\("(?!NOT_FOUND)[A-Z_]+", "([^"]+)"\)/g)) said.add(m[1] as string);
+  assert.ok(said.size > 50);
   for (const lang of Object.keys(LANGUAGES).filter((l) => l !== "en") as Lang[]) {
     setLang(lang);
     assert.equal(currentLang(), lang);

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { formatUsd } from "@recievr/core/amounts";
 import type { CheckoutApi, LocalApi, LocalView, SessionView } from "../api";
+import { useEvery } from "../every";
 import { currentLang, t } from "../i18n";
 import { likelyCountry, localMoney, methodName, plainMoney } from "../local-money";
 import { Orb, Timeline } from "../ui/orb";
@@ -9,26 +10,6 @@ import { PayCard, ToPill } from "../ui/sheet";
 
 export type PaidLocally = { txHash: string; paidAt: number; amount: string; method: string };
 type Props = { session: SessionView; api: CheckoutApi & { local: LocalApi }; embedded: boolean; onBack: () => void; onPaid: (p: PaidLocally) => void; onReport: () => void; /** True while money may be on its way: there is no going back to pay another way. */ onBusy: (busy: boolean) => void };
-
-/** Calls `f` now and then again and again, never two at once, until the screen changes. A miss waits for the next. */
-function useEvery(ms: number, on: boolean, f: () => Promise<unknown>) {
-  const latest = useRef(f);
-  latest.current = f;
-  useEffect(() => {
-    if (!on) return;
-    let timer: ReturnType<typeof setTimeout>;
-    let over = false;
-    const run = async () => {
-      await latest.current().catch(() => undefined);
-      if (!over) timer = setTimeout(run, ms);
-    };
-    void run();
-    return () => {
-      over = true;
-      clearTimeout(timer);
-    };
-  }, [ms, on]);
-}
 
 /** Paying from a bank account, from the price to "paid". What to show is always the server's word, so a reload loses nothing. */
 export function Local({ session, api, embedded, onBack, onPaid, onReport, onBusy }: Props) {
@@ -116,7 +97,7 @@ function Start({ session, local, embedded, onBack, onStarted }: { session: Sessi
     const tab = embedded ? window.open("", "_blank") : null;
     try {
       const { url } = await local.prove();
-      if (tab) tab.location.href = url;
+      if (tab) (tab.opener = null), (tab.location.href = url);
       else location.assign(url);
       setPerson("waiting");
     } catch (e) {

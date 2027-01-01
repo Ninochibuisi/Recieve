@@ -21,7 +21,7 @@ export class Stripe implements CardProvider {
 
   async tryKey(key: string) {
     const id = `try_${Date.now().toString(36)}`;
-    const made = await this.create(key, { id, amountCents: 100, label: "Connection test", until: new Date(Date.now() + 31 * 60_000), returnTo: "https://example.com/" });
+    const made = await this.create(key, { id, amountCents: 100, label: "Connection test", until: new Date(Date.now() + 35 * 60_000), returnTo: "https://example.com/" });
     const f = await this.close(key, made.ref);
     if (f.state !== "dead" || f.id !== id) throw new CardRefused("Stripe made a test page but wouldn't close it");
   }

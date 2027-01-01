@@ -87,4 +87,9 @@ export const FROM_SERVER = [
   "The time to pay has ended. If you sent the money, contact us and we'll trace it.",
   "We couldn't confirm who you are. Pay another way.",
   "You've already confirmed who you are.",
+  "This shop doesn't take cards here. Pay another way.",
+  "Card payments aren't working right now. Pay another way, or try again in a few minutes.",
+  "This is already paid.",
+  "Your card payment is starting. Try again in a moment.",
+  "Your card payment is still open. Finish it or cancel it on the card page first, so you can't pay twice.",
 ] as const;

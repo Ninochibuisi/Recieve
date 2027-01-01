@@ -16,9 +16,10 @@ import { BRAND } from "./brand";
 import { walletErrorMessage, type Connection } from "./wallet/wallet";
 
 // Not needed to start paying, so fetched while the customer reads the first screen.
-const later = { receipt: () => import("./screens/Receipt"), report: () => import("./screens/Report"), local: () => import("./screens/Local") };
+const later = { receipt: () => import("./screens/Receipt"), report: () => import("./screens/Report"), local: () => import("./screens/Local"), card: () => import("./screens/Card") };
 const Receipt = lazy(() => later.receipt().then((m) => ({ default: m.Receipt })));
 const Local = lazy(() => later.local().then((m) => ({ default: m.Local })));
+const Card = lazy(() => later.card().then((m) => ({ default: m.Card })));
 const ReportSheet = lazy(() => later.report().then((m) => ({ default: m.ReportSheet })));
 
 type Screen =
@@ -27,10 +28,26 @@ type Screen =
   | { name: "choose" }
   | { name: "expired" }
   | { name: "local"; paid?: PaidLocally }
+  | { name: "card"; left?: boolean; paidAt?: number }
   | { name: "review"; quote: QuoteView }
   | { name: "progress"; quote: QuoteView; progress: Progress };
 
-export function App(props: { api: CheckoutApi; embedded: boolean }) {
+/** A tab that only carried the card page. The checkout is in the shop's own page. */
+export const GoBack = () => (
+  <div className="shell">
+    <main className="card">
+      <section className="flow">
+        <div className="hero center-stack">
+          <h1 className="title">{t("You can close this tab")}</h1>
+          <p className="hero-sub wide">{t("Your payment carries on in the shop's page.")}</p>
+        </div>
+      </section>
+    </main>
+  </div>
+);
+
+type AppProps = { api: CheckoutApi; embedded: boolean; /** They pressed back on the card page. */ cardLeft?: boolean };
+export function App(props: AppProps) {
   return (
     <FeedbackProvider>
       <Checkout {...props} />
@@ -68,7 +85,7 @@ function useParent(sessionId: string | null, embedded: boolean) {
   return post;
 }
 
-function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
+function Checkout({ api, embedded, cardLeft = false }: AppProps) {
   const notify = useToast();
   // Kept in state so choosing a language redraws every screen in it.
   const [lang, showLang] = useState(currentLang);
@@ -123,10 +140,12 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
         }
         // A payment from their bank is under way, or just finished: back to it, never to a second way to pay.
         if (s.localMoney?.open && api.local) return setScreen({ name: "local" });
+        // The same for a card page that's still open, or was just paid.
+        if (s.card && s.card.state !== "none" && api.card) return setScreen({ name: "card", left: cardLeft && s.card.state === "open" });
         setScreen({ name: "choose" });
       })
       .catch((e) => e instanceof NoConnection ? setScreen({ name: "error", message: e.message, retry: true }) : setScreen({ name: "error", message: t("We couldn't load this checkout. Check the link or ask the store for a new one.") }));
-  }, [api]);
+  }, [api, cardLeft]);
 
   useEffect(() => {
     if (!session) return;
@@ -160,6 +179,23 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
     } finally {
       setBusy(null);
     }
+  };
+
+  const payByCard = async () => {
+    if (!api.card) return;
+    setBusy("card");
+    // Inside a shop's page this one can't leave, so the card page gets a tab, opened before waiting or the browser blocks it.
+    const tab = embedded ? window.open("", "_blank") : null;
+    try {
+      const { url } = await api.card.start();
+      if (tab) (tab.opener = null), (tab.location.href = url);
+      else location.assign(url);
+      setScreen({ name: "card" });
+    } catch (e) {
+      tab?.close();
+      notify("error", t("Couldn't open the card page"), e instanceof Error ? e.message : t("Pay another way."));
+    }
+    setBusy(null);
   };
 
   const requote = useCallback(
@@ -270,7 +306,7 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
           ) : (
             <span className="icon-spacer" />
           )}
-          {screen.name === "choose" || screen.name === "review" || screen.name === "loading" || screen.name === "local" ? (
+          {screen.name === "choose" || screen.name === "review" || screen.name === "loading" || screen.name === "local" || (screen.name === "card" && !screen.paidAt) ? (
             <h1 className="masthead-title"><T k="{lock} Secure checkout" v={{ lock: <LockIcon /> }} /></h1>
           ) : (
             <span className="masthead-title"><T k="{lock} Secure checkout" v={{ lock: <LockIcon /> }} /></span>
@@ -305,7 +341,7 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
             </section>
           )}
           {session && screen.name === "expired" && <Problem session={session} progress={{ step: "expired" }} onReport={() => setReporting(true)} />}
-          {session && screen.name === "choose" && <Choose session={session} onLocal={() => setScreen({ name: "local" })} onChoose={choose} busy={busy} api={api} />}
+          {session && screen.name === "choose" && <Choose session={session} onCard={() => void payByCard()} onLocal={() => setScreen({ name: "local" })} onChoose={choose} busy={busy} api={api} />}
           {session && api.local && screen.name === "local" && !screen.paid && (
             <Suspense fallback={<Skeleton />}>
               <Local session={session} api={{ ...api, local: api.local }} embedded={embedded} onBack={back} onBusy={setLocalBusy} onReport={() => setReporting(true)} onPaid={(paid) => { post("completed"); setLocalBusy(false); move(() => flushSync(() => setScreen({ name: "local", paid })), "in", "amount"); }} />
@@ -314,6 +350,21 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
           {session && screen.name === "local" && screen.paid && (
             <Suspense fallback={<Skeleton />}>
               <Receipt session={session} quote={null} local={screen.paid} txHash={screen.paid.txHash} paidAt={screen.paid.paidAt} embedded={embedded} onDone={close} api={api} onReport={() => setReporting(true)} />
+            </Suspense>
+          )}
+          {session && api.card && screen.name === "card" && !screen.paidAt && (
+            <Suspense fallback={<Skeleton />}>
+              <Card session={session} card={api.card} tab={embedded} left={!!screen.left} onReport={() => setReporting(true)}
+                onPaid={({ paidAt }) => { post("completed"); move(() => flushSync(() => setScreen({ name: "card", paidAt })), "in", "amount"); }}
+                onFree={(said) => {
+                  if (!said) notify("info", t("Your card wasn't charged"), t("Try again, or pay another way."));
+                  setScreen({ name: "choose" });
+                }} />
+            </Suspense>
+          )}
+          {session && screen.name === "card" && screen.paidAt && (
+            <Suspense fallback={<Skeleton />}>
+              <Receipt session={session} quote={null} cardCents={session.card?.amountCents ?? session.amountCents} txHash="" paidAt={screen.paidAt} embedded={embedded} onDone={close} api={api} onReport={() => setReporting(true)} />
             </Suspense>
           )}
           {session && screen.name === "review" && (

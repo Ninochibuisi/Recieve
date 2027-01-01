@@ -16,7 +16,7 @@ export class CardService {
   /** What the checkout shows, or null. Asks the provider nothing. */
   async offered(token: string): Promise<{ wallets: readonly string[]; amountCents: number; state: "none" | "open" | "paid" } | null> {
     const v = await this.engine.checkout(token);
-    const amountCents = v.card?.amountCents ?? v.amountCents - (v.feeCents ?? 0);
+    const amountCents = v.amountCents - (v.feeCents ?? 0);
     if (v.card) return { wallets: [], amountCents, state: "paid" };
     if (await this.desk.held(v.id)) return { wallets: [], amountCents, state: "open" };
     const shop = this.on && (v.state === "open" || v.state === "awaiting_payment") ? await this.engine.sessionForOwner(v.id) : null;
