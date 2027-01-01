@@ -26,6 +26,8 @@ import { pushAlerts, smtpNotifier } from "./alerts.js";
 import { smtpReceipts } from "./receipt-mail.js";
 import { engineSettings, loadConfig, parseAnchor, witnessProblems } from "./config.js";
 import { buildServer } from "./server.js";
+import { CardDesk, Mollie, SqlCardStore, Stripe } from "@recievr/cards";
+import { CardService } from "./cards.js";
 
 async function main() {
   const cfg = loadConfig();
@@ -283,7 +285,22 @@ async function main() {
     alarms.event(m, type, data);
     void merchantAlerts?.event(m, type, data).catch((e) => console.error(`[recievr] couldn't send a business alert: ${(e as Error).message}`));
   };
+  // Card payments already made are followed even when nothing new is offered, so refunds and disputes still show.
+  const cardStore = new SqlCardStore(db, sealer);
+  await withMigrationLock(cfg.migrate ? cfg.databaseUrl : null, () => (cfg.migrate ? cardStore.migrate() : Promise.resolve()));
+  const publicUrl = process.env.RECIEVR_PUBLIC_URL || cfg.checkoutOrigin;
+  const cardDesk: CardDesk = new CardDesk({
+    store: cardStore,
+    providers: [new Stripe(fetch), new Mollie(fetch)],
+    live: cfg.livemode,
+    now,
+    returnTo: (id) => `${cfg.checkoutOrigin}/?session=${id}`,
+    ...(publicUrl.startsWith("https://") ? { pingUrl: (id: string) => `${publicUrl.replace(/[/]+$/, "")}/v1/cards/ping/${id}` } : {}),
+    tell: (sessionId, news) => engine.cardPaid(sessionId, news),
+    alert: alertOwners,
+  });
   const coinPorts = {
+    cardHeld: (id: string) => cardDesk.held(id),
     // A coin's price in millionths of a dollar, only when two independent sources agree.
     coinPrice: async (symbol: string) => {
       const r = await prices.price(symbol).catch(() => null);
@@ -303,6 +320,7 @@ async function main() {
     ...(sandboxChain ? {} : { depositChains }),
     nativeDepositChains: coinDepositChains,
   }, store);
+  const cards = new CardService(engine, cardDesk, cfg.cards);
   const payouts = new PayoutService(engine, ports, store, payoutStore, { pepper: cfg.pepper, hotWallets: cfg.hotWallets, onEvent: tell, onUnusual: (u) => alarms.unusualPayout(u) });
 
   /* ---------- revenue: Recievr's fees, recorded per payment and moved to the treasury ---------- */
@@ -456,6 +474,7 @@ async function main() {
     payouts,
     prices,
     ...(localPrices ? { localRates: () => localPrices.current() } : {}),
+    cards,
     checkoutOrigin: cfg.checkoutOrigin,
     depositChains,
     nativeDepositChains: coinDepositChains,
@@ -542,6 +561,7 @@ async function main() {
       engine,
       payouts,
       accounts,
+      cards,
       ...(cfg.app.otherDashboard ? { otherDashboard: cfg.app.otherDashboard } : {}),
       ...(cfg.app.testLink ? { testLink: cfg.app.testLink } : {}),
       // Every server signs challenges and device marks with the same key, so an
@@ -556,6 +576,15 @@ async function main() {
     await merchantApp.listen({ port: cfg.app.port, host: cfg.app.host });
     console.log(`[recievr] merchant dashboard listening on ${cfg.app.host}:${cfg.app.port}, opened at ${cfg.app.origin}`);
   }
+
+  // Card payments, on a timer of their own: a slow provider must never hold up watching the networks.
+  let askingCards = false;
+  const askCards = async () => {
+    if (askingCards || stopping) return;
+    askingCards = true;
+    await cardDesk.tick().finally(() => (askingCards = false));
+  };
+  setInterval(() => void onLeader(askCards)().catch((err) => console.error("[recievr] card payments", (err as Error).message)), 10_000).unref();
 
   // Billing plans: each due invoice made once and emailed, and sent ones marked paid or overdue.
   const billing = async () => {

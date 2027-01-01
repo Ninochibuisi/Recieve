@@ -127,6 +127,8 @@ export type Config = {
    * branch) and RECIEVR_HOT_BITCOIN (Recievr's own Bitcoin fee address, the same one the signer is set to pay).
    */
   bitcoinEsplora: string[];
+  /** Businesses may connect their own card accounts and take cards. Off unless RECIEVR_CARDS=1. */
+  cards: boolean;
   /**
    * Solana: two independent providers (RECIEVR_SOLANA_RPC, comma separated), the signer's pinned address key
    * (RECIEVR_SOLANA_SIGNER_KEY) and Recievr's fee address (RECIEVR_HOT_SOLANA). Null, and Solana isn't offered,
@@ -243,6 +245,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       solana = { rpcs: [urls[0]!, urls[1]!], signerKey: key, feeWallet: fee };
     }
   }
+  const cards = env.RECIEVR_CARDS === "1";
+  if (cards && !env.RECIEVR_DATA_KEY) problems.push("RECIEVR_CARDS needs RECIEVR_DATA_KEY: it keeps businesses' card account keys, and they must be encrypted");
   if (problems.length) throw new Error(`refusing to start:\n - ${problems.join("\n - ")}`);
   if (sandbox) {
     // Test mode moves nothing real: a network that receives payments but has no shared wallet set uses a
@@ -366,6 +370,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     localPrices: env.RECIEVR_LOCAL_PRICES !== "0",
     bitcoinEsplora: splitList(env.RECIEVR_BITCOIN_ESPLORA),
     solana,
+    cards,
     admin: (() => {
       const port = Number(env.RECIEVR_ADMIN_PORT ?? 8788);
       const origin = (env.RECIEVR_DASHBOARD_ORIGIN || `http://localhost:${port}`).replace(/\/+$/, "");

@@ -51,6 +51,8 @@ export type ReceiptMail = {
   paidAt: Date;
   /** "49.00 USDC" and the network's name, when the customer paid with a token. */
   paidWith?: { amount: string; symbol: string; chainName: string };
+  /** Paid by card. Which card is on the provider's own receipt; we never see it. */
+  byCard?: true;
   txHash?: string;
   chain?: ChainId;
   testMode: boolean;

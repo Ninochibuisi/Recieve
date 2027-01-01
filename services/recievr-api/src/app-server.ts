@@ -20,6 +20,8 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { safeRequestLog } from "./log-safe.js";
+import { CardError } from "@recievr/cards";
+import type { CardService } from "./cards.js";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { API_SCOPES, BoundedMap, CHAINS, SAME_COIN_CHAINS, SETTLEMENT_ASSETS, settlementUnlocksAt, TX_EXPLORERS, findVerified, isCheckoutChain, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
 import { alertsOf, type AlertPrefs } from "./merchant-alerts.js";
@@ -49,6 +51,8 @@ export type AppDeps = {
    * open test mode. On test: the same secret, to accept those requests.
    */
   testLink?: { url?: string; secret: string };
+  /** Card payments, when this server takes them. */
+  cards?: CardService;
 };
 
 /** What a business sees of its own review. Who decided stays with Recievr. */
@@ -247,6 +251,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
       if (err.no.retryAfterMs) reply.header("retry-after", Math.ceil(err.no.retryAfterMs / 1000));
       return reply.code(err.no.status).send({ error: { code: err.no.code, message: err.no.refused } });
     }
+    if (err instanceof CardError) return reply.code(err.code === "TRY_AGAIN" ? 503 : 400).send({ error: { code: err.code, message: err.message } });
     if (err instanceof EngineError) return reply.code(STATUS[err.code] ?? 400).send({ error: { code: err.code, message: err.message } });
     const e = err as { validation?: unknown; statusCode?: number };
     if (e.validation || (e.statusCode && e.statusCode < 500)) return reply.code(400).send({ error: { code: "INVALID_REQUEST", message: "Check the form and try again." } });
@@ -682,6 +687,8 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
 
   /* ----- payments: the full list, and everything about one payment for checking it ----- */
   const coinOf = (t: { chain: string; symbol: string; decimals: number } | undefined) => (t ? { symbol: t.symbol, chain: t.chain, chainName: CHAINS[t.chain as keyof typeof CHAINS]?.name ?? t.chain, decimals: t.decimals } : null);
+  /** A card payment: who took it, and whether any of it went back. */
+  const cardOf = (s: Session) => (s.card?.paid ? { provider: deps.cards?.desk.nameOf(s.card.paid.provider) ?? "your card account", amountCents: s.card.paid.amountCents, refundedCents: s.card.paid.refundedCents, disputed: s.card.paid.disputed } : null);
   app.get("/app/api/orgs/:org/projects/:id/payments", { schema: projParams }, async (req) => {
     const g = await project(req, "view");
     return {
@@ -693,6 +700,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
         state: s.state,
         createdAt: s.createdAt,
         coin: coinOf(s.quote?.token),
+        card: cardOf(s),
         receivedCents: s.receivedCents ?? null,
         linkId: s.linkId ?? null,
         customer: customerFor(g.member.role, s.customer),
@@ -727,6 +735,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
         receivedCents: s.receivedCents ?? null,
         linkId: s.linkId ?? null,
         coin: coinOf(s.quote?.token),
+        card: cardOf(s),
         quotedAmount: s.quote ? s.quote.payAmount.toString() : null,
         how: s.quote ? (s.quote.mode === "deposit" ? "address" : s.quote.mode) : null,
         depositAddress: s.quote?.depositAddress ?? null,
@@ -736,7 +745,8 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
         walletPayments: s.routerEvents.map((e) => ({ ...tx(e.txHash, e.chain), from: e.payer, amount: e.merchantAmount.toString(), counted: e.succeeded && e.canonical })),
         sentToYou: [...(s.forward?.transfers ?? []), ...(s.tunnel?.transfers ?? [])].map((t) => ({ ...tx(t.txHash, t.chain), to: t.to, amount: t.amount.toString(), confirmations: t.depth })),
         sentPending: (s.forward?.hashes ?? []).filter((h) => !(s.forward?.transfers ?? []).some((t) => t.txHash === h)).map((h) => tx(h)),
-        duplicates: s.duplicates.map((h) => tx(h)),
+        duplicates: s.duplicates.filter((h) => !h.startsWith("card_")).map((h) => tx(h)),
+        paidTwiceByCard: s.duplicates.some((h) => h.startsWith("card_")),
         payer: seesPeople(g.member.role) ? (s.payer ?? null) : null,
         customer: customerFor(g.member.role, s.customer),
         delivery: seesPeople(g.member.role) ? deps.engine.deliveryOf(s) : null,
@@ -1158,6 +1168,29 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     const set = await deps.engine.setCoinPayout(g.merchant.id, b.chain, b.address);
     await audit(req, g.account.id, g.org.id, "coin payout address changed", `${g.merchant.id}: ${b.chain} ${set.address}`);
     return projectView(await deps.engine.merchant(g.merchant.id));
+  });
+
+  // The business's own accounts with card providers. The key decides whose account is paid, so it takes what a payout address takes.
+  const cardSettings = async (id: string) => ({ cards: deps.cards?.on ? await deps.cards.desk.overview(id) : null });
+  const cardsOn = () => {
+    if (!deps.cards?.on) throw new Refusal({ refused: "not found", status: 404, code: "NOT_FOUND" });
+    return deps.cards.desk;
+  };
+  const PROVIDER = { type: "string", pattern: "^[a-z]{2,20}$" };
+  app.get("/app/api/orgs/:org/projects/:id/cards", { schema: projParams }, async (req) => cardSettings((await project(req, "view")).merchant.id));
+  app.post("/app/api/orgs/:org/projects/:id/cards", { schema: { ...projParams, body: obj({ provider: PROVIDER, key: { type: "string", minLength: 10, maxLength: 300 }, proof: PROOF }, ["provider", "key", "proof"]) } }, async (req) => {
+    const g = await project(req, "addresses.manage");
+    const b = req.body as { provider: string; key: string };
+    await cardsOn().connect(g.merchant.id, b.provider, b.key);
+    await audit(req, g.account.id, g.org.id, "card account connected", `${g.merchant.id}: ${b.provider}`);
+    return cardSettings(g.merchant.id);
+  });
+  app.post("/app/api/orgs/:org/projects/:id/cards/remove", { schema: { ...projParams, body: obj({ provider: PROVIDER, proof: PROOF }, ["provider", "proof"]) } }, async (req) => {
+    const g = await project(req, "addresses.manage");
+    const { provider } = req.body as { provider: string };
+    await cardsOn().disconnect(g.merchant.id, provider);
+    await audit(req, g.account.id, g.org.id, "card account removed", `${g.merchant.id}: ${provider}`);
+    return cardSettings(g.merchant.id);
   });
 
   // Read-only income records for a lender, landlord or accountant. Making one shows income outside, so it is asked

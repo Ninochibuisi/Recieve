@@ -15,6 +15,7 @@
     "drill:pause": "tsx drills/pause-drill.ts"
   },
   "dependencies": {
+    "@recievr/cards": "workspace:*",
     "@recievr/chain": "workspace:*",
     "@recievr/core": "workspace:*",
     "@recievr/engine": "workspace:*",

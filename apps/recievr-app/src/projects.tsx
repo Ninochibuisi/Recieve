@@ -645,6 +645,8 @@ const EVENT_GROUPS: { title: string; events: { id: string; label: string }[] }[]
       { id: "checkout.session.expired", label: "Checkout ran out of time" },
       { id: "checkout.session.held", label: "Payment on hold for review" },
       { id: "checkout.session.refund_due", label: "Refund due" },
+      { id: "checkout.session.refunded", label: "Refunded" },
+      { id: "checkout.session.disputed", label: "Card payment disputed" },
       { id: "checkout.session.issue_reported", label: "Customer reported a problem" },
     ],
   },

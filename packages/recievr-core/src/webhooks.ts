@@ -129,7 +129,9 @@ export type WebhookEventType =
   | "checkout.session.held"
   | "checkout.session.refund_due"
   | "checkout.session.issue_reported"
-  /** A refund the business sent from its own wallet, checked on the network. */
+  /** A card payment the buyer's bank is taking back. */
+  | "checkout.session.disputed"
+  /** A refund the business sent: from its own wallet, checked on the network, or in its card account. */
   | "checkout.session.refunded"
   | "payout.settled"
   | "payout.sent"

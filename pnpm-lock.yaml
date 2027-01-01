@@ -219,6 +219,16 @@ importers:
         specifier: 8.3.8
         version: 8.3.8(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)
 
+  packages/recievr-cards:
+    dependencies:
+      '@recievr/engine':
+        specifier: workspace:*
+        version: link:../recievr-engine
+    devDependencies:
+      '@electric-sql/pglite':
+        specifier: 0.5.16
+        version: 0.5.16
+
   packages/recievr-chain:
     dependencies:
       '@noble/curves':
@@ -371,6 +381,9 @@ importers:
       '@electric-sql/pglite':
         specifier: 0.5.16
         version: 0.5.16
+      '@recievr/cards':
+        specifier: workspace:*
+        version: link:../../packages/recievr-cards
       '@recievr/chain':
         specifier: workspace:*
         version: link:../../packages/recievr-chain

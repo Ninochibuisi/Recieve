@@ -193,6 +193,8 @@ export type EnginePorts = {
   receipts?: ReceiptPort;
   /** Is a local payment open, or already paid, for this checkout? While it is, nothing else may be paid and it can't run out. */
   localHeld?: (sessionId: string) => Promise<boolean>;
+  /** Could a card payment for this checkout still go through? While it could, the same holds. Without it, no cards. */
+  cardHeld?: (sessionId: string) => Promise<boolean>;
 };
 
 export type EngineConfig = {
@@ -540,6 +542,7 @@ export type PaymentProof = {
   refundedCents: number;
   paidAt?: Date;
   paidWith?: ReceiptMail["paidWith"];
+  byCard?: true;
   txHash?: string;
   chain?: ChainId;
   checkedAt: Date;
@@ -649,6 +652,11 @@ export type Session = {
    * finish days later. `until` covers the moment before an order exists; from then on the order itself is asked.
    */
   local?: { contract: string; merchant: string; until: Date };
+  /**
+   * Paying by card, in the business's own account with a card provider: the money never passes through Recievr, so
+   * there is no fee and nothing to send on. `until` covers the moment before the provider's page exists.
+   */
+  card?: { until: Date; paid?: CardPaid };
   deposits: DepositTransfer[];
   routerEvents: RouterPaidEvent[];
   payment?: { txHash: string; chain: ChainId };
@@ -686,6 +694,8 @@ export type Session = {
   refunds?: Refund[];
 };
 
+/** A card payment can be refunded by the business or taken back by the buyer's bank, so this changes after the sale. */
+export type CardPaid = { id: string; provider: string; amountCents: number; refundedCents: number; disputed: boolean; paidAt: Date };
 export type SessionCustomer = { id?: string; email?: string; name?: string };
 
 export type Refund = {
@@ -779,6 +789,8 @@ export type CheckoutView = {
   quote?: { mode: PaymentMode | "local"; chain: ChainId; token: string; symbol: string; decimals: number; payAmount: string; expiresAt: string; depositAddress?: string; uri?: string | null; addressExpiresAt?: string };
   progress?: { have: number; need: number; etaSeconds: number };
   payment?: { txHash: string; chain: ChainId };
+  /** Paid by card: what was taken. */
+  card?: { amountCents: number };
   /** The customer sent it on another network than the one shown, and it was matched: the network they were asked to use. */
   movedFrom?: ChainId;
   /** Set while the session is short: what has arrived and what is still missing. */
@@ -921,7 +933,7 @@ export class RecievrEngine {
       const joined = r.createdAt ?? null;
       const until = joined ? new Date(joined.getTime()) : null;
       until?.setUTCMonth(until.getUTCMonth() + this.cfg.referralMonths);
-      const settled = (await this.store.sessionsFor(r.id, 10_000)).filter((s) => s.state === "settled" && (!until || s.createdAt < until));
+      const settled = (await this.store.sessionsFor(r.id, 10_000)).filter((s) => s.state === "settled" && !s.card?.paid && (!until || s.createdAt < until));
       const settledCents = settled.reduce((a, s) => a + s.amountCents, 0);
       const fees = settled.reduce((a, s) => a + feeCents(s.amountCents, this.cfg.feeBps, this.cfg.feeMinCents), 0);
       projects.push({ id: r.id, name: r.name, joined: joined?.toISOString() ?? null, settledCents, feeCents: fees, earnedCents: Math.floor((fees * this.cfg.referralShareBps) / 10_000) });
@@ -1145,7 +1157,8 @@ export class RecievrEngine {
   }
 
   /** Recievr's fee on a checkout, the same rule the payout uses. */
-  feeOf(s: Pick<Session, "amountCents">): number {
+  feeOf(s: Pick<Session, "amountCents" | "card">): number {
+    if (s.card?.paid) return 0;
     return feeCents(s.amountCents, this.cfg.feeBps, this.cfg.feeMinCents);
   }
 
@@ -1161,6 +1174,7 @@ export class RecievrEngine {
     let made: Refund | null = null;
     await this.mutate(s0.id, (s) => {
       if (s.state !== "settled") throw new EngineError("INVALID_REQUEST", "only a paid payment can be refunded");
+      if (s.card?.paid) throw new EngineError("INVALID_REQUEST", "refund a card payment in your card account; it shows here by itself");
       const left = refundableCents(s);
       if (!Number.isSafeInteger(input.amountCents) || input.amountCents < 1 || input.amountCents > left) throw new EngineError("INVALID_REQUEST", `refund from $0.01 up to the $${(left / 100).toFixed(2)} not yet refunded`);
       const tok = s.settlementToken;
@@ -1978,10 +1992,12 @@ export class RecievrEngine {
       const row = at && by.get(new Date(at).toISOString().slice(0, 7));
       if (!row) continue;
       row.payments++;
-      row.receivedCents += s.amountCents;
-      row.refundedCents += Math.min(s.amountCents, (s.refunds ?? []).filter((x) => x.status === "confirmed").reduce((a, x) => a + x.amountCents, 0));
+      const took = s.card?.paid?.amountCents ?? s.amountCents;
+      row.receivedCents += took;
+      // Money a bank is taking back isn't income.
+      row.refundedCents += s.card?.paid?.disputed ? took : Math.min(took, refundedCents(s, false));
       const who = s.deposits[0]?.senders[0]?.toLowerCase() ?? `unknown:${s.id}`;
-      payers.set(who, (payers.get(who) ?? 0) + s.amountCents);
+      payers.set(who, (payers.get(who) ?? 0) + took);
     }
     const sum = (k: "payments" | "receivedCents" | "refundedCents") => months.reduce((a, x) => a + x[k], 0);
     const receivedCents = sum("receivedCents");
@@ -2037,7 +2053,7 @@ export class RecievrEngine {
     const r = this.receiptMail("", s, m);
     // Returning what was overpaid isn't a refund of the order.
     const extra = Math.max(0, (s.receivedCents ?? 0) - s.amountCents);
-    const back = Math.max(0, (s.refunds ?? []).filter((x) => x.status === "confirmed").reduce((a, x) => a + x.amountCents, 0) - extra);
+    const back = Math.max(0, refundedCents(s, false) - extra);
     // "failed" is a payout to the business that needs a person: the customer's own payment was still confirmed.
     const paid = DONE_STATES.has(s.state) || (s.state === "failed" && s.history.some((h) => DONE_STATES.has(h.state)));
     const state = s.state === "refunded" || (paid && back >= s.amountCents) ? "refunded" : s.state === "held" ? "checking" : !paid ? "not_paid" : back > 0 ? "part_refunded" : "paid";
@@ -2048,7 +2064,7 @@ export class RecievrEngine {
       reference: r.reference,
       amountCents: r.amountCents,
       refundedCents: back,
-      ...(paid ? { paidAt: r.paidAt, ...(r.paidWith ? { paidWith: r.paidWith } : {}), ...(r.txHash ? { txHash: r.txHash } : {}), ...(r.chain ? { chain: r.chain } : {}) } : {}),
+      ...(paid ? { paidAt: r.paidAt, ...(r.paidWith ? { paidWith: r.paidWith } : {}), ...(r.byCard ? { byCard: true as const } : {}), ...(r.txHash ? { txHash: r.txHash } : {}), ...(r.chain ? { chain: r.chain } : {}) } : {}),
       checkedAt: this.ports.clock.now(),
       testMode: r.testMode,
     };
@@ -2353,6 +2369,7 @@ export class RecievrEngine {
     }
     if (s.progress && s.quote) view.progress = { ...s.progress, etaSeconds: etaSeconds(s.quote.token.chain, Math.max(0, s.progress.need - s.progress.have)) };
     if (s.payment) view.payment = s.payment;
+    if (s.card?.paid) view.card = { amountCents: s.card.paid.amountCents };
     const paidAt = s.history.filter((x) => x.event === "payment_confirmed").at(-1)?.at;
     if (paidAt) view.paidAt = paidAt.toISOString();
     if (s.movedFrom) view.movedFrom = s.movedFrom;
@@ -2380,7 +2397,7 @@ export class RecievrEngine {
     if (s.state !== "open" && s.state !== "awaiting_payment") throw new EngineError("SESSION_CLOSED", "this checkout can no longer change token");
     if (now >= s.expiresAt) throw new EngineError("SESSION_CLOSED", "this checkout has expired");
     if (s.deposits.length > 0 || s.routerEvents.length > 0) throw new EngineError("SESSION_CLOSED", "a payment has already been seen for this checkout");
-    if (await this.localHolds(s, now)) throw new EngineError("SESSION_CLOSED", "You already have a payment open for this. Finish it first, so you don't pay twice.");
+    if (await this.holds(s, now)) throw new EngineError("SESSION_CLOSED", "You already have a payment open for this. Finish it first, so you don't pay twice.");
     delete s.local;
     if (this.cfg.payerDetailsCents > 0 && s.amountCents >= this.cfg.payerDetailsCents && !s.payer) throw new EngineError("QUOTE_REFUSED", "For a payment this size, add your name and country first.");
 
@@ -2736,6 +2753,69 @@ export class RecievrEngine {
     return now < s.local.until || (this.ports.localHeld ? await this.ports.localHeld(s.id) : true);
   }
 
+  /** Another way of paying is under way, so nothing else may be paid and the checkout can't run out. */
+  private async holds(s: Session, now: Date): Promise<boolean> {
+    return (await this.localHolds(s, now)) || (!!s.card && (now < s.card.until || !!(await this.ports.cardHeld?.(s.id))));
+  }
+
+  /* ---------- paying by card ---------- */
+
+  /** Keeps this checkout for a card payment, so it can't be paid another way as well. Asked again, the same answer. */
+  async beginCard(clientToken: string): Promise<{ sessionId: string; merchantId: string; amountCents: number; label: string }> {
+    const id = await this.sessionIdByToken(clientToken);
+    this.limit(`quote:${id}`, LIMITS.quote);
+    const now = this.ports.clock.now();
+    const s = await this.mutate(id, async (s) => {
+      if (!this.ports.cardHeld) throw new EngineError("NOT_FOUND", "not found");
+      const mine = !!s.card && (await this.ports.cardHeld(id));
+      if (s.state !== "open" && s.state !== "awaiting_payment") throw new EngineError("SESSION_CLOSED", "this checkout can no longer be paid this way");
+      if (mine) return false;
+      if (now >= s.expiresAt) throw new EngineError("SESSION_CLOSED", "this checkout has expired");
+      if (s.deposits.length > 0 || s.routerEvents.length > 0) throw new EngineError("SESSION_CLOSED", "a payment has already been seen for this checkout");
+      if (await this.localHolds(s, now)) throw new EngineError("SESSION_CLOSED", "You already have a payment open for this. Finish it first, so you don't pay twice.");
+      if (this.cfg.payerDetailsCents > 0 && s.amountCents >= this.cfg.payerDetailsCents && !s.payer) throw new EngineError("QUOTE_REFUSED", "For a payment this size, add your name and country first.");
+      s.card = { until: new Date(now.getTime() + 60_000) };
+    });
+    if (!s) throw new EngineError("NOT_FOUND", "checkout not found");
+    const m = (await this.store.getMerchant(s.merchantId)) as Merchant;
+    // Recievr takes nothing from a card payment, so its fee isn't added to one.
+    return { sessionId: s.id, merchantId: s.merchantId, amountCents: s.baseCents ?? s.amountCents, label: `${m.name}: ${s.reference}`.slice(0, 120) };
+  }
+
+  /** The page exists, or never will: from here only a real card payment keeps the checkout. */
+  async cardBegun(sessionId: string): Promise<void> {
+    await this.mutate(sessionId, (s) => (s.card && !s.card.paid ? void (s.card.until = this.ports.clock.now()) : false));
+  }
+
+  /** The provider's own answer: paid, and later any refund or dispute. Telling it twice changes nothing. */
+  async cardPaid(sessionId: string, paid: CardPaid): Promise<void> {
+    await this.mutate(sessionId, (s) => {
+      const was = s.card?.paid;
+      if (was?.id === paid.id) {
+        if (was.refundedCents === paid.refundedCents && was.disputed === paid.disputed) return false;
+        (s.card as { paid?: CardPaid }).paid = { ...paid, paidAt: was.paidAt };
+        if (paid.disputed && !was.disputed) this.emit(s, "checkout.session.disputed", { mode: "card", card_payment: paid.id });
+        if (paid.refundedCents > was.refundedCents) this.emit(s, "checkout.session.refunded", { mode: "card", card_payment: paid.id, refunded_cents: paid.refundedCents });
+        return;
+      }
+      if (s.state === "open") this.apply(s, "quote_issued");
+      if (was || s.deposits.length || s.routerEvents.length || !canTransition(s.state, "payment_confirmed")) {
+        // Paid another way too. The business gives the card payment back in its own account.
+        if (s.duplicates.includes(paid.id)) return false;
+        s.duplicates.push(paid.id);
+        noteOnce(s, `also paid by card (${paid.id}): refund it in the card account`);
+        this.emit(s, "checkout.session.refund_due", { card_payment: paid.id, reason: "duplicate_payment" });
+        return;
+      }
+      s.card = { until: paid.paidAt, paid };
+      // A coin picked earlier wasn't what paid.
+      delete s.quote;
+      delete s.progress;
+      this.apply(s, "payment_confirmed");
+      if (this.apply(s, "settled_direct")) this.emit(s, "checkout.session.completed", { mode: "card", card_payment: paid.id });
+    });
+  }
+
   /** What a payment partner must lock for this checkout. Looking changes nothing. */
   async localTerms(clientToken: string): Promise<{ sessionId: string; merchant: string; units: bigint }> {
     const { s, merchant, units } = await this.localReady(await this.sessionIdByToken(clientToken));
@@ -2751,7 +2831,7 @@ export class RecievrEngine {
     const now = this.ports.clock.now();
     if ((s.state !== "open" && s.state !== "awaiting_payment") || now >= s.expiresAt) throw new EngineError("SESSION_CLOSED", "this checkout can no longer be paid this way");
     if (s.deposits.length > 0 || s.routerEvents.length > 0) throw new EngineError("SESSION_CLOSED", "a payment has already been seen for this checkout");
-    if (await this.localHolds(s, now)) throw new EngineError("SESSION_CLOSED", "You already have a payment open for this. Finish it first, so you don't pay twice.");
+    if (await this.holds(s, now)) throw new EngineError("SESSION_CLOSED", "You already have a payment open for this. Finish it first, so you don't pay twice.");
     if (this.cfg.payerDetailsCents > 0 && s.amountCents >= this.cfg.payerDetailsCents && !s.payer) throw new EngineError("QUOTE_REFUSED", "For a payment this size, add your name and country first.");
     const m = (await this.store.getMerchant(s.merchantId)) as Merchant;
     const refused = new EngineError("QUOTE_REFUSED", "This shop can't take local money right now. Pay another way.");
@@ -3012,8 +3092,9 @@ export class RecievrEngine {
       merchantName: m.name,
       merchantDomain: m.domain,
       reference: s.reference,
-      amountCents: s.amountCents,
+      amountCents: s.card?.paid?.amountCents ?? s.amountCents,
       paidAt: new Date(paidAt),
+      ...(s.card?.paid ? { byCard: true as const } : {}),
       ...(s.quote ? { paidWith: { amount: formatUnits(s.quote.payAmount, s.quote.token.decimals, 6), symbol: s.quote.token.symbol, chainName: CHAINS[s.quote.token.chain].name } } : {}),
       ...(s.payment?.txHash ? { txHash: s.payment.txHash } : {}),
       ...(chain ? { chain } : {}),
@@ -3314,13 +3395,13 @@ export class RecievrEngine {
     if (s.delivery && s.state === "expired" && now.getTime() > s.expiresAt.getTime() + this.cfg.lateWindowSeconds * 1000) delete s.delivery;
     if (s.state === "open") {
       // Nobody picked a coin. The merchant is told, as for any other checkout that closes empty.
-      if (now >= s.expiresAt && this.apply(s, "window_closed_empty")) this.emit(s, "checkout.session.expired", {});
+      if (now >= s.expiresAt && !(await this.holds(s, now)) && this.apply(s, "window_closed_empty")) this.emit(s, "checkout.session.expired", {});
       return;
     }
     const q = s.quote;
     if (!q) return;
     if (["awaiting_payment", "confirming", "expired", "underpaid", "held", "paid"].includes(s.state)) {
-      if (q.mode === "wallet" || q.mode === "local") this.evaluateWallet(s, q, now, (await this.store.getMerchant(s.merchantId)) as Merchant, await this.localHolds(s, now));
+      if (q.mode === "wallet" || q.mode === "local") this.evaluateWallet(s, q, now, (await this.store.getMerchant(s.merchantId)) as Merchant, await this.holds(s, now));
       else await this.evaluateDeposits(s, q, now);
     }
     if (q.mode === "deposit" && s.sameCoin) {
@@ -3455,7 +3536,7 @@ export class RecievrEngine {
         break;
       case "expired":
         if (s.state === "confirming") this.apply(s, "payment_reorged");
-        if (s.state === "awaiting_payment" && this.apply(s, "window_closed_empty")) this.emit(s, "checkout.session.expired", {});
+        if (s.state === "awaiting_payment" && !(await this.holds(s, now)) && this.apply(s, "window_closed_empty")) this.emit(s, "checkout.session.expired", {});
         break;
       case "reorged":
         this.apply(s, "payment_reorged");
@@ -4036,12 +4117,12 @@ function countedAmount(s: Session, q: SessionQuote, r: DepositEvaluation): bigin
 
 /** Cents refunded so far; with `waiting`, refunds not yet sent count too. */
 /** What can still go back: everything the customer really paid, so an overpayment can be returned too. */
-export const refundableCents = (s: Pick<Session, "refunds" | "amountCents" | "receivedCents">): number => Math.max(s.amountCents, s.receivedCents ?? 0) - refundedCents(s, true);
+export const refundableCents = (s: Pick<Session, "refunds" | "amountCents" | "receivedCents" | "card">): number => s.card?.paid ? 0 : Math.max(s.amountCents, s.receivedCents ?? 0) - refundedCents(s, true);
 /** How long a buyer's delivery details are kept after they paid. */
 export const DELIVERY_DAYS = 90;
 
-export function refundedCents(s: Pick<Session, "refunds">, waiting: boolean): number {
-  return (s.refunds ?? []).filter((r) => r.status === "confirmed" || (waiting && (r.status === "waiting" || r.status === "asking"))).reduce((a, r) => a + r.amountCents, 0);
+export function refundedCents(s: Pick<Session, "refunds" | "card">, waiting: boolean): number {
+  return (s.card?.paid?.refundedCents ?? 0) + (s.refunds ?? []).filter((r) => r.status === "confirmed" || (waiting && (r.status === "waiting" || r.status === "asking"))).reduce((a, r) => a + r.amountCents, 0);
 }
 
 /** Settlement coins are dollar stablecoins: one cent is 10^(decimals-2) units. */
@@ -4078,6 +4159,7 @@ export const SUBSCRIBABLE_EVENTS: readonly WebhookEventType[] = [
   "checkout.session.expired",
   "checkout.session.held",
   "checkout.session.refund_due",
+  "checkout.session.disputed",
   "checkout.session.issue_reported",
   "payout.settled",
   "payout.sent",
@@ -4122,6 +4204,8 @@ function sampleData(type: WebhookEventType): Record<string, unknown> {
       return { ...session, reason: "screening" };
     case "checkout.session.refund_due":
       return { ...session, tx_hash: tx, reason: "duplicate_payment" };
+    case "checkout.session.disputed":
+      return { ...session, mode: "card", card_payment: "sample_card_0001" };
     case "checkout.session.refunded":
       return { ...session, refund_id: "sample_rfd_0001", refund_cents: 4900, refunded_cents: 4900, chain: "base", symbol: "USDC", to: "0x" + "0".repeat(40), tx_hash: tx };
     case "checkout.session.issue_reported":

@@ -21,6 +21,7 @@ import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { CHAINS, FEE_LEVEL, NATIVE, SAME_COIN_CHAINS, VERIFIED_TOKENS, confirmationsFor, etaSeconds, isCheckoutChain, isSameToken, settlementAsset, take, BoundedMap, clientKeys, type Bucket, type ChainId, type Token } from "@recievr/core";
 import type { LivePrices } from "@recievr/chain";
+import { cardRoutes, type CardService } from "./cards.js";
 import { CONSENT_LANGUAGES, EngineError, RECEIPT_CONSENT, REPORT_CATEGORIES, SIMULATED_OUTCOMES, refundedCents, type CheckoutView, type ConsentLanguage, type RecievrEngine, type PayoutService, type ReportCategory, type SandboxSimulator, type Session, type SimulatedOutcome } from "@recievr/engine";
 
 export type ServerDeps = {
@@ -70,6 +71,8 @@ export type ServerDeps = {
   geo?: { header: string; blocked: readonly string[] };
   /** Paying with local money. Absent, and nothing sets it yet, its routes don't exist. */
   local?: LocalService;
+  /** Paying by card, in the business's own account with a card provider. */
+  cards?: CardService;
 };
 
 /** What the customer's wallet sends: exact allowances first (never unlimited), then the payment. */
@@ -437,6 +440,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
           ["Paid to", `${esc(x.merchantName)}<br>${esc(x.merchantDomain)}`],
           ["Order", esc(x.reference)],
           ...(x.paidAt ? [["Paid", esc(time(x.paidAt))] as [string, string]] : []),
+          ...(x.byCard ? [["With", "Card"] as [string, string]] : []),
           ...(x.paidWith ? [["With", `${esc(x.paidWith.amount)} ${esc(x.paidWith.symbol)} on ${esc(x.paidWith.chainName)}`] as [string, string]] : []),
         ];
         return sendPage(
@@ -667,6 +671,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   app.get("/v1/checkout", async (req) => {
     const localMoney = await deps.local?.offered(checkoutToken(req));
+    const card = await deps.cards?.offered(checkoutToken(req));
     const v = await deps.engine.checkout(checkoutToken(req));
     const allowed = v.merchant.networks;
     const only = v.merchant.onlyCoin ?? {};
@@ -693,6 +698,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       ...(v.payerDetails ? { payerDetails: v.payerDetails } : {}),
       ...(localRates ? { localRates } : {}),
       ...(localMoney ? { localMoney } : {}),
+      ...(card ? { card } : {}),
       ...(v.merchant.color ? { brandColor: v.merchant.color } : {}),
       ...(v.merchant.logo ? { merchantLogo: `/img/${v.merchant.logo}` } : {}),
       ...(await resume(v)),
@@ -728,6 +734,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   });
 
   if (deps.local) app.register(localRoutes(deps.local, checkoutToken));
+  if (deps.cards) app.register(cardRoutes(deps.cards, checkoutToken));
 
   /* ----- the customer's voice: reports and a rating ----- */
   app.post(

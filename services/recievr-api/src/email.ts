@@ -123,6 +123,7 @@ function receiptRows(r: ReceiptMail): [string, string][] {
     ["Receipt", r.receiptId],
     ["Date", when(r.paidAt)],
     ...(r.paidWith ? ([["Paid with", `${r.paidWith.amount} ${r.paidWith.symbol} on ${r.paidWith.chainName}`]] as [string, string][]) : []),
+    ...(r.byCard ? ([["Paid with", "Card"]] as [string, string][]) : []),
     ...(r.txHash ? ([["Transaction", r.txHash]] as [string, string][]) : []),
   ];
 }

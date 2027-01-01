@@ -142,6 +142,7 @@ function sessionView(s: Session) {
     amountCents: s.amountCents,
     state: s.state,
     createdAt: s.createdAt,
+    byCard: !!s.card?.paid,
     paidWith: s.quote ? { chain: s.quote.token.chain, symbol: s.quote.token.symbol, mode: s.quote.mode } : null,
     txHash: (s as { payment?: { txHash?: string } }).payment?.txHash ?? null,
   };

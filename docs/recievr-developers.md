@@ -388,6 +388,7 @@ Every checkout event's `data` carries `session_id`, `reference` and `amount_cent
 | `checkout.session.expired` | Nothing arrived in time | |
 | `checkout.session.held` | The payer was flagged; a person must look | |
 | `checkout.session.refund_due` | A second payment arrived for a completed checkout | |
+| `checkout.session.disputed` | A card payment the buyer's bank is taking back | `mode: "card"`, `card_payment` |
 | `checkout.session.issue_reported` | The customer reported a problem on the checkout page | |
 | `payout.settled` | Your share of a payment reached your wallet | `amount`, `fee`, `tx_hash`, and `batch_id`, `batch_size`, `batch_amount` or `direct: true`. A Bitcoin payment is paid out in Bitcoin, with `amount` in satoshis and `network_fee` |
 | `payout.sent`, `payout.failed` | A payout you created was sent or failed | |
@@ -556,6 +557,7 @@ All settings start with `RECIEVR_`. The full annotated list is `services/recievr
 | `RECIEVR_NATIVE_COINS` | | `1` (default) receives each watched network's own coin (ETH, BNB, POL, AVAX) as well, on networks with an xpub and a company wallet whose nodes answer for recent blocks. Needs `RECIEVR_PRIVATE_WATCH=0`: a balance can't be read without naming the address, so run your own nodes for privacy |
 | `RECIEVR_LOCAL_PRICES` | | `1` (default) shows an approximate local price under the dollar price, from the European Central Bank's daily reference rates (one read of a public file every 3 hours; nothing about customers is sent). Display only: it never changes what is charged. Hidden when the rates are more than 6 days old. `0` turns it off |
 | `RECIEVR_BITCOIN_ESPLORA` | Live, to receive Bitcoin | Two Bitcoin data services in the Esplora format, on different hosts, comma separated. A payment counts only when both report it in the same block. Also needs `RECIEVR_XPUB_BITCOIN`, `RECIEVR_HOT_BITCOIN` (Recievr's Bitcoin fee address, the signer's `feeAddress`) and `RECIEVR_PRIVATE_WATCH=0` |
+| `RECIEVR_CARDS` | Off | `1` lets businesses connect their own card account (Stripe or Mollie) and take cards. Needs `RECIEVR_DATA_KEY`, since it holds their keys. Turned off, payments already made are still followed |
 | `RECIEVR_SOLANA` | Off | `1` takes USDC and USDT on Solana. Needs the signer's Solana calls and `RECIEVR_SOLANA_RPC`, `RECIEVR_SOLANA_SIGNER_KEY`, `RECIEVR_HOT_SOLANA`: see [recievr-solana-signer.md](recievr-solana-signer.md) |
 | `RECIEVR_XPUB_<CHAIN>` | Per chain | Public key for deposit addresses. Printed by the signer; a private key is refused |
 | `RECIEVR_VAULT_XPUB_<CHAIN>` | Production, per chain with a hot wallet | Public key of the company-wallet branch. Printed by the signer |
