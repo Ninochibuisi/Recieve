@@ -511,13 +511,13 @@ pre.mini { overflow-x: auto; color: var(--text-2); min-height: 112px; }
 /* ---------- the look the apps share: white on grey, softer corners ---------- */
 .plan, .route-out, .mini, .never, .code-win { border-radius: 26px; box-shadow: none; }
 /* a plan: its price on the tray, what's in it on the paper */
-.plan { padding: 6px; background: var(--tray, #e3e6eb); border-radius: 30px; }
+.plan { padding: 8px; background: var(--tray, #e3e6eb); border-radius: 30px; }
 .plan > .plan-name { margin: 20px 20px 0; }
 .plan > .plan-price, .plan > .plan-note { margin-inline: 20px; }
-.plan > .plan-list { flex: 1; align-content: start; margin-top: 22px; padding: 20px; border: 0; border-radius: 24px; background: var(--white); }
+.plan > .plan-list { flex: 1; align-content: start; margin-top: 24px; padding: 20px; border: 0; border-radius: 24px; background: var(--white); }
 .plan-live { background: var(--ink-0); }
 .plan-live > .plan-list { background: rgba(242, 244, 248, 0.07); }
-.plan-live > .pill { margin: 16px 14px 14px; align-self: flex-start; }
+.plan-live > .pill { margin: 16px 12px 12px; align-self: flex-start; }
 .never { background: var(--white); }
 .try-frame { border-radius: 36px; box-shadow: none; }
 .try-frame iframe, .try-frame > div, .try-frame > button { border-radius: 26px; }
