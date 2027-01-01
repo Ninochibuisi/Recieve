@@ -4,7 +4,7 @@ import { useState } from "react";
 import type { CheckoutApi, Progress, QuoteView, SessionView } from "../api";
 import { BRAND } from "../brand";
 import { useToast } from "../ui/feedback";
-import { CheckIcon, CopyChip, PayButton, ReportLink, TokenGlyph, useCopy } from "../ui/primitives";
+import { BankIcon, CheckIcon, CopyChip, PayButton, ReportLink, TokenGlyph, useCopy } from "../ui/primitives";
 import { EmailReceipt } from "./EmailReceipt";
 import { displayPay, rateLine } from "./Review";
 
@@ -13,7 +13,7 @@ const day = (ms: number) => new Date(ms).toLocaleDateString(dateLocale(), { day:
 const time = (ms: number) => new Date(ms).toLocaleTimeString(dateLocale(), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 /** A ticket the customer can keep. */
-export function Receipt({ session, quote, txHash, paidAt, paidOn, embedded, onDone, api, onReport }: { session: SessionView; quote: QuoteView; paidOn?: Progress["paidOn"]; txHash: string; paidAt: number; embedded: boolean; onDone: () => void; api: CheckoutApi; onReport: () => void }) {
+export function Receipt({ session, quote, local, txHash, paidAt, paidOn, embedded, onDone, api, onReport }: { session: SessionView; /** Null when it was paid from a bank account: then `local` says what was sent. */ quote: QuoteView | null; local?: { amount: string; method: string }; paidOn?: Progress["paidOn"]; txHash: string; paidAt: number; embedded: boolean; onDone: () => void; api: CheckoutApi; onReport: () => void }) {
   const { copied, copy } = useCopy();
   const receiptId = session.id.replace(/^sess_/, "").toUpperCase();
   return (
@@ -51,6 +51,18 @@ export function Receipt({ session, quote, txHash, paidAt, paidOn, embedded, onDo
             </div>
           </div>
 
+          {local ? (
+            <div className="paid-with">
+              <span className="bank-icon" aria-hidden="true">
+                <BankIcon />
+              </span>
+              <span className="grow">
+                <span className="pw-amount num">{local.amount}</span>
+                <span className="pw-sub">{local.method}</span>
+              </span>
+            </div>
+          ) : null}
+          {quote ? (
           <div className="paid-with">
             <TokenGlyph symbol={paidOn?.symbol ?? quote.option.symbol} chain={paidOn?.chain ?? quote.option.chain} size={36} />
             <span className="grow">
@@ -60,6 +72,7 @@ export function Receipt({ session, quote, txHash, paidAt, paidOn, embedded, onDo
               <span className="pw-sub"><T k="on {chainName}{rateLine}" v={{ chainName: paidOn?.chainName ?? quote.option.chainName, rateLine: !quote.direct && <> · {rateLine(quote)}</> }} /></span>
             </span>
           </div>
+          ) : null}
         </div>
 
         <div className="ticket-stub">

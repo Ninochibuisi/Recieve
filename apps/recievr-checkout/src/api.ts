@@ -61,6 +61,8 @@ export type SessionView = {
   brandColor?: string;
   /** The shop's own logo, on this same server. */
   merchantLogo?: string;
+  /** This checkout can be paid from a bank account in these countries. `open`: one is already under way. */
+  localMoney?: { countries: { code: string; currency: string; methods: string[] }[]; open: boolean };
   /** Where the customer left off, when they come back to a page they had open. */
   resume?: { progress: Progress; quote?: QuoteView };
 };
@@ -111,7 +113,30 @@ export type ReportAnswer = { id: string; outcome: ReportOutcome; escalated: bool
 
 export type TokenCheck = { ok: true; option: PayOption } | { ok: false; message: string };
 
+/** A payment from a bank account. Amounts are in the currency's smallest unit. */
+export type LocalView = {
+  step: "finding" | "pay" | "checking" | "help" | "try_again" | "paid" | "ended";
+  currency: string;
+  amount: string;
+  pay_by: string;
+  /** Only once the shop's money is locked. */
+  pay_to?: { method: string; bank: string; number: string; holder: string; code: string };
+};
+export interface LocalApi {
+  price(country: string): Promise<{ currency: string; amount: string } | null>;
+  /** Whether we know who is paying. Never why not. */
+  person(): Promise<"needed" | "waiting" | "no" | "yes">;
+  prove(): Promise<{ url: string }>;
+  start(country: string, agreed: string): Promise<LocalView>;
+  status(): Promise<LocalView>;
+  sent(): Promise<LocalView>;
+  /** The checkout's own word that the shop has been paid. Null until then. */
+  finished(): Promise<{ txHash: string; paidAt: number } | null>;
+}
+
 export interface CheckoutApi {
+  /** Paying from a bank account, where the session offers it. */
+  local?: LocalApi;
   session(): Promise<SessionView>;
   quote(optionId: string, mode: Mode): Promise<QuoteView>;
   /**

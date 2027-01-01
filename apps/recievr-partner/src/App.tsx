@@ -107,6 +107,12 @@ function Start({ cfg, onIn }: { cfg: Config; onIn: (s: Secrets) => void }) {
     e.preventDefault();
     if (!me) return;
     setBusy(true);
+    try {
+      await client(cfg.api, key.trim()).agree();
+    } catch (x) {
+      setOops(say(x));
+      return setBusy(false);
+    }
     const s: Secrets = { apiKey: key.trim(), key: newKey(), accounts: me.accounts };
     await save(s, pw);
     onIn(s);
@@ -140,10 +146,16 @@ function Start({ cfg, onIn }: { cfg: Config; onIn: (s: Secrets) => void }) {
           <input type="checkbox" required />
           <span>This is my account</span>
         </label>
+        <label className="tick">
+          <input type="checkbox" required />
+          <span>Banks can take a transfer back after a fraud report, even months later. If that happens, the loss is mine.</span>
+        </label>
+        <p className="hint">You stay safe by only confirming money from the exact name shown.</p>
         <Field label="Choose a password">
           <input type="password" autoComplete="new-password" minLength={10} value={pw} onChange={(e) => setPw(e.target.value)} required />
         </Field>
         <p className="hint">10 characters or more. We can't reset it.</p>
+        <Oops text={oops} />
         <button className="main" disabled={busy}>{busy ? "Setting up…" : "Start"}</button>
       </form>
     </Door>

@@ -37,7 +37,7 @@ const h = await harness({
   local: {
     at: { chain: "ethereum", address: t.contract, token: USDC },
     held: (id) => LocalService.held(store, id),
-    service: (engine) => (service = new LocalService({ engine, desk: t.desk, store, person: async (id) => ({ id, name: "Maria da Silva Souza" }), partners, partnerOrigin: APP, funds: t.fundsOf, market: async () => t.net.market, countries: { BR: t.here }, decimals: 6, now: t.now })),
+    service: (engine) => (service = new LocalService({ engine, desk: t.desk, store, people: { start: async () => ({ url: "https://id.example" }), state: async () => "yes", find: async (id) => ({ id, name: "Maria da Silva Souza" }) }, checkoutUrl: (s) => s, bankFeeds: {}, partners, partnerOrigin: APP, funds: t.fundsOf, market: async () => t.net.market, countries: { BR: t.here }, decimals: 6, now: t.now })),
   },
 });
 // The live server runs this every second too.
@@ -124,6 +124,9 @@ try {
     await p.getByText("lucia@example.com").waitFor();
     await shot("p1-hello");
     await p.getByLabel("This is my account").check();
+    await p.getByRole("button", { name: "Start" }).click();
+    assert.ok((await store.allPartners()).every((x) => !x.agreedAt), "nothing starts until they accept that a transfer can be taken back");
+    await p.getByLabel(/take a transfer back after a fraud report/).check();
     await p.getByLabel("Choose a password").fill(password);
     await p.getByRole("button", { name: "Start" }).click();
     await p.getByRole("heading", { name: "Lucia Prado Lima" }).waitFor();

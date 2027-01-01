@@ -11,12 +11,14 @@ import { Review, displayPay } from "./screens/Review";
 import { FeedbackProvider, OfflineBanner, useToast } from "./ui/feedback";
 import { BackIcon, CloseIcon, LockIcon } from "./ui/primitives";
 import { RecievrLogo } from "./ui/logo";
+import type { PaidLocally } from "./screens/Local";
 import { BRAND } from "./brand";
 import { walletErrorMessage, type Connection } from "./wallet/wallet";
 
 // Not needed to start paying, so fetched while the customer reads the first screen.
-const later = { receipt: () => import("./screens/Receipt"), report: () => import("./screens/Report") };
+const later = { receipt: () => import("./screens/Receipt"), report: () => import("./screens/Report"), local: () => import("./screens/Local") };
 const Receipt = lazy(() => later.receipt().then((m) => ({ default: m.Receipt })));
+const Local = lazy(() => later.local().then((m) => ({ default: m.Local })));
 const ReportSheet = lazy(() => later.report().then((m) => ({ default: m.ReportSheet })));
 
 type Screen =
@@ -24,6 +26,7 @@ type Screen =
   | { name: "error"; message: string; retry?: boolean }
   | { name: "choose" }
   | { name: "expired" }
+  | { name: "local"; paid?: PaidLocally }
   | { name: "review"; quote: QuoteView }
   | { name: "progress"; quote: QuoteView; progress: Progress };
 
@@ -83,7 +86,7 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
     newest.current = typeof v === "function" ? v(from) : v;
     const same = from.name === newest.current.name || from.name === "loading";
     if (same) show(newest.current);
-    else move(() => flushSync(() => show(newest.current)), from.name === "review" && newest.current.name === "choose" ? "back" : "in", "amount");
+    else move(() => flushSync(() => show(newest.current)), (from.name === "review" || from.name === "local") && newest.current.name === "choose" ? "back" : "in", "amount");
   }, []);
   const [mode, setMode] = useState<Mode>("wallet");
   const [busy, setBusy] = useState<string | null>(null);
@@ -118,6 +121,8 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
           setMode("deposit");
           return setScreen({ name: "review", quote });
         }
+        // A payment from their bank is under way, or just finished: back to it, never to a second way to pay.
+        if (s.localMoney?.open && api.local) return setScreen({ name: "local" });
         setScreen({ name: "choose" });
       })
       .catch((e) => e instanceof NoConnection ? setScreen({ name: "error", message: e.message, retry: true }) : setScreen({ name: "error", message: t("We couldn't load this checkout. Check the link or ask the store for a new one.") }));
@@ -241,7 +246,8 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
     post("closed");
   };
 
-  const canBack = screen.name === "review" && walletStage === "idle";
+  const [localBusy, setLocalBusy] = useState(false);
+  const canBack = (screen.name === "review" && walletStage === "idle") || (screen.name === "local" && !screen.paid && !localBusy);
 
   const completed = screen.name === "progress" && screen.progress.step === "completed";
   useEffect(() => {
@@ -258,13 +264,13 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
       <main className="card">
         <header className="masthead">
           {canBack ? (
-            <button className="icon-btn" onClick={back} aria-label={t("Back to coins")}>
+            <button className="icon-btn" onClick={back} aria-label={screen.name === "local" ? t("Back") : t("Back to coins")}>
               <BackIcon />
             </button>
           ) : (
             <span className="icon-spacer" />
           )}
-          {screen.name === "choose" || screen.name === "review" || screen.name === "loading" ? (
+          {screen.name === "choose" || screen.name === "review" || screen.name === "loading" || screen.name === "local" ? (
             <h1 className="masthead-title"><T k="{lock} Secure checkout" v={{ lock: <LockIcon /> }} /></h1>
           ) : (
             <span className="masthead-title"><T k="{lock} Secure checkout" v={{ lock: <LockIcon /> }} /></span>
@@ -299,7 +305,17 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
             </section>
           )}
           {session && screen.name === "expired" && <Problem session={session} progress={{ step: "expired" }} onReport={() => setReporting(true)} />}
-          {session && screen.name === "choose" && <Choose session={session} onChoose={choose} busy={busy} api={api} />}
+          {session && screen.name === "choose" && <Choose session={session} onLocal={() => setScreen({ name: "local" })} onChoose={choose} busy={busy} api={api} />}
+          {session && api.local && screen.name === "local" && !screen.paid && (
+            <Suspense fallback={<Skeleton />}>
+              <Local session={session} api={{ ...api, local: api.local }} embedded={embedded} onBack={back} onBusy={setLocalBusy} onReport={() => setReporting(true)} onPaid={(paid) => { post("completed"); setLocalBusy(false); move(() => flushSync(() => setScreen({ name: "local", paid })), "in", "amount"); }} />
+            </Suspense>
+          )}
+          {session && screen.name === "local" && screen.paid && (
+            <Suspense fallback={<Skeleton />}>
+              <Receipt session={session} quote={null} local={screen.paid} txHash={screen.paid.txHash} paidAt={screen.paid.paidAt} embedded={embedded} onDone={close} api={api} onReport={() => setReporting(true)} />
+            </Suspense>
+          )}
           {session && screen.name === "review" && (
             <Review
               session={session}

@@ -8,7 +8,7 @@
  * the session.
  */
 import { currentLang, say, t } from "./i18n";
-import type { CheckoutApi, Mode, Progress, QuoteView, ReceiptStatus, ReportAnswer, SessionView } from "./api";
+import type { CheckoutApi, LocalView, Mode, Progress, QuoteView, ReceiptStatus, ReportAnswer, SessionView } from "./api";
 
 const TOKEN_RE = /^cs_[A-Za-z0-9_-]{43}$/;
 
@@ -79,6 +79,18 @@ export function httpApi(token: string, base = ""): CheckoutApi {
     proof: () => call<{ url: string }>("/v1/checkout/proof", { method: "POST", body: "{}" }),
     feedback: async (rating, comment) => {
       await call("/v1/checkout/feedback", { method: "POST", body: JSON.stringify({ rating, ...(comment ? { comment } : {}) }) });
+    },
+    local: {
+      price: async (country) => (await call<{ price: { currency: string; amount: string } | null }>(`/v1/checkout/local/price?country=${country}`)).price,
+      person: async () => (await call<{ person: "needed" | "waiting" | "no" | "yes" }>("/v1/checkout/local/person")).person,
+      prove: () => call<{ url: string }>("/v1/checkout/local/person", { method: "POST", body: "{}" }),
+      start: (country, agreed) => call<LocalView>("/v1/checkout/local", { method: "POST", body: JSON.stringify({ country, agreed }) }),
+      status: () => call<LocalView>("/v1/checkout/local"),
+      sent: () => call<LocalView>("/v1/checkout/local/sent", { method: "POST", body: "{}" }),
+      finished: async () => {
+        const { progress: p } = await call<{ progress: Progress }>("/v1/checkout/status");
+        return p.step === "completed" ? { txHash: p.txHash, paidAt: p.paidAt } : null;
+      },
     },
     quote: (optionId: string, mode: Mode) => call<QuoteView>("/v1/checkout/quote", { method: "POST", body: JSON.stringify({ option_id: optionId, mode }) }),
     async payFromWallet(_quoteId, wallet, onStage) {

@@ -59,7 +59,10 @@ test("everything the server can tell a customer is translated", () => {
   // Refusals while choosing how to pay, read from the engine so a new one can't be missed.
   const engine = readFileSync(new URL("../../../packages/recievr-engine/src/engine.ts", import.meta.url), "utf8");
   for (const m of engine.matchAll(/EngineError\("QUOTE_REFUSED", (?:"([^"]+)"|`([^`]+)`)\)/g)) said.add(m[1] ?? (m[2] as string).replace(/\$\{[^}]*Symbol\}/, "TRX").replace(/\$\$\{[^}]*\}/, "$5").replace(/\$\{[^}]*\}/, "Tron"));
-  assert.ok(said.size > 35);
+  // And what a customer paying from their bank can be told.
+  const local = (f: string) => readFileSync(new URL(`../../../packages/recievr-local/src/${f}.ts`, import.meta.url), "utf8");
+  for (const m of (local("desk").split("Money arrived in a partner's account")[0] + local("people")).matchAll(/LocalError\("(?!NOT_FOUND)[A-Z_]+", "([^"]+)"\)/g)) said.add(m[1] as string);
+  assert.ok(said.size > 45);
   for (const lang of Object.keys(LANGUAGES).filter((l) => l !== "en") as Lang[]) {
     setLang(lang);
     assert.equal(currentLang(), lang);

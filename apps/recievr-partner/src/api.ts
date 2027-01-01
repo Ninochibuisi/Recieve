@@ -33,6 +33,8 @@ export function client(base: string, key: string) {
   };
   return {
     me: () => call<Me>("GET", "me"),
+    /** They accept that a bank may take a transfer back, and that the loss is theirs. No orders come before this. */
+    agree: () => call("POST", "agree"),
     asks: async (): Promise<Question[]> => (await call<{ data: (Record<string, unknown> & { id: string })[] }>("GET", "asks")).data.map((x) => ({ id: x.id, ask: revive(x) })),
     answer: (id: string, signature: string) => call("POST", `asks/${id}`, { signature }),
     rate: (rate: number) => call("POST", "rate", { rate }),

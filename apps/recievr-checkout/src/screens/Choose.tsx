@@ -4,7 +4,8 @@ import { formatUsd } from "@recievr/core/amounts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CheckoutApi, Network, PayOption, SessionView } from "../api";
 import { useToast } from "../ui/feedback";
-import { BackIcon, Chevron, CloseIcon, SearchIcon, TokenGlyph, humanEta } from "../ui/primitives";
+import { methodName } from "../local-money";
+import { BankIcon, BackIcon, Chevron, CloseIcon, SearchIcon, TokenGlyph, humanEta } from "../ui/primitives";
 import { PayCard, ToPill, useSheet } from "../ui/sheet";
 import { localPrice } from "../local-price";
 
@@ -57,7 +58,7 @@ export function shortList(assets: Asset[], last: string | null, max = 5): Asset[
 }
 
 /** First screen: the amount, who it goes to, and the coin. The network comes next. */
-export function Choose({ session, onChoose, busy, api }: { session: SessionView; onChoose: (o: PayOption) => void; busy: string | null; api: CheckoutApi }) {
+export function Choose({ session, onChoose, onLocal, busy, api }: { onLocal: () => void; session: SessionView; onChoose: (o: PayOption) => void; busy: string | null; api: CheckoutApi }) {
   const local = localPrice(session.amountCents, session.localRates, navigator.languages ?? [navigator.language]);
   const due = formatUsd(session.amountCents);
   const [needsPayer, setNeedsPayer] = useState(session.payerDetails === "needed");
@@ -96,6 +97,21 @@ export function Choose({ session, onChoose, busy, api }: { session: SessionView;
       <div className="sheet-card pay-card" hidden={needsPayer}>
         <h2 className="card-label">{t("Pay with")}</h2>
         <ul className="coin-list">
+          {session.localMoney ? (
+            <li>
+              <button className="coin-row" onClick={onLocal} disabled={busy !== null}>
+                <span className="bank-icon" aria-hidden="true">
+                  <BankIcon />
+                </span>
+                <span className="grow">
+                  <span className="coin-sym">{t("Bank transfer")}</span>
+                  <span className="coin-name">{t("From your bank app")}</span>
+                </span>
+                <span className="coin-net">{session.localMoney.countries.length === 1 ? methodName(session.localMoney.countries[0]?.methods[0] ?? "") : t("{n} countries", { n: session.localMoney.countries.length })}</span>
+                <Chevron />
+              </button>
+            </li>
+          ) : null}
           {shown.map((a) => {
             const one = a.options.length === 1 ? a.options[0] : null;
             const isBusy = a.options.some((o) => o.id === busy);

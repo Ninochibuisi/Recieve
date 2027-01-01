@@ -417,6 +417,72 @@ try {
     await p.getByText("Amount due").waitFor();
   });
 
+  const bank = async (how, ctx = {}) => {
+    const p = await newPage({ viewport: { width: 390, height: 844 }, locale: "pt-BR", ...ctx });
+    await p.goto(`${B}/?session=sess_demo0000${how}&local=${how}&lang=en`);
+    await p.getByRole("button", { name: /^Bank transfer/ }).click();
+    return p;
+  };
+  const upToSend = async (p) => {
+    await p.getByRole("button", { name: "Confirm who you are" }).click();
+    await p.getByRole("button", { name: /^Pay R\$/ }).click();
+    await p.getByText("Send exactly").waitFor();
+  };
+
+  await step("bank transfer: price in their own money, who they are first, then where to pay, then a receipt", async () => {
+    const p = await bank("well");
+    await p.getByText("First, confirm who you are.").waitFor();
+    assert.equal(await p.getByLabel("Your bank is in").inputValue(), "BR", "their own country is picked");
+    assert.equal(await p.getByRole("button", { name: /^Pay R/ }).count(), 0, "no paying before we know who it is");
+    await p.getByLabel("Your bank is in").selectOption("DE");
+    await p.getByText("SEPA Instant, from your own bank app").waitFor();
+    await p.getByLabel("Your bank is in").selectOption("BR");
+    await usable(p, "bank transfer, the price");
+    if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/local-1.png` });
+    await upToSend(p);
+    for (const x of ["00012345678", "K7Q2RM", "Lucia Prado Lima", "708.21"]) await p.getByText(x, { exact: true }).waitFor();
+    assert.equal(await p.getByRole("button", { name: "Back", exact: true }).count(), 0, "no second way to pay while this one is open");
+    const sent = p.getByRole("button", { name: "I've sent it" });
+    const box = await sent.boundingBox();
+    assert.ok(box && box.y + box.height <= 844, "the button that protects them is on screen without scrolling");
+    await usable(p, "bank transfer, where to pay");
+    if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/local-2.png` });
+    await sent.click();
+    await p.getByRole("heading", { name: "Waiting for your transfer" }).waitFor();
+    if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/local-3.png` });
+    await usable(p, "bank transfer, waiting");
+    await p.getByRole("heading", { name: "Payment complete" }).waitFor();
+    await p.getByText("Pix", { exact: true }).waitFor();
+    if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/local-4.png` });
+  });
+
+  await step("bank transfer: someone we can't check, nobody free, and a payment a person must settle each say what to do", async () => {
+    const no = await bank("no");
+    await no.getByRole("button", { name: "Confirm who you are" }).click();
+    await no.getByText("We couldn't confirm who you are. Pay another way.").waitFor();
+    await no.getByRole("button", { name: "Pay another way" }).click();
+    await no.getByRole("button", { name: /^USDC,/ }).waitFor();
+    const none = await bank("nobody");
+    await none.getByText("Nobody can take this right now.").waitFor();
+    assert.equal(await none.getByRole("button", { name: "Confirm who you are" }).count(), 0, "no papers asked for nothing");
+    const help = await bank("help");
+    await upToSend(help);
+    await help.getByRole("button", { name: "I've sent it" }).click();
+    await help.getByRole("heading", { name: "We're checking your payment" }).waitFor();
+    await help.getByText("Don't pay again.").waitFor();
+  });
+
+  await step("bank transfer isn't shown where it isn't offered, and its screens load only when chosen", async () => {
+    const p = await newPage();
+    const got = [];
+    p.on("request", (r) => got.push(r.url()));
+    await p.goto(`${B}/?session=sess_demo000001`);
+    await p.locator(".due-amount").waitFor();
+    await p.waitForTimeout(800);
+    assert.equal(await p.getByRole("button", { name: /^Bank transfer/ }).count(), 0);
+    assert.equal(got.some((u) => /\/Local-/.test(u)), false);
+  });
+
   await step("every screen above is usable at four widths, light and dark", async () => {
     const u = usability();
     assert.equal(u.problems.length, 0, `${u.screens} screens, ${u.problems.length} found:\n  ${u.problems.join("\n  ")}`);
