@@ -1,5 +1,6 @@
 import { useId, useMemo, useState, type ReactNode } from "react";
 import qrcode from "qrcode-generator";
+import { Icon } from "./icons";
 
 /* ---------- buttons and fields ---------- */
 
@@ -96,16 +97,16 @@ export function Secret({ label, value, where }: { label: string; value: string; 
 export function Dialog({ title, children, onClose }: { title: string; children: ReactNode; onClose?: () => void }) {
   const id = useId();
   return (
-    <div className="scrim" onKeyDown={(e) => e.key === "Escape" && onClose?.()}>
+    <div className="scrim" onKeyDown={(e) => e.key === "Escape" && onClose?.()} onMouseDown={(e) => e.target === e.currentTarget && !e.currentTarget.querySelector("input, textarea, select") && onClose?.()}>
       <div className="dialog" role="dialog" aria-modal="true" aria-labelledby={id}>
-        <div className="row between">
+        <div className="dialog-head">
           <h2 id={id} className="h2">
             {title}
           </h2>
           {onClose ? (
-            <Button kind="ghost" className="btn-sm" onClick={onClose} aria-label="Close">
-              Close
-            </Button>
+            <button type="button" className="round round-sm" onClick={onClose} aria-label="Close">
+              {Icon.close}
+            </button>
           ) : null}
         </div>
         {children}

@@ -1,5 +1,5 @@
 /** What happens now, as it happens: a sale slides in the moment it's paid, and the numbers on screen follow. */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, type Sale } from "./api";
 import { site } from "./site";
 
@@ -20,7 +20,7 @@ export function useSales(then: () => void): void {
 }
 
 /** A number that runs to its new value instead of jumping. */
-export function Rolling({ value, show = String }: { value: number; show?: (n: number) => string }) {
+export function Rolling({ value, show = String }: { value: number; show?: (n: number) => ReactNode }) {
   const [at, setAt] = useState(value);
   const from = useRef(value);
   useEffect(() => {
@@ -45,10 +45,13 @@ export function Rolling({ value, show = String }: { value: number; show?: (n: nu
 }
 
 /** Asks every few seconds while the page is in view. Sales from before it was opened aren't news. */
-export function LiveSales({ org }: { org: string }) {
+export function LiveSales({ org, onLook }: { org: string; /** Payments that need a person, whenever that changes. */ onLook: (l: (Omit<Sale, "at"> & { state: string })[]) => void }) {
+  const tell = useRef(onLook);
+  tell.current = onLook;
   const [shown, setShown] = useState<Sale[]>([]);
   useEffect(() => {
     let seen: Set<string> | null = null;
+    let looked = "";
     let stop = false;
     // Switching to test mode changes which server is asked before this page is gone.
     const mode = site.mode;
@@ -56,6 +59,9 @@ export function LiveSales({ org }: { org: string }) {
       if (document.visibilityState !== "visible" || site.mode !== mode) return;
       const r = await api.pulse(org).catch(() => null);
       if (!r || stop) return;
+      const now = r.look.map((x) => `${x.id}${x.state}`).join();
+      if (now !== looked) tell.current(r.look);
+      looked = now;
       const fresh = seen ? r.paid.filter((x) => !seen!.has(x.id)) : [];
       seen = new Set([...(seen ?? []), ...r.paid.map((x) => x.id)]);
       if (!fresh.length) return;

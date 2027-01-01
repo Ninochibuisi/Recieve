@@ -59,6 +59,7 @@ export function shortList(assets: Asset[], last: string | null, max = 5): Asset[
 /** First screen: the amount, who it goes to, and the coin. The network comes next. */
 export function Choose({ session, onChoose, busy, api }: { session: SessionView; onChoose: (o: PayOption) => void; busy: string | null; api: CheckoutApi }) {
   const local = localPrice(session.amountCents, session.localRates, navigator.languages ?? [navigator.language]);
+  const due = formatUsd(session.amountCents);
   const [needsPayer, setNeedsPayer] = useState(session.payerDetails === "needed");
   const assets = useMemo(() => groupAssets(session.options), [session.options]);
   const [sheet, setSheet] = useState<null | { asset: Asset | null }>(null);
@@ -80,7 +81,10 @@ export function Choose({ session, onChoose, busy, api }: { session: SessionView;
       <div className="hero">
         <ToPill session={session} />
         <div className="hero-label">{t("Amount due")}</div>
-        <div className="hero-amount num due-amount">{formatUsd(session.amountCents)}</div>
+        <div className="hero-amount num due-amount">
+          {due.slice(0, -3)}
+          <span className="cents">{due.slice(-3)}</span>
+        </div>
         {local && <p className="local-price">{t("About {amount} at the rate of {date}. Source: ECB.", local)}</p>}
         <div className="hero-sub">
           {session.reference}

@@ -144,7 +144,7 @@ try {
     await page.getByRole("dialog").getByText(/We emailed a code/).waitFor();
     await page.getByRole("dialog").getByLabel("Code").fill(codeFor(ME));
     await page.getByRole("dialog").getByRole("button", { name: "Confirm" }).click();
-    await page.getByRole("heading", { name: "Home" }).waitFor();
+    await page.getByRole("heading", { name: "Home" }).waitFor({ state: "attached" });
     assert.equal(await device.count(), 1);
     await shot(page, "5-dashboard-empty");
   });
@@ -223,9 +223,9 @@ try {
     await h.engine.createSession(key, { amount_cents: 4900, reference: "order-1001" }, "e2e-order-1001");
     await side("Projects");
     await page.locator(".list-row").first().click();
-    const row = page.locator("tbody tr").filter({ hasText: "order-1001" });
+    const row = page.locator(".pay").filter({ hasText: "order-1001" });
     await row.waitFor();
-    assert.match(await row.innerText(), /\$49\.00[\s\S]*Waiting/);
+    assert.match(await row.innerText(), /Waiting[\s\S]*\$49\.00/);
     await shot(page, "8c-project-payments");
     // checkout settings: networks, how long it stays open, colour
     await page.locator(".subtabs").getByRole("link", { name: "Settings" }).click();
@@ -462,17 +462,17 @@ try {
     await noSideScroll(page, "project page");
     await page.setViewportSize({ width: 1360, height: 900 });
     await side("Home");
-    await page.locator("tbody tr").filter({ hasText: "order-1001" }).waitFor();
+    await page.locator(".pay").filter({ hasText: "order-1001" }).waitFor();
     await shot(page, "8f-home");
     // every payment in one place, and one payment's full record
     await side("Payments");
     await page.getByRole("heading", { name: "Payments" }).waitFor();
-    await page.locator("tbody tr").filter({ hasText: "order-1001" }).waitFor();
+    await page.locator(".pay").filter({ hasText: "order-1001" }).waitFor();
     await page.getByLabel("Search payments").fill("nothing-like-this");
-    await page.getByText("No payments match.").waitFor();
+    await page.getByText("No payments match").waitFor();
     await page.getByLabel("Search payments").fill("1001");
     await shot(page, "8g-payments");
-    await page.locator("tbody tr").filter({ hasText: "order-1001" }).click();
+    await page.locator(".pay").filter({ hasText: "order-1001" }).click();
     await page.getByRole("heading", { name: "Details" }).waitFor();
     await page.getByText("Checkout opened").waitFor();
     assert.match(await page.locator(".details").innerText(), /Price\s*\$49\.00/);
@@ -534,13 +534,13 @@ try {
     await h.store.saveSession({ ...st.value, state: "settled" }, st.version, []);
     await side("Customers");
     await page.getByRole("heading", { name: "Customers" }).waitFor();
-    const row = page.locator("tbody tr").filter({ hasText: "Grace Hopper" });
+    const row = page.locator(".pay").filter({ hasText: "Grace Hopper" });
     await row.waitFor();
     assert.match(await row.innerText(), /\$80\.80/, "the price plus the fee the customer paid");
     await shot(page, "8j-customers");
     await row.click();
     await page.getByRole("heading", { name: "Grace Hopper" }).waitFor();
-    await page.locator("tbody tr").filter({ hasText: "order-3001" }).click();
+    await page.locator(".pay").filter({ hasText: "order-3001" }).click();
     await page.getByRole("heading", { name: "Refunds" }).waitFor();
     await page.getByRole("button", { name: "Get proof link" }).click();
     await page.getByText(/\/p\/sess_/).waitFor();
@@ -615,7 +615,7 @@ try {
     await shot(page, "11-signin");
     await page.getByLabel("Password", { exact: true }).fill(PASS);
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await page.getByRole("heading", { name: "Home" }).waitFor();
+    await page.getByRole("heading", { name: "Home" }).waitFor({ state: "attached" });
   });
 
   await step("recovery starts a 72-hour wait, and the emailed link cancels it", async () => {
@@ -651,19 +651,33 @@ try {
     await page.goto(`${ORIGIN}/signin`);
     await page.getByLabel("Password", { exact: true }).fill(PASS);
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await page.getByRole("heading", { name: "Home" }).waitFor();
+    await page.getByRole("heading", { name: "Home" }).waitFor({ state: "attached" });
     await phone.addCookies((await ctx.cookies()).length ? await ctx.cookies() : cookies);
     await p.goto(`${ORIGIN}/`);
-    await p.getByRole("heading", { name: "Home" }).waitFor();
+    await p.getByRole("heading", { name: "Home" }).waitFor({ state: "attached" });
     await noSideScroll(p, "dashboard");
     // Every amount on one line, whole.
-    for (const box of await p.locator(".table td.num:visible").all()) {
+    for (const box of await p.locator(".pay-sum:visible").all()) {
       const b = await box.boundingBox();
       assert.ok(b && b.height < 30, `an amount wraps: ${await box.innerText()}`);
     }
     await shot(p, "14-phone-dashboard");
     await p.locator(".tabbar").getByRole("button", { name: "More" }).click();
     await shot(p, "15-phone-more");
+    await p.getByRole("button", { name: "Close" }).click();
+    await p.emulateMedia({ colorScheme: "dark" });
+    await shot(p, "16-phone-dark");
+    for (const [at, name] of [["payments", "Payments"], ["payouts", "Payouts"], ["projects", "Projects"], ["security", "Security"], ["team", "Team"]] as const) {
+      await p.goto(`${ORIGIN}/#/${at}`);
+      await p.getByRole("heading", { name, level: 1 }).waitFor();
+      await p.waitForTimeout(250);
+      await noSideScroll(p, name);
+      await shot(p, `17-dark-${at}`);
+    }
+    await p.goto(`${ORIGIN}/#/`);
+    await p.getByRole("button", { name: /^Needs you: 1$/ }).click();
+    await p.getByRole("dialog", { name: "Needs you" }).getByText("Add a second passkey").waitFor();
+    await p.keyboard.press("Escape");
     await phone.close();
   });
 
@@ -681,7 +695,7 @@ try {
     await page.getByRole("button", { name: "Continue" }).click();
     await page.getByRole("button", { name: "Skip for now" }).click();
     // a new live business lands on Home with its first steps, and can make a live project at once
-    await page.getByRole("heading", { name: "Home" }).waitFor();
+    await page.getByRole("heading", { name: "Home" }).waitFor({ state: "attached" });
     await page.getByRole("heading", { name: "Get started" }).waitFor();
     assert.equal(await page.getByRole("switch", { name: "Test mode" }).isChecked(), false);
     await shot(page, "9a-live-home");
@@ -756,7 +770,7 @@ try {
     await page.getByLabel("Email").fill(ME);
     await page.getByLabel("Password", { exact: true }).fill(PASS);
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await page.getByRole("heading", { name: "Home" }).waitFor();
+    await page.getByRole("heading", { name: "Home" }).waitFor({ state: "attached" });
   });
 
   await step("test mode: a switch inside the live dashboard, test projects only, no separate sign-in", async () => {
@@ -769,7 +783,7 @@ try {
     await page.getByLabel("Code from the email").fill(codeFor(ME));
     await page.getByRole("button", { name: "Sign in" }).click();
     await page.getByRole("switch", { name: "Test mode" }).click();
-    await page.getByText(/Test keys and test coins only/).waitFor();
+    await page.getByText("No real money.").waitFor();
     await page.getByRole("heading", { name: "Projects" }).waitFor();
     assert.equal(await page.getByRole("switch", { name: "Test mode" }).isChecked(), true);
     assert.equal(await page.locator(".side").getByRole("link", { name: "Security" }).count(), 0, "security stays on live");
@@ -784,7 +798,7 @@ try {
     await page.getByLabel("Email").fill(ME);
     await page.getByLabel("Password", { exact: true }).fill(PASS);
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await page.getByRole("heading", { name: "Home" }).waitFor();
+    await page.getByRole("heading", { name: "Home" }).waitFor({ state: "attached" });
   });
 
   await step("after repeated failures the browser proves its work, then signs in as usual", async () => {
@@ -802,7 +816,7 @@ try {
     const started = Date.now();
     await page.getByLabel("Password", { exact: true }).fill(PASS);
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await page.getByRole("heading", { name: "Home" }).waitFor();
+    await page.getByRole("heading", { name: "Home" }).waitFor({ state: "attached" });
     page.off("response", seen);
     assert.ok(asked >= 1, "the shield asked for work");
     const bits = Math.max(...(await Promise.all(bodies)).map((b) => Number((b as { error?: { bits?: number } }).error?.bits ?? 0)));
@@ -837,7 +851,7 @@ try {
     await page.getByLabel("Code from the email").fill(codeFor(PW));
     await shot(page, "12e-signin-code");
     await page.getByRole("button", { name: "Sign in" }).click();
-    await page.getByRole("heading", { name: "Home" }).waitFor();
+    await page.getByRole("heading", { name: "Home" }).waitFor({ state: "attached" });
 
     await side("Security");
     await page.getByRole("button", { name: "Set up an authenticator app" }).click();
@@ -856,7 +870,7 @@ try {
     await page.getByLabel("Email").fill(ME);
     await page.getByLabel("Password", { exact: true }).fill(PASS);
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await page.getByRole("heading", { name: "Home" }).waitFor();
+    await page.getByRole("heading", { name: "Home" }).waitFor({ state: "attached" });
   });
 
   await step("pages carry a strict content policy; unknown paths and the API without the header are refused", async () => {

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api, ApiError, type Detail } from "../api";
-import { Address, Badge, Button, CopyButton, Dialog, Empty, Field, SecretReveal, ago, money, units, useLoad, useStepUp, useToast, when } from "../ui";
+import { Loading, Address, Badge, Button, CopyButton, Dialog, Empty, Field, SecretReveal, ago, money, units, useLoad, useStepUp, useToast, when } from "../ui";
 
 const TABS = [
   { id: "payments", label: "Payments" },
@@ -12,7 +12,7 @@ const TABS = [
 export function ProjectDetail({ id, tab }: { id: string; tab: string }) {
   const { data, error, reload } = useLoad(() => api.project(id), [id]);
   if (error) return <div className="notice tone-bad">{error}</div>;
-  if (!data) return <div className="loading" aria-busy="true" />;
+  if (!data) return <Loading />;
   const p = data.project;
   return (
     <div className="page">

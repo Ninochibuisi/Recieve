@@ -4,14 +4,29 @@
  * read must match what is sent.
  */
 import { Fragment, type ReactNode } from "react";
-import { es } from "./lang/es";
-import { fr } from "./lang/fr";
-import { pt } from "./lang/pt";
 import { FROM_SERVER } from "./lang/server";
 
 export const LANGUAGES = { en: "English", es: "Español", pt: "Português", fr: "Français" } as const;
 export type Lang = keyof typeof LANGUAGES;
-const WORDS: Record<Exclude<Lang, "en">, Record<string, string>> = { es, pt, fr };
+type Words = Record<string, string>;
+/** Only the language someone reads is ever downloaded. */
+const WORDS: Partial<Record<Lang, Words>> = {};
+export const keepWords = (l: Lang, words: Words) => void (WORDS[l] = words);
+const FETCH: Record<Exclude<Lang, "en">, () => Promise<Words>> = {
+  es: () => import("./lang/es").then((m) => m.es),
+  fr: () => import("./lang/fr").then((m) => m.fr),
+  pt: () => import("./lang/pt").then((m) => m.pt),
+};
+/** Ready to show in this language. False when its words couldn't be fetched: the page stays readable as it is. */
+export async function loadLang(l: Lang): Promise<boolean> {
+  if (l === "en" || WORDS[l]) return true;
+  try {
+    keepWords(l, await FETCH[l]());
+    return true;
+  } catch {
+    return false;
+  }
+}
 const KEY = "recievr:lang";
 const known = (v: string | null | undefined): Lang | null => {
   const l = v?.toLowerCase().split(/[-_]/)[0] ?? "";
@@ -35,17 +50,18 @@ export function setLang(l: Lang, remember = false) {
     /* private window: it lasts for this visit */
   }
 }
-export function startLang() {
+export async function startLang() {
   let saved: string | null = null;
   try {
     saved = localStorage.getItem(KEY);
   } catch {
     /* private window */
   }
-  setLang(pickLang(saved, new URLSearchParams(location.search).get("lang"), navigator.languages ?? [navigator.language]));
+  const l = pickLang(saved, new URLSearchParams(location.search).get("lang"), navigator.languages ?? [navigator.language]);
+  setLang((await loadLang(l)) ? l : "en");
 }
 
-const lookup = (key: string) => (lang === "en" ? key : (WORDS[lang][key] ?? key));
+const lookup = (key: string) => WORDS[lang]?.[key] ?? key;
 
 export function t(key: string, vars?: Record<string, string | number>): string {
   const s = lookup(key);
@@ -73,7 +89,8 @@ const escaped = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Words from the server (answers to a report, refusals), which arrive in English with the names already filled in. */
 export function say(text: string): string {
-  if (lang === "en" || Object.hasOwn(WORDS[lang], text)) return t(text);
+  const words = WORDS[lang];
+  if (!words || Object.hasOwn(words, text)) return t(text);
   for (const key of FROM_SERVER) {
     const names: string[] = [];
     const m = new RegExp(`^${key.split(/(\{\w+\})/).map((p) => (/^\{\w+\}$/.test(p) ? (names.push(p.slice(1, -1)), "(.+?)") : escaped(p))).join("")}$`).exec(text);

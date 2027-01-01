@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api, type BusinessReview, type DirectoryEntry, type Tier } from "../api";
-import { ago, Button, Empty, useLoad, useStepUp, useToast, when } from "../ui";
+import { Loading, ago, Button, Empty, useLoad, useStepUp, useToast, when } from "../ui";
 
 const VOLUME: Record<string, string> = { "under-10k": "Under $10,000 a month", "10k-100k": "$10,000 to $100,000 a month", "100k-1m": "$100,000 to $1 million a month", "over-1m": "Over $1 million a month" };
 const STATUS: Record<BusinessReview["status"], { label: string; tone: string }> = {
@@ -20,7 +20,7 @@ const country = (code: string) => {
 export function Businesses() {
   const { data, error, reload } = useLoad(() => api.reviews());
   if (error) return <div className="notice tone-bad">{error}</div>;
-  if (!data) return <div className="loading" aria-busy="true" />;
+  if (!data) return <Loading />;
   const waiting = data.reviews.filter((r) => r.status === "submitted");
   const done = data.reviews.filter((r) => r.status !== "submitted");
   const approved = data.reviews.filter((r) => r.status === "approved").sort((a, b) => Number(!!b.raise) - Number(!!a.raise));

@@ -3,12 +3,14 @@ import { rejectionMessage } from "@recievr/core";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { LANGUAGES, currentLang, pickLang, say, setLang, t, type Lang } from "../src/i18n";
+import { LANGUAGES, currentLang, keepWords, pickLang, say, setLang, t, type Lang } from "../src/i18n";
 import { es } from "../src/lang/es";
 import { fr } from "../src/lang/fr";
 import { pt } from "../src/lang/pt";
 import { FROM_SERVER } from "../src/lang/server";
 import { allKeys, untranslated } from "./keys";
+
+for (const [l, words] of [["es", es], ["fr", fr], ["pt", pt]] as const) keepWords(l, words);
 
 const words = { es, pt, fr };
 const names = (s: string) => (s.match(/\{\w+\}/g) ?? []).sort();

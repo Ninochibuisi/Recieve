@@ -1,148 +1,76 @@
+@import "../../../brand/look.css";
+
 /* =====================================================================
-   Recievr checkout
-   =====================================================================
+   Recievr checkout. The shared look is in brand/look.css.
 
-   DIRECTION
-   Product    The page a customer pays on: one amount, one shop, the coin
-              they hold, and a clear answer when it is done.
-   Character  Exact, calm, reassuring.
-   World      A paper receipt: ink on white, figures in columns, a
-              perforated edge when the payment is final.
-   Moment     The receipt at the end, and the coin marks while choosing.
-   Signature  The receipt's perforated edge.
+   One amount, one shop, the coin they hold, and a clear answer when it is
+   done. The amount is on ink. What to choose is on paper under it. One
+   filled pill on a screen means "act". Green, amber and red mean done,
+   careful and stop, always with a word.
 
-   COLOUR. Every colour has one job, so the customer can trust what it
-   means.
-   1. Neutrals carry structure: canvas, surfaces and borders make the
-      layout; three text levels make the reading order (text-1 amounts,
-      names, values; text-2 supporting text; text-3 labels and metadata).
-      text-4 is decoration only and never carries information.
-   2. The glossy black pill means "act". It is the one primary action on
-      a screen.
-   3. Ink is the accent. Selections, step numbers, focus and links are
-      drawn in ink and greys. Hue is spent only on status.
-   4. Status colours mean exactly one thing each: green done, amber needs
-      attention, red stop. Each has text, background and border.
-   Contrast: text pairs meet WCAG AA, checked by test/contrast.test.ts.
-
-   TYPE. Inter for everything a customer reads, with tabular figures so
-   prices don't jump; JetBrains Mono for anything compared character by
-   character (addresses, hashes). Weights 400 and 500. Bundled.
-
-   MOTION. One easing curve. One entrance per screen. Only things that are
-   live (waiting for a payment, a request in flight) move on their own.
+   Addresses and hashes are set in mono, to be compared letter by letter.
+   Contrast meets WCAG AA, checked by test/contrast.test.ts.
 
    Design passes after unslop by Damir Sokolovsky (@heydamir), CC BY 4.0.
    ===================================================================== */
 
 :root {
   /* neutrals */
-  --canvas: #edeff3;
-  --surface: #ffffff;
-  --surface-2: #f5f6f8;
-  --surface-3: #eceef2;
-  --border: #e3e5eb;
-  --border-strong: #c9cdd6;
-  --text-1: #0c0d10;
-  --text-2: #434754;
-  --text-3: #5d6170;
-  --text-4: #9297a3;
+  --canvas: var(--b-page);
+  --surface: var(--b-card);
+  --surface-2: var(--b-well);
+  --surface-3: var(--b-tray);
+  --border: var(--b-line);
+  --border-strong: var(--b-line-2);
+  --text-1: var(--b-text);
+  --text-2: var(--b-text-2);
+  --text-3: var(--b-text-3);
+  --text-4: var(--b-line-2);
 
-  /* accent: ink. Recievr is monochrome; colour is reserved for status */
-  --accent-50: #eef0f3;
-  --accent-100: #e1e4e9;
-  --accent-200: #b4b9c3;
-  --accent-500: #2b2e36;
-  --accent-600: #16181d;
-  --accent-700: #0c0d10;
-  --accent-solid: #16181d; /* selected and step fills */
-  --on-accent-solid: #ffffff;
+  /* ink acts; a shop's own colour replaces these two */
+  --accent-50: var(--b-tray);
+  --accent-500: var(--b-text);
+  --accent-600: var(--b-text);
+  --accent-700: var(--b-text);
+  --accent-solid: var(--b-act);
+  --on-accent-solid: var(--b-on-act);
 
   /* status */
-  --success: #13743a;
-  --success-bg: #e7f5ec;
-  --success-border: #9fd5b2;
-  --success-solid: #1a7c37;
-  --warning: #864706;
-  --warning-bg: #fdf2e2;
-  --warning-border: #efc489;
-  --danger: #b42318;
-  --danger-bg: #fdecea;
-  --danger-border: #f2aaa2;
+  --success: var(--b-ok);
+  --success-bg: var(--b-ok-soft);
+  --success-border: color-mix(in srgb, var(--b-ok) 40%, transparent);
+  --success-solid: var(--b-ok-solid);
+  --warning: var(--b-warn);
+  --warning-bg: var(--b-warn-soft);
+  --warning-border: color-mix(in srgb, var(--b-warn) 35%, transparent);
+  --danger: var(--b-bad);
+  --danger-bg: var(--b-bad-soft);
+  --danger-border: color-mix(in srgb, var(--b-bad) 40%, transparent);
 
-  /* shape and depth */
-  --r-sm: 12px;
-  --r-md: 16px;
-  --r-lg: 22px;
-  --r-xl: 28px;
+  --r-sm: 14px;
+  --r-md: 18px;
+  --r-lg: 24px;
+  --r-xl: 32px;
   --pill: 999px;
-  --shadow-card: 0 1px 2px rgba(12, 13, 16, 0.04), 0 30px 70px -34px rgba(12, 13, 16, 0.3);
-  --shadow-soft: 0 1px 2px rgba(12, 13, 16, 0.05), 0 10px 24px -16px rgba(12, 13, 16, 0.25);
-  --d-inset: inset 0 2px 5px rgba(12, 13, 16, 0.06), inset 0 -1px 0 rgba(255, 255, 255, 0.8);
-
-  /* button finishes: the glossy black pill, and a soft secondary */
-  --g-black: radial-gradient(120% 150% at 30% 0%, #45423e 0%, #1d1c1a 46%, #0c0b0a 100%);
-  --g-soft: linear-gradient(180deg, #ffffff 0%, #f1f0eb 100%);
-  --sh-black: inset 0 1px 0 rgba(255, 255, 255, 0.2), inset 0 -2px 6px rgba(0, 0, 0, 0.4), 0 14px 26px -14px rgba(0, 0, 0, 0.6);
-  --sh-soft: inset 0 1px 0 #fff, 0 6px 14px -10px rgba(20, 19, 18, 0.3);
-  --ease: cubic-bezier(0.22, 1, 0.36, 1);
-
-  /* type */
-  --sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --display: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
-  --figures: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
-  --mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-
-  /* spacing that adapts to the checkout's width */
-  --pad: 20px;
-  color-scheme: light;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --canvas: #0a0b0d;
-    --surface: #141519;
-    --surface-2: #1b1d22;
-    --surface-3: #101114;
-    --border: #2a2d34;
-    --border-strong: #3d414b;
-    --text-1: #f3f4f6;
-    --text-2: #c4c7cf;
-    --text-3: #a0a5b0;
-    --text-4: #6b707b;
-    --accent-50: #23252b;
-    --accent-100: #30333b;
-    --accent-200: #555a65;
-    --accent-500: #d6d9df;
-    --accent-600: #eceef2;
-    --accent-700: #f3f4f6;
-    --accent-solid: #eceef2;
-    --on-accent-solid: #0c0d10;
-    --success: #5ad68a;
-    --success-bg: #10261a;
-    --success-border: #1f5134;
-    --success-solid: #1c7a36;
-    --warning: #f5b06a;
-    --warning-bg: #2a1d0e;
-    --warning-border: #5c3b14;
-    --danger: #ff8a7d;
-    --danger-bg: #2d1412;
-    --danger-border: #6a2620;
-    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 30px 70px -34px rgba(0, 0, 0, 0.8);
-    --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 24px -16px rgba(0, 0, 0, 0.6);
-    --d-inset: inset 0 2px 5px rgba(0, 0, 0, 0.4);
-    --g-soft: linear-gradient(180deg, #2a2c32 0%, #202227 100%);
-    --sh-soft: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 6px 14px -10px rgba(0, 0, 0, 0.6);
-    /* the black pill keeps its finish; a hairline ring separates it from a dark page */
-    --sh-black: inset 0 1px 0 rgba(255, 255, 255, 0.2), inset 0 -2px 6px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(255, 255, 255, 0.16), 0 14px 26px -14px rgba(0, 0, 0, 0.8);
-    color-scheme: dark;
-  }
+  --shadow-card: none;
+  --shadow-soft: none;
+  --d-inset: none;
+  --g-black: var(--b-act);
+  --g-soft: var(--b-tray);
+  --sh-black: none;
+  --sh-soft: none;
+  --ease: var(--b-ease);
+  --sans: var(--b-sans);
+  --display: var(--b-sans);
+  --figures: var(--b-sans);
+  --mono: var(--b-mono);
+  --pad: 18px;
 }
 
 /* ---------- base ---------- */
 * { box-sizing: border-box; }
 html, body { margin: 0; }
-body { background: var(--canvas); color: var(--text-1); font: 15px/1.45 var(--sans); font-feature-settings: "cv05", "cv08", "ss03"; -webkit-font-smoothing: antialiased; }
+body { background: var(--canvas); color: var(--text-1); font: 15px/1.45 var(--sans); -webkit-font-smoothing: antialiased; }
 button, input { font: inherit; color: inherit; }
 button { cursor: pointer; }
 :focus-visible { outline: 2px solid var(--accent-500); outline-offset: 2px; }
@@ -311,7 +239,7 @@ p { margin: 0; }
 /* ---------- buttons: black acts, soft supports, links follow ---------- */
 .btn { appearance: none; border: 0; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 10px; height: 44px; padding: 0 20px; border-radius: var(--pill); font: 500 14px/1 var(--sans); text-decoration: none; white-space: nowrap; transition: transform 0.2s var(--ease), filter 0.2s var(--ease), opacity 0.2s var(--ease); }
 .btn:active:not(:disabled) { transform: scale(0.97); }
-.btn-black { background: var(--g-black); color: #fff; box-shadow: var(--sh-black); }
+.btn-black { background: var(--g-black); color: var(--b-on-act); box-shadow: var(--sh-black); }
 .btn-black:hover:not(:disabled) { filter: brightness(1.15); }
 .btn-soft { background: var(--g-soft); color: var(--text-1); border: 1px solid var(--border); box-shadow: var(--sh-soft); }
 .btn-soft:hover:not(:disabled) { border-color: var(--border-strong); }
@@ -324,7 +252,7 @@ p { margin: 0; }
 .link-btn, .inline-link { border: 0; background: none; padding: 0; color: var(--accent-600); font-weight: 500; font-size: 13.5px; text-decoration: underline; text-underline-offset: 3px; }
 .inline-link { font-size: inherit; color: inherit; font-weight: 500; }
 .link-btn:disabled { opacity: 0.4; }
-.btn-spinner { width: 18px; height: 18px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.3); border-top-color: #fff; animation: spin 0.7s linear infinite; flex: none; }
+.btn-spinner { width: 18px; height: 18px; border-radius: 50%; border: 2px solid color-mix(in srgb, currentColor 30%, transparent); border-top-color: currentColor; animation: spin 0.7s linear infinite; flex: none; }
 .btn-spinner.dark { border-color: var(--border); border-top-color: var(--accent-600); width: 16px; height: 16px; }
 .btn-spinner.sm { width: 12px; height: 12px; border-width: 2px; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -375,8 +303,6 @@ p { margin: 0; }
 
 
 /* ---------- notices: amber = attention, red = stop ---------- */
-.notice { padding: 10px 12px; border-radius: var(--r-sm); font-size: 13px; line-height: 1.45; }
-.notice.warn { background: var(--warning-bg); border: 1px solid var(--warning-border); color: var(--warning); }
 .caution { padding: 12px 14px; border-radius: var(--r-sm); background: var(--warning-bg); border: 1px solid var(--warning-border); color: var(--warning); line-height: 1.45; }
 .caution b { font-weight: 500; }
 
@@ -667,3 +593,104 @@ p { margin: 0; }
 .open-wallet { display: grid; gap: 8px; text-align: center; }
 .open-wallet .btn { text-decoration: none; }
 h1.masthead-title { margin: 0; }
+
+
+/* ---------- the amount, on ink ---------- */
+.card { background: var(--b-page); border-radius: 36px; }
+@media (min-width: 521px) { .shell:not(.embedded) .card { background: var(--b-tray); padding-bottom: 4px; } .shell:not(.embedded) .foot { border: 0; } }
+.shell:not(.embedded) .masthead { background: transparent; box-shadow: none; }
+@media (max-width: 520px) { .shell:not(.embedded) .masthead { background: linear-gradient(var(--b-page) 76%, transparent); box-shadow: none; } }
+.icon-btn { width: 44px; height: 44px; background: var(--surface); }
+.icon-spacer { width: 44px; height: 44px; }
+.flow { gap: 10px; padding: 2px 12px 20px; }
+.hero:has(> .hero-amount) { align-items: flex-start; text-align: left; gap: 0; padding: 22px 22px 24px; border-radius: 30px; background: var(--b-hero); color: var(--b-on-ink); }
+.hero:has(> .hero-amount) .hero-label { margin-top: 26px; color: var(--b-on-ink-2); font-size: 15px; }
+.hero:has(> .hero-label:first-child) .hero-label { margin-top: 0; }
+.hero:has(> .hero-amount) .hero-sub, .hero:has(> .hero-amount) .local-price { color: var(--b-on-ink-2); }
+.hero:has(> .hero-amount) .hero-sub { margin-top: 6px; }
+.hero-amount { color: inherit; font-size: clamp(48px, 15vw, 62px); letter-spacing: -0.05em; }
+.hero-unit { color: inherit; opacity: 0.6; letter-spacing: -0.01em; }
+.hero .cents { opacity: 0.55; }
+.hero .to { margin: 0; align-items: flex-start; gap: 4px; }
+.hero .to-label { color: var(--b-on-ink-2); }
+.hero .to-pill { height: 42px; padding: 0 16px 0 4px; background: rgba(242, 244, 248, 0.12); box-shadow: none; color: var(--b-on-ink); max-width: min(280px, 64vw); }
+.hero .to-mark { width: 34px; height: 34px; border-radius: 12px; background: var(--b-lime); color: var(--b-ink); }
+.hero .to-mark img { border-radius: 12px; }
+.hero .to-domain { color: #8fe3b0; }
+.hero :focus-visible { outline-color: var(--b-lime); }
+
+/* ---------- paper under it ---------- */
+.sheet-card, .breakdown { border-radius: var(--r-lg); box-shadow: none; }
+.pay-card { padding: 18px 8px 8px; }
+.pay-card .card-label { margin: 0 12px 6px; font-size: 17px; color: var(--text-1); letter-spacing: -0.01em; }
+.coin-list li + li { border-top: 0; }
+.coin-row { min-height: 66px; padding: 10px 12px; gap: 14px; border-radius: var(--r-md); }
+.more-icon { width: 36px; height: 36px; border-radius: 12px; background: var(--surface-3); }
+.coin-sheet { border-radius: var(--r-xl) var(--r-xl) 0 0; }
+@media (min-width: 521px) { .coin-sheet { border-radius: var(--r-xl); } }
+.coin-sheet .icon-btn { background: var(--surface-3); }
+.search { height: 52px; border-radius: var(--r-md); background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--border); }
+.search:focus-within { border-color: transparent; box-shadow: inset 0 0 0 2px var(--accent-500); }
+.chips button { height: 42px; border: 0; border-radius: var(--pill); background: var(--surface-3); }
+.token, .net-row { border-radius: var(--r-md); min-height: 62px; }
+.net-chip, .copy-badge { border: 0; border-radius: 9px; background: var(--surface-3); }
+.copy-card { border: 0; background: var(--surface-2); }
+.copy-bar { border-top: 0; margin: 0 6px 6px; width: calc(100% - 12px); border-radius: 14px; background: var(--surface); }
+.copy-bar:hover { background: var(--surface-3); }
+.copied .copy-bar { background: var(--b-lime); color: var(--b-ink); }
+.copied .copy-card { box-shadow: none; }
+.step-dot { border-radius: 8px; }
+.wallet-row { border: 0; background: var(--surface); min-height: 66px; }
+.wallet-panel .account-row { box-shadow: none; }
+.listening { background: var(--surface); }
+.net-note { background: var(--surface-2); }
+.dock { margin: 0 -12px; padding: 12px 12px calc(12px + env(safe-area-inset-bottom)); background: linear-gradient(to bottom, transparent, var(--b-page) 30%); }
+@media (min-width: 521px) { .shell:not(.embedded) .dock { background: linear-gradient(to bottom, transparent, var(--b-tray) 30%); } }
+.btn-black:hover:not(:disabled) { filter: none; background: var(--b-act-hover); }
+.btn-soft { border: 0; background: var(--surface-3); }
+.btn-soft:hover:not(:disabled) { background: color-mix(in srgb, var(--surface-3) 86%, var(--text-1)); }
+.btn-lg { min-height: 60px; font-size: 17px; }
+.actions .btn-soft, .flow > .btn-soft { background: var(--surface); }
+.foot { border-top: 0; }
+
+/* ---------- marks: a block and a word, filled only to warn ---------- */
+.tag { height: auto; padding: 0; gap: 6px; background: none; color: var(--text-3); font-size: 12.5px; }
+.tag::before { content: ""; width: 7px; height: 7px; border-radius: 2px; background: var(--border-strong); }
+.tag.safe { background: none; color: var(--success); }
+.tag.safe::before { background: currentColor; }
+.fee { padding: 0; font-size: 13px; }
+.fee-low, .fee-medium { background: none; }
+.fee-low { color: var(--text-2); }
+.fee-high { padding: 5px 10px; border-radius: 9px; }
+.test-banner, .offline { margin: 0 12px 10px; border: 0; border-radius: var(--r-sm); }
+.test-banner { background: var(--b-lime-soft); color: var(--b-lime-text); }
+.caution { border: 0; }
+.state-badge { width: 76px; height: 76px; border-radius: 26px; }
+.ok-badge { background: var(--b-lime); color: var(--b-ink); box-shadow: none; }
+.warn-badge { box-shadow: none; }
+.muted-badge { background: var(--surface); }
+.check-dot { border-radius: 7px; }
+.toast { border-radius: 20px; background: var(--b-ink); }
+.toast-icon { border-radius: 8px; }
+.toast-icon.success { background: var(--b-lime); color: var(--b-ink); }
+
+/* ---------- it went through ---------- */
+.orb-disc { fill: var(--b-lime); }
+.orb-check { stroke: var(--b-ink); }
+.orb-confirmed .orb-fill, .orb-confirmed::after { stroke: var(--b-lime); border-color: var(--b-lime); }
+.flow:has(.ticket), .card:has(.ticket), .card:has(.ticket) .masthead { background: transparent !important; }
+.card:has(.ticket) { background: var(--b-tray) !important; }
+.ticket { border-radius: 30px; box-shadow: none; }
+.ticket-cut::before, .ticket-cut::after { background: var(--b-tray); }
+.ticket::after { background: radial-gradient(circle at 12px 12px, var(--b-tray) 7px, transparent 7.5px) 0 0 / 24px 12px repeat-x; }
+
+/* ---------- loading, in the page's own shape ---------- */
+.sk { background: var(--surface-3); animation: ghost 1.1s ease-in-out infinite alternate; }
+.sk-hero { height: 214px; border-radius: 30px; background: var(--b-hero); animation: none; }
+.sk-card { height: 388px; border-radius: var(--r-lg); background: var(--surface); animation: none; }
+@media (max-width: 360px) { .hero-amount { font-size: 44px; } }
+.hero-amount.long { font-size: 42px; }
+.hero-amount.longer { font-size: 33px; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+.hero-sub + .to { margin-top: 20px; }
+.net-name { flex-wrap: wrap; gap: 2px 8px; }

@@ -250,6 +250,7 @@ function StepUpDialog({ req, close }: { req: StepUpRequest; close: () => void })
 
 const s = { width: 20, height: 20, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, "aria-hidden": true };
 export const Icon = {
+  more: <svg {...s}><path d="M4 10h.01M10 10h.01M16 10h.01" strokeWidth="2.6" strokeLinecap="round" /></svg>,
   home: <svg {...s}><path d="M3.5 9 10 3.5 16.5 9v7a1 1 0 0 1-1 1h-3v-4.5h-5V17h-3a1 1 0 0 1-1-1Z" /></svg>,
   projects: <svg {...s}><rect x="2.5" y="3.5" width="6.5" height="6.5" rx="2" /><rect x="11" y="3.5" width="6.5" height="6.5" rx="2" /><rect x="2.5" y="12" width="6.5" height="5" rx="2" /><rect x="11" y="12" width="6.5" height="5" rx="2" /></svg>,
   activity: <svg {...s}><path d="M2.5 10h3l2-5 4 10 2-5h4" /></svg>,
@@ -298,9 +299,25 @@ export function SecretReveal({ title, intro, secrets, onDone }: { title: string;
 
 export function Empty({ title, children }: { title: string; children?: ReactNode }) {
   return (
-    <div className="empty">
-      <p className="empty-title">{title}</p>
-      {children ? <div className="muted small">{children}</div> : null}
+    <div className="nothing">
+      <span className="nothing-mark" aria-hidden>
+        {Array.from({ length: 15 }, (_, i) => (
+          <i key={i} />
+        ))}
+      </span>
+      <p className="nothing-title">{title.replace(/\.$/, "")}</p>
+      {children ? <div className="small">{children}</div> : null}
+    </div>
+  );
+}
+
+/** A page on its way, in outline. */
+export function Loading() {
+  return (
+    <div className="page loading" aria-busy="true">
+      <span className="ghost" style={{ width: 170, height: 34 }} />
+      <span className="ghost" style={{ height: 120, borderRadius: 26 }} />
+      <span className="ghost" style={{ height: 260, borderRadius: 26 }} />
     </div>
   );
 }

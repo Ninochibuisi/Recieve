@@ -338,4 +338,6 @@ export const pt: Record<string, string> = {
   "Your wallet didn't respond. Open it and try again.": "Sua carteira não respondeu. Abra e tente de novo.",
   "About {amount} at the rate of {date}. Source: ECB.": "Cerca de {amount} na cotação de {date}. Fonte: BCE.",
   "On {name}, this shop takes {symbol}. Pick it instead.": "Na rede {name}, esta loja aceita {symbol}. Escolha essa moeda.",
+  "Couldn't change the language": "Não foi possível mudar o idioma",
+  "Check your connection and try again.": "Verifique sua conexão e tente de novo.",
 };

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api, ApiError, type Dispute } from "../api";
-import { Address, ago, Button, CopyButton, Dialog, Empty, Field, money, useLoad, useStepUp, useToast, when } from "../ui";
+import { Loading, Address, ago, Button, CopyButton, Dialog, Empty, Field, money, useLoad, useStepUp, useToast, when } from "../ui";
 
 /** Local money from its smallest unit, with as many decimals as that currency has. */
 function local(amount: string, currency: string): string {
@@ -21,7 +21,7 @@ export function Disputes() {
   const { data, error, reload } = useLoad(() => api.disputes());
   const [deciding, setDeciding] = useState<Dispute | null>(null);
   if (error) return <div className="notice tone-bad">{error}</div>;
-  if (!data) return <div className="loading" aria-busy="true" />;
+  if (!data) return <Loading />;
   return (
     <div className="page narrow">
       <header className="page-head">
@@ -49,21 +49,21 @@ function Case({ d, onDecide }: { d: Dispute; onDecide: () => void }) {
         <span className="muted small">{ago(d.openedAt)}</span>
       </div>
       <div className="versus">
-        <div className="side">
+        <div className="party">
           <span className="label">Agreed</span>
           <p className="side-value num">{local(d.amount, d.currency)}</p>
           <p className="small">{d.buyer}</p>
           <p className="small muted">Code {d.code}</p>
         </div>
         {d.arrived ? (
-          <div className="side">
+          <div className="party">
             <span className="label">Arrived</span>
             <p className="side-value num">{local(d.arrived.amount, d.arrived.currency)}</p>
             <p className="small">{d.arrived.sender}</p>
             <p className="small muted">{d.arrived.text || "No message"}</p>
           </div>
         ) : (
-          <div className="side empty-side">
+          <div className="party empty-side">
             <p className="strong">Nothing seen arriving</p>
             <p className="small muted">{d.claimedAt ? `Customer says they sent it ${ago(d.claimedAt)}` : ""}</p>
           </div>

@@ -1,17 +1,20 @@
-import { Logo, LogoIcon } from "./logo";
-import { useEffect, useState } from "react";
+import { Logo } from "./logo";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { api, ApiError, passkeysWork, whenSignedOut, type Me } from "./api";
-import { Activity, Overview } from "./screens/home";
-import { NewProject } from "./screens/new-project";
-import { ProjectDetail } from "./screens/project";
-import { Projects } from "./screens/projects";
-import { Approvals } from "./screens/approvals";
-import { Businesses } from "./screens/businesses";
-import { Disputes } from "./screens/disputes";
-import { Partners } from "./screens/partners";
-import { Reports } from "./screens/reports";
-import { Security } from "./screens/security";
-import { Button, Field, Icon, StepUpHost, Toasts } from "./ui";
+import { Button, Dialog, Field, Icon, Loading, StepUpHost, Toasts } from "./ui";
+
+// Each page loads the first time it's opened. Overview comes with the shell's own request.
+const Overview = lazy(() => import("./screens/home").then((m) => ({ default: m.Overview })));
+const Activity = lazy(() => import("./screens/home").then((m) => ({ default: m.Activity })));
+const NewProject = lazy(() => import("./screens/new-project").then((m) => ({ default: m.NewProject })));
+const ProjectDetail = lazy(() => import("./screens/project").then((m) => ({ default: m.ProjectDetail })));
+const Projects = lazy(() => import("./screens/projects").then((m) => ({ default: m.Projects })));
+const Approvals = lazy(() => import("./screens/approvals").then((m) => ({ default: m.Approvals })));
+const Businesses = lazy(() => import("./screens/businesses").then((m) => ({ default: m.Businesses })));
+const Disputes = lazy(() => import("./screens/disputes").then((m) => ({ default: m.Disputes })));
+const Partners = lazy(() => import("./screens/partners").then((m) => ({ default: m.Partners })));
+const Reports = lazy(() => import("./screens/reports").then((m) => ({ default: m.Reports })));
+const Security = lazy(() => import("./screens/security").then((m) => ({ default: m.Security })));
 
 /* ---------- tiny hash router ---------- */
 
@@ -52,6 +55,9 @@ export function App() {
     </Toasts>
   );
 }
+
+/** Nothing at zero: a mark that is always there stops being seen. */
+const Count = ({ n }: { n: number | undefined }) => (n ? <span className="count" aria-label={`${n} waiting`}>{n > 99 ? "99+" : n}</span> : null);
 
 function Brand() {
   return (
@@ -324,6 +330,19 @@ function Shell({ email, testServer, disputes, partners, onOut }: { email: string
       document.removeEventListener("focusout", off);
     };
   }, []);
+  // How many of each wait for an owner, beside its name in the menu.
+  const [waits, setWaits] = useState<Record<string, number>>({});
+  useEffect(() => {
+    const look = () => {
+      if (document.visibilityState !== "visible") return;
+      api.overview().then((o) => setWaits({ "/approvals": o.checks.payoutsWaiting, "/reports": o.checks.reports, "/disputes": o.checks.disputes ?? 0, "/businesses": o.people?.reviewsWaiting ?? 0 }), () => {});
+    };
+    look();
+    const t = setInterval(look, 30_000);
+    return () => clearInterval(t);
+  }, [route]);
+  const [more, setMore] = useState(false);
+  useEffect(() => setMore(false), [route]);
   const nav = [
     { path: "/", label: "Overview", icon: Icon.home, on: section === "" },
     { path: "/projects", label: "Projects", icon: Icon.projects, on: section === "projects" || section === "new" },
@@ -335,6 +354,10 @@ function Shell({ email, testServer, disputes, partners, onOut }: { email: string
     { path: "/activity", label: "Activity", icon: Icon.activity, on: section === "activity" },
     { path: "/security", label: "Security", icon: Icon.shield, on: section === "security" },
   ];
+  const DAILY = ["/", "/projects", "/businesses", "/approvals"];
+  const daily = nav.filter((n) => DAILY.includes(n.path));
+  const rest = nav.filter((n) => !DAILY.includes(n.path));
+  const elsewhere = rest.find((n) => n.on);
   let page;
   if (section === "projects" && parts[1]) page = <ProjectDetail id={parts[1]} tab={parts[2] ?? "payments"} />;
   else if (section === "projects") page = <Projects />;
@@ -353,54 +376,43 @@ function Shell({ email, testServer, disputes, partners, onOut }: { email: string
   };
   return (
     <div className="app">
-      <aside className="rail" aria-label="Main">
-        <a className="brand" href="#/" aria-label="Recievr overview">
-          <LogoIcon size={40} />
-        </a>
-        <nav>
+      <aside className="side" aria-label="Main">
+        <div className="side-top">
+          <a className="brand" href="#/" aria-label="Recievr overview">
+            <Logo height={20} />
+          </a>
+          <span className="brand-tag">Owner</span>
+        </div>
+        <nav className="side-nav">
           {nav.map((n) => (
-            <a key={n.path} href={`#${n.path}`} className={`rail-item ${n.on ? "on" : ""}`} aria-current={n.on ? "page" : undefined} aria-label={n.label}>
+            <a key={n.path} href={`#${n.path}`} className={`side-item ${n.on ? "on" : ""}`} aria-current={n.on ? "page" : undefined}>
               {n.icon}
-              <span className="rail-tip">{n.label}</span>
+              <span>{n.label}</span>
+              <Count n={waits[n.path]} />
             </a>
           ))}
         </nav>
-        <div className="rail-foot">
-          <a className="rail-item add" href="#/new" aria-label="Add project">
-            {Icon.plus}
-            <span className="rail-tip">Add project</span>
-          </a>
-          <button className="rail-item" onClick={() => void signOut()} aria-label="Sign out">
+        <div className="side-foot">
+          <Button kind="sun" onClick={() => go("/new")}>
+            Add project
+          </Button>
+          <p className="side-me">{email}</p>
+          <button className="side-item" onClick={() => void signOut()}>
             {Icon.out}
-            <span className="rail-tip">Sign out</span>
+            <span>Sign out</span>
           </button>
         </div>
       </aside>
 
       <header className="topbar">
-        <div className="topbar-in">
-          <a className="brand" href="#/">
-            <Logo height={22} />
-          </a>
-          <span />
-          <div className="topbar-tools">
-            <Button kind="black" className="btn-sm add-top" onClick={() => go("/new")}>
-              Add project
-            </Button>
-            <span className="who">
-              <span className="avatar" aria-hidden>
-                {email.charAt(0)}
-              </span>
-              <span>{email}</span>
-            </span>
-            <a className="btn btn-sun btn-sm only-phone" href="#/new" aria-label="Add project">
-              {Icon.plus}
-            </a>
-            <button className="btn btn-soft btn-sm only-phone" onClick={() => void signOut()}>
-              Sign out
-            </button>
-          </div>
-        </div>
+        <a className="brand" href="#/">
+          <Logo height={18} />
+        </a>
+        <span className="brand-tag">Owner</span>
+        <span className="grow" />
+        <a className="round" href="#/new" aria-label="Add project">
+          {Icon.plus}
+        </a>
       </header>
 
       <main className="main" id="main">
@@ -409,21 +421,40 @@ function Shell({ email, testServer, disputes, partners, onOut }: { email: string
             <strong>Test server.</strong> Test mode. No real money moves.
           </div>
         )}
-        {page}
+        <Suspense fallback={<Loading />}>{page}</Suspense>
       </main>
 
-      <nav className={`tabbar-wrap ${typing ? "typing" : ""}`} aria-label="Main">
-        <ul className="tabbar">
-          {nav.map((n) => (
-            <li key={n.path}>
-              <a href={`#${n.path}`} className={n.on ? "on" : undefined} aria-current={n.on ? "page" : undefined}>
+      <nav className={`pill-nav ${typing ? "typing" : ""}`} aria-label="Main">
+        {daily.map((n) => (
+          <a key={n.path} href={`#${n.path}`} className={n.on ? "on" : undefined} aria-label={n.label} aria-current={n.on ? "page" : undefined}>
+            {n.icon}
+            <span>{n.label}</span>
+            {n.on ? null : <Count n={waits[n.path]} />}
+          </a>
+        ))}
+        <button type="button" className={elsewhere ? "on" : undefined} aria-label="More" aria-haspopup="dialog" onClick={() => setMore(true)}>
+          {Icon.more}
+          <span>{elsewhere?.label ?? "More"}</span>
+          {elsewhere ? null : <Count n={rest.reduce((t, n) => t + (waits[n.path] ?? 0), 0)} />}
+        </button>
+      </nav>
+      {more ? (
+        <Dialog title="More" onClose={() => setMore(false)}>
+          <nav className="more" aria-label="More">
+            {rest.map((n) => (
+              <a key={n.path} className="side-item" href={`#${n.path}`} onClick={() => setMore(false)}>
                 {n.icon}
                 <span>{n.label}</span>
+                <Count n={waits[n.path]} />
               </a>
-            </li>
-          ))}
-        </ul>
-      </nav>
+            ))}
+            <button className="side-item" onClick={() => void signOut()}>
+              {Icon.out}
+              <span>Sign out</span>
+            </button>
+          </nav>
+        </Dialog>
+      ) : null}
     </div>
   );
 }

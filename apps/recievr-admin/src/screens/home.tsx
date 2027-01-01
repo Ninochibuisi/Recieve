@@ -1,22 +1,45 @@
 import { useState } from "react";
 import { api, type Checks, type Outflows, type PeopleStats } from "../api";
-import { Button, Dialog, Empty, Field, ago, money, useLoad, useStepUp, useToast, when } from "../ui";
+import { Loading, Button, Dialog, Empty, Field, ago, money, useLoad, useStepUp, useToast, when } from "../ui";
 
 export function Overview() {
   const { data, error } = useLoad(() => api.overview());
   if (error) return <div className="notice tone-bad">{error}</div>;
-  if (!data) return <div className="loading" aria-busy="true" />;
+  if (!data) return <Loading />;
   const max = Math.max(1, ...data.daily.map((d) => d.cents));
   return (
     <div className="page">
       <header className="page-head">
         <div>
           <h1 className="h1">Overview</h1>
-          <p className="muted">All your projects, live. Refreshes on its own.</p>
         </div>
       </header>
 
       <StopSwitch />
+
+      <section className="panel">
+        <div className="panel-head">
+          <h2 className="h2">Needs your attention</h2>
+        </div>
+        {data.attention.length === 0 ? (
+          <p className="muted">Nothing right now.</p>
+        ) : (
+          <ul className="list">
+            {data.attention.map((a) => (
+              <li key={`${a.kind}-${a.id}`}>
+                <a className="list-row" href={a.kind === "dispute" ? "#/disputes" : a.kind === "report" ? "#/reports" : a.kind === "review" ? "#/businesses" : `#/projects/${a.project}/${a.kind === "payout" ? "payouts" : a.kind === "webhook" ? "webhooks" : "payments"}`}>
+                  <span className={`dot tone-${a.kind === "payout" ? "warn" : "bad"}`} aria-hidden />
+                  <span className="grow">
+                    <span className="strong">{a.note}</span>
+                    <span className="muted small block">{a.projectName}</span>
+                  </span>
+                  <span className="muted small">{ago(a.at)}</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       <section className="stats" aria-label="Totals">
         <div className="stat">
@@ -72,29 +95,6 @@ export function Overview() {
 
       <Fees />
 
-      <section className="panel">
-        <div className="panel-head">
-          <h2 className="h2">Needs your attention</h2>
-        </div>
-        {data.attention.length === 0 ? (
-          <Empty title="Nothing needs you right now." />
-        ) : (
-          <ul className="list">
-            {data.attention.map((a) => (
-              <li key={`${a.kind}-${a.id}`}>
-                <a className="list-row" href={a.kind === "dispute" ? "#/disputes" : a.kind === "report" ? "#/reports" : a.kind === "review" ? "#/businesses" : `#/projects/${a.project}/${a.kind === "payout" ? "payouts" : a.kind === "webhook" ? "webhooks" : "payments"}`}>
-                  <span className={`dot tone-${a.kind === "payout" ? "warn" : "bad"}`} aria-hidden />
-                  <span className="grow">
-                    <span className="strong">{a.note}</span>
-                    <span className="muted small"> · {a.projectName}</span>
-                  </span>
-                  <span className="muted small">{ago(a.at)}</span>
-                </a>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
     </div>
   );
 }
@@ -202,7 +202,7 @@ function People({ p }: { p: PeopleStats }) {
 export function Activity() {
   const { data, error } = useLoad(() => api.activity());
   if (error) return <div className="notice tone-bad">{error}</div>;
-  if (!data) return <div className="loading" aria-busy="true" />;
+  if (!data) return <Loading />;
   return (
     <div className="page">
       <header className="page-head">

@@ -5,6 +5,18 @@ customer meets Recievr, on and off chain. No logo yet: everything below uses
 the word mark and the domain, and a logo slots in later without changing any
 contract.
 
+## The look
+
+Every app takes its colours, type, menu, status marks, notes, empty and loading states from one file, `brand/look.css`.
+Change it there, never in one app.
+
+- **Ink holds the money, paper holds the list.** One dark panel a screen, with the amount.
+- **Lime means here, or go.** The page you're on, the action on ink, money just in. Never decoration.
+- **The block.** The small rounded square the logo is drawn in makes the charts, status marks and empty states.
+- **A status is a block and a word.** Only what needs someone is filled in. A count shows only above zero.
+- **Layers, not shadows.** A white card on a grey tray on the page.
+- Text meets WCAG AA in light and dark. `apps/recievr-checkout/test/contrast.test.ts` reads the file and checks.
+
 ## Domain layout
 
 | Host | What it is | Notes |

@@ -1,6 +1,6 @@
 import { Fragment, useState } from "react";
 import { api, ApiError, type HeldPayout } from "../api";
-import { Address, ago, Button, Empty, useLoad, useStepUp, useToast, when } from "../ui";
+import { Loading, Address, ago, Button, Empty, useLoad, useStepUp, useToast, when } from "../ui";
 
 const LABELS: Record<string, string> = { amount: "Amount", coin: "Coin", chain: "Network", network: "Network", to: "To", wallet: "From wallet", from: "From wallet", fee: "Fee" };
 
@@ -12,7 +12,7 @@ export function Approvals() {
   const [busy, setBusy] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   if (error) return <div className="notice tone-bad">{error}</div>;
-  if (!data) return <div className="loading" aria-busy="true" />;
+  if (!data) return <Loading />;
 
   const approve = async (a: HeldPayout) => {
     setBusy(a.id);

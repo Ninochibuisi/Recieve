@@ -279,7 +279,9 @@ function Desk({ cfg, secrets }: { cfg: Config; secrets: Secrets }) {
                 <p className="big">{local(o.amount, o.currency)}</p>
                 <p>{o.from}</p>
                 <p className="hint">
-                  {o.step === "checking" ? "They say they've sent it" : "Waiting for the transfer"} · {o.code}
+                  {o.step === "checking" ? "They say they've sent it" : "Waiting for the transfer"}
+                  <br />
+                  Code {o.code}
                 </p>
               </div>
               <button className="main small" onClick={() => setOpen(o)}>
@@ -301,8 +303,8 @@ function Desk({ cfg, secrets }: { cfg: Config; secrets: Secrets }) {
         </section>
       ) : null}
 
-      <Price me={me} rate={rate} onSave={(r) => (setRate(r), void api.rate(r).then(() => setNote({ text: "Price saved.", good: true }), (e) => setOops(say(e))))} />
       <Money cfg={cfg} me={me} mine={mine} linked={me.funds?.signer.toLowerCase() === mine} onDone={refresh} />
+      <Price me={me} rate={rate} onSave={(r) => (setRate(r), void api.rate(r).then(() => setNote({ text: "Price saved.", good: true }), (e) => setOops(say(e))))} />
       <p className="hint center">{me.done.toLocaleString("en-US")} completed</p>
       {open ? <ItArrived order={open} onClose={() => setOpen(null)} onSend={confirmOrder} /> : null}
     </main>
@@ -438,7 +440,7 @@ function Money({ cfg, me, mine, linked, onDone }: { cfg: Config; me: Me; mine: s
   }
   const free = BigInt(me.funds?.free ?? "0");
   return (
-    <form className="card" onSubmit={(e) => e.preventDefault()}>
+    <form className="card money" onSubmit={(e) => e.preventDefault()}>
       <div className="row two">
         <div>
           <p className="hint">Ready</p>

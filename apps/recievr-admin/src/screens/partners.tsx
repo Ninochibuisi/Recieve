@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api, type Account, type Partner } from "../api";
-import { Address, Button, Dialog, Empty, Field, money, SecretReveal, units, useLoad, useStepUp, useToast } from "../ui";
+import { Loading, Address, Button, Dialog, Empty, Field, money, SecretReveal, units, useLoad, useStepUp, useToast } from "../ui";
 
 const METHOD: Record<string, string> = { pix: "Pix", spei: "SPEI", sepa_instant: "Instant transfer", faster_payments: "Faster Payments", upi: "UPI", imps: "IMPS", bi_fast: "BI-FAST", instapay: "InstaPay", promptpay: "PromptPay", paynow: "PayNow", pesalink: "PesaLink", nip: "Instant transfer", gip: "Instant transfer", payshap: "PayShap" };
 const place = (code: string) => new Intl.DisplayNames(["en"], { type: "region" }).of(code) ?? code;
@@ -14,7 +14,7 @@ export function Partners() {
   const [key, setKey] = useState<{ name: string; value: string } | null>(null);
   const [limiting, setLimiting] = useState<Partner | null>(null);
   if (error) return <div className="notice tone-bad">{error}</div>;
-  if (!data) return <div className="loading" aria-busy="true" />;
+  if (!data) return <Loading />;
   const shown = data.partners.filter((p) => p.status !== "removed");
   const change = (p: Partner, status: Partner["status"], title: string, detail: string, confirm: string) =>
     stepUp({ title, detail, confirm, danger: status === "removed", run: async (proof) => (await api.changePartner(p.id, { status }, proof), await reload()) });

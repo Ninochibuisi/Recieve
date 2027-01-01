@@ -14,6 +14,7 @@
  * It runs beside the sandbox: projects made here are test projects with test
  * keys. Projects outside the person's organisation answer "not found".
  */
+import { sendBuilt } from "./built-files.js";
 import { IMAGE_LIMITS, type ShopProfile } from "@recievr/engine";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -661,15 +662,22 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
   app.get("/app/api/orgs/:org/pulse", { schema: orgParams }, async (req) => {
     const g = await allow(req, "view");
     const since = Date.now() - 86_400_000;
-    const rows = await Promise.all(
-      g.org.projects.slice(0, 20).map(async (id) =>
-        (await deps.engine.recentSessions(id, 20).catch(() => [])).flatMap((s) => {
+    const all = (await Promise.all(g.org.projects.slice(0, 20).map(async (id) => (await deps.engine.recentSessions(id, 20).catch(() => [])).map((s) => ({ s, row: { id: s.id, project: id, reference: s.reference, amountCents: s.amountCents } }))))).flat();
+    return {
+      paid: all
+        .flatMap(({ s, row }) => {
           const at = s.history.find((h) => h.event === "payment_confirmed")?.at;
-          return at && at.getTime() > since ? [{ id: s.id, project: id, reference: s.reference, amountCents: s.amountCents, at }] : [];
-        }),
-      ),
-    );
-    return { paid: rows.flat().sort((a, b) => b.at.getTime() - a.at.getTime()).slice(0, 10) };
+          return at && at.getTime() > since ? [{ ...row, at }] : [];
+        })
+        .sort((a, b) => b.at.getTime() - a.at.getTime())
+        .slice(0, 10),
+      // What the bell counts: paid short, held or stopped. The newest first, and never a flood.
+      look: all
+        .filter(({ s }) => s.state === "underpaid" || s.state === "held" || s.state === "failed")
+        .sort((a, b) => b.s.createdAt.getTime() - a.s.createdAt.getTime())
+        .slice(0, 20)
+        .map(({ s, row }) => ({ ...row, state: s.state })),
+    };
   });
 
   /* ----- payments: the full list, and everything about one payment for checking it ----- */
@@ -1220,14 +1228,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
       return reply.header("content-security-policy", PAGE_CSP).type("text/html; charset=utf-8").send(html);
     };
     for (const p of PAGES) app.get(p, page);
-    app.get("/assets/:file", async (req, reply) => {
-      const file = (req.params as { file: string }).file;
-      if (!/^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.(js|css|woff2|svg)$/.test(file)) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "not found" } });
-      const body = await readFile(join(dist, "assets", file)).catch(() => null);
-      if (!body) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "not found" } });
-      const type = { js: "text/javascript", css: "text/css", woff2: "font/woff2", svg: "image/svg+xml" }[file.split(".").pop() as string] as string;
-      return reply.header("cache-control", "public, max-age=31536000, immutable").type(type).send(body);
-    });
+    app.get("/assets/:file", (req, reply) => sendBuilt(req, reply, dist, "public, max-age=31536000, immutable"));
   }
 
   return app;

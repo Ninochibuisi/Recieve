@@ -1,6 +1,6 @@
 import { Fragment, useState } from "react";
 import { api, ApiError, type CustomerReport } from "../api";
-import { Address, ago, Button, Dialog, Empty, Field, money, useLoad, useToast } from "../ui";
+import { Loading, Address, ago, Button, Dialog, Empty, Field, money, useLoad, useToast } from "../ui";
 
 const CATEGORY: Record<CustomerReport["category"], string> = {
   not_showing: "Sent it, but it isn't showing",
@@ -25,7 +25,7 @@ export function Reports() {
   const { data, error, reload } = useLoad(() => api.reports());
   const [closing, setClosing] = useState<CustomerReport | null>(null);
   if (error) return <div className="notice tone-bad">{error}</div>;
-  if (!data) return <div className="loading" aria-busy="true" />;
+  if (!data) return <Loading />;
   return (
     <div className="page narrow">
       <header className="page-head">

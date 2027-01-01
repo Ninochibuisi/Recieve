@@ -2,6 +2,7 @@
  * The business: optional details Recievr may ask for, where that check stands,
  * and limits, only if an owner of Recievr has set some.
  */
+import { PayGhosts } from "./pay-list";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, ApiError, cancelled, type Business, type Limits, type OrgRef, type Review } from "./api";
 import { site } from "./site";
@@ -163,7 +164,7 @@ function LiveReview({ org, goProjects }: { org: OrgRef; goProjects: () => void }
     }
   };
 
-  if (review === undefined) return <div className="panel skeleton" aria-busy="true" />;
+  if (review === undefined) return <div className="panel"><PayGhosts n={4} /></div>;
   const status = review?.status ?? "draft";
   const showForm = canEdit && (status === "draft" || (status === "declined" && editing));
   return (

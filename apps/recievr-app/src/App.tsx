@@ -1,11 +1,14 @@
 import { store } from "./local";
-import { useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { api, ApiError, cancelled, passkeysWork, whenSignedOut, type Me, type SignInStep } from "./api";
 import { ConfirmHost, ResetPassword, SignInSecondStep, useEmailLink } from "./auth";
-import { Dashboard } from "./dashboard";
 import { live, site } from "./site";
+import { forget } from "./cache";
 import { Logo } from "./logo";
 import { Button, CodeSheet, Field, Problem } from "./ui";
+
+// Someone signing in doesn't download the dashboard, and someone signed in starts on it at once.
+const Dashboard = lazy(() => import("./dashboard").then((m) => ({ default: m.Dashboard })));
 
 /* ---------- a small path router ---------- */
 
@@ -58,10 +61,26 @@ export function App() {
   );
 }
 
+/** The first look at who is signed in, started before anything is drawn. */
+let first: Promise<Me> | null = null;
+export function startUp(): void {
+  first = api.me();
+  first.catch(() => undefined);
+  // Signed in here before: very likely still.
+  if (store.get("recievr.here") === "1") void import("./dashboard").catch(() => undefined);
+}
+
 function Routes() {
   const [me, setMe] = useState<Me | null | "checking">("checking");
   const path = usePath();
-  const refresh = () => api.me().then(setMe, () => setMe(null));
+  const refresh = () => {
+    const ask = first ?? api.me();
+    first = null;
+    return ask.then(
+      (m) => (store.set("recievr.here", "1"), setMe(m)),
+      () => (store.set("recievr.here", null), setMe(null)),
+    );
+  };
   useEffect(() => {
     whenSignedOut(() => setMe(null));
     void refresh();
@@ -76,7 +95,11 @@ function Routes() {
       nav("/", true);
       return null;
     }
-    return <Dashboard me={me} refresh={refresh} onOut={() => setMe(null)} />;
+    return (
+      <Suspense fallback={<div className="boot" />}>
+        <Dashboard me={me} refresh={refresh} onOut={() => (forget(), setMe(null))} />
+      </Suspense>
+    );
   }
   if (path === "/signup") return <SignUp onIn={refresh} />;
   if (path === "/recover") return <Recover onIn={refresh} />;

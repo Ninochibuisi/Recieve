@@ -2,13 +2,13 @@
  * Payments across every project, and one payment's full record: what was asked, what arrived on the
  * network and when, what was sent on to the business, and every update sent to its server.
  */
-import { useSales } from "./live";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, ApiError, cancelled, type OrgRef, type PaymentRecord, type PaymentRow, type Project, type RefundRow, type Tx } from "./api";
-import { PAYMENT_STATE, StateTag, tokens, usd } from "./dashboard";
+import { useKept } from "./cache";
+import { Blank, Money, PayGhosts, PayList } from "./pay-list";
+import { errText, PAYMENT_STATE, StateTag, tokens, usd } from "./words";
 import { Button, CopyButton, Field, Problem, when } from "./ui";
 
-const errText = (e: unknown, fallback: string) => (cancelled(e) ? null : e instanceof ApiError ? e.message : fallback);
 const DAY = 86_400_000;
 
 const FILTERS = {
@@ -23,31 +23,27 @@ const RANGES = { 7: "Last 7 days", 30: "Last 30 days", 90: "Last 90 days", 0: "A
 
 type Row = PaymentRow & { project: Project };
 
+/** Every payment of every project, newest first. Shared with Customers and Payouts. */
+export function usePayments(org: string) {
+  return useKept<Row[]>(
+    `payments:${org}`,
+    async () => {
+      const list = await api.projects(org);
+      const all = await Promise.all(list.map((p) => api.payments(org, p.id).then((r) => r.payments.map((x) => ({ ...x, project: p })), () => [] as Row[])));
+      return all.flat().sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    },
+    "Couldn't load payments.",
+  );
+}
+
 export function Payments({ org }: { org: OrgRef }) {
-  const [rows, setRows] = useState<Row[] | null>(null);
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const { data: rows, error } = usePayments(org.id);
+  const { data: list } = useKept<Project[]>(`projects:${org.id}`, () => api.projects(org.id), "Couldn't load projects.");
+  const projects = list ?? [];
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [range, setRange] = useState<keyof typeof RANGES>(30);
   const [only, setOnly] = useState("");
-  const load = useCallback(async () => {
-    try {
-      const list = await api.projects(org.id);
-      setProjects(list);
-      const all = await Promise.all(list.map((p) => api.payments(org.id, p.id).then((r) => r.payments.map((x) => ({ ...x, project: p })), () => [] as Row[])));
-      setRows(all.flat().sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
-      setError(null);
-    } catch (e) {
-      setError(errText(e, "Couldn't load payments."));
-    }
-  }, [org.id]);
-  useSales(() => void load());
-  useEffect(() => {
-    void load();
-    const t = setInterval(() => void load(), 30_000);
-    return () => clearInterval(t);
-  }, [load]);
 
   const shown = useMemo(() => {
     const since = range ? Date.now() - range * DAY : 0;
@@ -86,15 +82,15 @@ export function Payments({ org }: { org: OrgRef }) {
         <div>
           <h1 className="h1">Payments</h1>
           <p className="muted">
-            {rows ? `${shown.length} shown · ${usd(paidTotal)} paid` : "Every checkout, from every project."}
+            {rows ? `${usd(paidTotal)} paid, ${shown.length} shown` : " "}
           </p>
         </div>
         <button type="button" className="btn btn-soft" onClick={exportCsv} disabled={!shown.length}>
-          Export CSV
+          Export
         </button>
       </div>
       <div className="filters">
-        <input className="input search" type="search" placeholder="Search by order or payment ID" aria-label="Search payments" value={q} onChange={(e) => setQ(e.target.value)} />
+        <input className="input search" type="search" placeholder="Search" aria-label="Search payments" value={q} onChange={(e) => setQ(e.target.value)} />
         <select className="input" aria-label="Period" value={range} onChange={(e) => setRange(Number(e.target.value) as keyof typeof RANGES)}>
           {Object.entries(RANGES).map(([k, v]) => (
             <option key={k} value={k}>
@@ -121,54 +117,20 @@ export function Payments({ org }: { org: OrgRef }) {
         ))}
       </div>
       <Problem error={error} />
-      {rows === null && !error ? <div className="panel skeleton" aria-busy="true" /> : null}
-      {rows ? (
+      {rows || !error ? (
         <div className="panel">
-          {shown.length === 0 ? (
-            <p className="empty-line">{rows.length ? "No payments match." : "No payments yet."}</p>
+          {!rows ? (
+            <PayGhosts n={7} />
+          ) : shown.length ? (
+            <PayList rows={shown} side={(r) => (projects.length > 1 ? r.project.name : r.coin ? `${r.coin.symbol} on ${r.coin.chainName}` : null)} />
+          ) : rows.length ? (
+            <Blank title="No payments match" text="Try a longer period or another word." />
           ) : (
-            <PaymentTable rows={shown} showProject={projects.length > 1} />
+            <Blank title="No payments yet" text="They show up here the moment they're paid." />
           )}
         </div>
       ) : null}
     </section>
-  );
-}
-
-export function PaymentTable({ rows, showProject }: { rows: (PaymentRow & { project: Project })[]; showProject: boolean }) {
-  return (
-    <table className="table rows-link lean">
-      <thead>
-        <tr>
-          <th scope="col">Order</th>
-          <th scope="col" className="num">
-            Amount
-          </th>
-          <th scope="col">Status</th>
-          <th scope="col">{showProject ? "Project" : "Paid with"}</th>
-          <th scope="col">When</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((r) => {
-          const href = `#/payments/${r.project.id}/${r.id}`;
-          return (
-            <tr key={r.id} onClick={() => (location.hash = href.slice(1))}>
-              <td className="ref">
-                <a href={href}>{r.reference}</a>
-              </td>
-              <td className="num">{usd(r.amountCents)}</td>
-              <td>
-                <StateTag map={PAYMENT_STATE} state={r.state} />
-                {r.refundedCents ? <span className="badge tone-wait">{r.refundedCents >= r.amountCents ? "Refunded" : "Part refunded"}</span> : null}
-              </td>
-              <td className="muted extra">{showProject ? r.project.name : r.coin ? `${r.coin.symbol} on ${r.coin.chainName}` : "Not chosen yet"}</td>
-              <td className="muted">{when(r.createdAt)}</td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
   );
 }
 
@@ -227,18 +189,18 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
           ‹ Payments
         </a>
         <div className="title-row">
-          <h1 className="h1">{p ? usd(p.amountCents) : " "}</h1>
+          <h1 className="h1 big num">{p ? <Money cents={p.amountCents} /> : <span className="ghost" style={{ width: 150, height: 38 }} />}</h1>
           {p ? <StateTag map={PAYMENT_STATE} state={p.state} /> : null}
         </div>
         {p ? (
           <p className="muted">
             For {p.reference}
-            {name ? ` · ${name}` : ""}
+            {name ? `, ${name}` : ""}
           </p>
         ) : null}
       </div>
       <Problem error={error} />
-      {!p && !error ? <div className="panel skeleton" aria-busy="true" /> : null}
+      {!p && !error ? <div className="panel"><PayGhosts n={4} /></div> : null}
       {p ? (
         <>
           {p.delivery ? (

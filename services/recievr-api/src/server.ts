@@ -10,6 +10,7 @@
  * routes, secret keys refused from browsers, errors that never leak
  * internals, credentials redacted from logs.
  */
+import { sendBuilt } from "./built-files.js";
 import { checkDelivery, type SalePage } from "@recievr/engine";
 import { salePageHtml, type SalePageInput } from "./sale-page.js";
 import type { LocalRates } from "./local-prices.js";
@@ -382,7 +383,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   const esc = (x: string) => x.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   const page = (title: string, body: string) =>
     `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>` +
-    `<style>body{font:16px/1.5 system-ui,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;background:#f6f5f2;color:#151515}main{box-sizing:border-box;margin:16px 0;width:min(408px,100% - 32px);background:#fff;border-radius:16px;padding:24px;box-shadow:0 1px 3px #0001}h1{font-size:20px;margin:0 0 4px}p{margin:0 0 16px;color:#555}label{display:block;font-weight:600;margin-bottom:6px}input{box-sizing:border-box;width:100%;font:inherit;padding:12px;border:1px solid #ccc;border-radius:10px}button{margin-top:16px;width:100%;font:inherit;font-weight:600;padding:12px;border:0;border-radius:999px;background:#151515;color:#fff;cursor:pointer}.err{color:#a1261b}</style>` +
+    `<style>:root{--pg:#eef0f3;--cd:#fff;--wl:#f4f5f8;--t1:#0b0d14;--t2:#454c5a;--ln:#dde0e6;--go:#0b0d14;--on:#f2f4f8;--ok:#12703a;--no:#b02318;color-scheme:light dark}@media(prefers-color-scheme:dark){:root{--pg:#0b0d14;--cd:#171a24;--wl:#1e222e;--t1:#f2f4f8;--t2:#c3c8d4;--ln:#2c3140;--go:#d4f36a;--on:#0b0d14;--ok:#62d892;--no:#ff9a8f}}body{font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;background:var(--pg);color:var(--t1);-webkit-font-smoothing:antialiased}main{box-sizing:border-box;margin:16px 0;width:min(440px,100% - 28px);background:var(--cd);border-radius:30px;padding:28px 24px;overflow-wrap:anywhere}h1{font-size:22px;font-weight:500;letter-spacing:-.015em;line-height:1.25;margin:0 0 6px}p{margin:0 0 16px;color:var(--t2)}label{display:block;font-weight:500;font-size:14px;margin-bottom:6px}input{box-sizing:border-box;width:100%;font:inherit;padding:14px 16px;border:0;box-shadow:inset 0 0 0 1px var(--ln);border-radius:16px;background:var(--wl);color:inherit}input:focus{outline:0;box-shadow:inset 0 0 0 2px var(--t1)}button{margin-top:16px;width:100%;min-height:56px;font:inherit;font-weight:600;padding:12px;border:0;border-radius:999px;background:var(--go);color:var(--on);cursor:pointer}button:focus-visible{outline:3px solid var(--t1);outline-offset:3px}.err{color:var(--no)}.sum{font-size:44px;line-height:1.1;font-weight:500;letter-spacing:-.045em;color:var(--t1);margin:0 0 6px}</style>` +
     `<main>${body}</main></html>`;
   // Browsers hold a form to this list even when our answer sends it on, and the checkout may live at another address.
   const formTo = `'self' ${new URL(deps.checkoutOrigin).origin}`;
@@ -443,8 +444,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
           200,
           said[0],
           (x.testMode ? `<p class="err"><b>Test payment.</b> No real money moved. This proves nothing.</p>` : "") +
-            `<h1 style="font-size:28px${ok ? ";color:#1b7f37" : ";color:#a1261b"}">${said[0]}</h1><p style="font-size:32px;font-weight:700;color:#151515;margin:0">${usd(x.amountCents)}</p><p>${esc(said[1])}</p>` +
-            `<dl style="margin:0 0 16px">${rows.map(([k, v]) => `<div style="display:flex;justify-content:space-between;gap:16px;padding:10px 0;border-top:1px solid #eee"><dt style="color:#555">${k}</dt><dd style="margin:0;text-align:right;overflow-wrap:anywhere">${v}</dd></div>`).join("")}</dl>` +
+            `<h1 style="color:var(${ok ? "--ok" : "--no"})">${said[0]}</h1><p class="sum">${usd(x.amountCents)}</p><p>${esc(said[1])}</p>` +
+            `<dl style="margin:0 0 16px">${rows.map(([k, v]) => `<div style="display:flex;justify-content:space-between;gap:16px;padding:10px 0;border-top:1px solid var(--ln)"><dt style="color:var(--t2)">${k}</dt><dd style="margin:0;text-align:right;overflow-wrap:anywhere">${v}</dd></div>`).join("")}</dl>` +
             // No link to the transaction: it would show the shop's wallet, and everything in it, to whoever holds this page.
             `<p style="font-size:14px;margin:0">Checked just now, ${esc(time(x.checkedAt))}. Real only at <b>${esc(host)}</b>. Don't trust a screenshot.</p>`,
         );
@@ -458,16 +459,16 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       try {
         const x = await deps.engine.incomeRecord((req.params as { token: string }).token, req.ip);
         const name = (k: string) => new Date(`${k}-01T12:00:00Z`).toLocaleDateString("en-GB", { month: "short", year: "numeric", timeZone: "UTC" });
-        const td = (v: string, extra = "") => `<td style="padding:8px 0;border-top:1px solid #eee;text-align:right${extra}">${v}</td>`;
+        const td = (v: string, extra = "") => `<td style="padding:8px 0;border-top:1px solid var(--ln);text-align:right${extra}">${v}</td>`;
         const th = (v: string) => `<th scope="col" style="text-align:right;font-weight:600;padding:0 0 8px">${v}</th>`;
         return sendPage(
           reply,
           200,
           "Income record",
           (x.testMode ? `<p class="err"><b>Test record.</b> No real money moved. This proves nothing.</p>` : "") +
-            `<h1>${esc(x.merchantName)}</h1><p>${esc(x.merchantDomain)}</p><p style="font-size:32px;font-weight:700;color:#151515;margin:0">${usd(x.receivedCents)}</p><p>received in ${x.months.length} months, from ${x.payments} ${x.payments === 1 ? "payment" : "payments"}${x.refundedCents ? `. ${usd(x.refundedCents)} was refunded` : ""}.</p>` +
+            `<h1>${esc(x.merchantName)}</h1><p>${esc(x.merchantDomain)}</p><p class="sum">${usd(x.receivedCents)}</p><p>received in ${x.months.length} months, from ${x.payments} ${x.payments === 1 ? "payment" : "payments"}${x.refundedCents ? `. ${usd(x.refundedCents)} was refunded` : ""}.</p>` +
             `<table style="width:100%;border-collapse:collapse;font-size:14px;margin:0 0 16px"><thead><tr><th scope="col" style="text-align:left;font-weight:600;padding:0 0 8px">Month</th>${th("Payments")}${th("Received")}${th("Refunded")}</tr></thead><tbody>` +
-            x.months.map((r, i) => `<tr><td style="padding:8px 0;border-top:1px solid #eee">${name(r.month)}${i ? "" : " so far"}</td>${td(String(r.payments))}${td(usd(r.receivedCents))}${td(usd(r.refundedCents))}</tr>`).join("") +
+            x.months.map((r, i) => `<tr><td style="padding:8px 0;border-top:1px solid var(--ln)">${name(r.month)}${i ? "" : " so far"}</td>${td(String(r.payments))}${td(usd(r.receivedCents))}${td(usd(r.refundedCents))}</tr>`).join("") +
             `</tbody></table>` +
             (x.payments ? `<p style="font-size:14px">Paid from <b>${x.payers === 1 ? "one wallet" : `${x.payers} different wallets`}</b>.${x.payers === 1 ? "" : ` The largest paid ${(x.topPayerBps / 100).toFixed(0)}% of the total.`}</p>` : "") +
             `<p style="font-size:14px">Recievr payments only, before fees. If one wallet paid most of it, ask why.</p>` +
@@ -511,7 +512,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (b.address.trim() !== b.again.trim()) return sendPage(reply, 400, "Refund", form(token, ask, "The two addresses aren't the same. Paste the address from your wallet into both.", b.address));
       try {
         const done = await deps.engine.refundAnswer(token, req.ip, b.address);
-        return sendPage(reply, 200, "Refund", `<h1>Thanks</h1><p>${esc(ask.merchantName)} will send ${usd(ask.amountCents)} in ${esc(ask.symbol)} on ${esc(ask.chainName)} to:</p><p style="font-family:ui-monospace,monospace;word-break:break-all;color:#151515">${esc(done.to)}</p><p>Check that the start and the end match your wallet. If they don't, tell the shop now.</p>`);
+        return sendPage(reply, 200, "Refund", `<h1>Thanks</h1><p>${esc(ask.merchantName)} will send ${usd(ask.amountCents)} in ${esc(ask.symbol)} on ${esc(ask.chainName)} to:</p><p style="font-family:ui-monospace,monospace;word-break:break-all;color:var(--t1)">${esc(done.to)}</p><p>Check that the start and the end match your wallet. If they don't, tell the shop now.</p>`);
       } catch (e) {
         if (e instanceof EngineError && e.code === "INVALID_REQUEST") return sendPage(reply, 400, "Refund", form(token, ask, `That isn't a ${ask.chainName} address. Copy it again from your wallet.`, b.address));
         return sendPage(reply, e instanceof EngineError && e.code === "RATE_LIMITED" ? 429 : 410, "Refund", `<h1>Can't open this refund</h1><p>${refundProblem(e)}</p>`);
@@ -804,15 +805,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     };
     app.get("/pay", checkoutPage);
     app.get("/", checkoutPage);
-    app.get("/assets/:file", async (req, reply) => {
-      const file = (req.params as { file: string }).file;
-      // Only flat, built file names: no traversal, no hidden files.
-      if (!/^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.(js|css|woff2|svg|png)$/.test(file)) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "not found" } });
-      const body = await readFile(join(dist, "assets", file)).catch(() => null);
-      if (!body) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "not found" } });
-      const type = { js: "text/javascript", css: "text/css", woff2: "font/woff2", svg: "image/svg+xml", png: "image/png" }[file.split(".").pop() as string] as string;
-      return reply.header("cache-control", "public, max-age=31536000, immutable").header("content-security-policy", "default-src 'none'").header("cross-origin-resource-policy", "same-origin").type(type).send(body);
-    });
+    app.get("/assets/:file", (req, reply) => sendBuilt(req, reply.header("content-security-policy", "default-src 'none'").header("cross-origin-resource-policy", "same-origin"), dist, "public, max-age=31536000, immutable"));
   }
 
   return app;

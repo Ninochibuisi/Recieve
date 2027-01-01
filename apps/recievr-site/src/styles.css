@@ -30,30 +30,30 @@
 
 :root {
   /* paper, light */
-  --page: #f7f8fa;
+  --page: #eef0f3;
   --white: #ffffff;
-  --raised: #eef0f4;
+  --raised: #e3e6eb;
   --line: rgba(17, 24, 39, 0.08);
   --line-strong: rgba(17, 24, 39, 0.14);
   --mark: rgba(17, 24, 39, 0.28);
-  --text-1: #0d1017;
-  --text-2: #4b5565;
-  --text-3: #5f6779;
+  --text-1: #0b0d14;
+  --text-2: #454c5a;
+  --text-3: #565d6c;
 
   /* ink, dark (the stage, code, live plan, closing panel) */
   --ink-0: #0b0d14;
-  --ink-1: #11141c;
-  --ink-2: #1a1e28;
+  --ink-1: #181b26;
+  --ink-2: #272b39;
   --ink-line: rgba(238, 240, 245, 0.1);
-  --ink-text: #eef0f5;
-  --ink-text-2: #a3a9b8;
+  --ink-text: #f2f4f8;
+  --ink-text-2: #a9afbf;
 
-  /* one accent, one positive */
-  --accent: #2f5bd3;
-  --accent-bg: #eaf0fd;
-  --accent-on-ink: #8fb0ff;
-  --ok: #13743a;
-  --ok-bg: #e7f4ec;
+  /* lime, as in brand/look.css: a dark one for words on paper, the bright one on ink */
+  --accent: #3d5606;
+  --accent-bg: #e9f8bd;
+  --accent-on-ink: #d4f36a;
+  --ok: #12703a;
+  --ok-bg: #e0f3e7;
 
   --gutter: 24px;
   --sans: "Geist Variable", "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -506,3 +506,21 @@ pre.mini { overflow-x: auto; color: var(--text-2); min-height: 112px; }
   .brand .logo { height: 20px; width: calc(20px * 1410 / 260); }
   .route { grid-template-columns: 56px minmax(0, 1fr) 112px; }
 }
+
+
+/* ---------- the look the apps share: flat pills, white on grey, lime is the action on ink ---------- */
+.pill, .pill:hover { background: var(--ink-0); color: var(--ink-text); box-shadow: none; }
+.pill:hover { background: var(--ink-2); transform: none; }
+.pill::after { display: none; }
+.pill:active { transform: scale(0.97); }
+.pill-light, .pill-light:hover, .nav.ink .pill, .nav.ink .pill:hover { background: var(--accent-on-ink); color: var(--ink-0); box-shadow: none; }
+.pill-light:hover, .nav.ink .pill:hover { background: #e0f78e; }
+.plan, .route-out, .mini, .never, .code-win { border-radius: 26px; box-shadow: none; }
+.plan { padding: 28px; }
+.plan-live .pill { background: var(--accent-on-ink); color: var(--ink-0); }
+.never { background: var(--white); }
+.try-frame { border-radius: 36px; box-shadow: none; }
+.try-frame iframe, .try-frame > div, .try-frame > button { border-radius: 26px; }
+.j-sticky { border-radius: 36px; }
+.j-card { border-radius: 30px; box-shadow: none; }
+.d-coins li { border-radius: 18px; }

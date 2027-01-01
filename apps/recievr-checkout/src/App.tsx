@@ -1,18 +1,21 @@
-import { LANGUAGES, T, currentLang, setLang, t, type Lang } from "./i18n";
+import { LANGUAGES, T, currentLang, loadLang, setLang, t, type Lang } from "./i18n";
 import { EMBED_SOURCE, type EmbedMessage } from "@recievr/core/embed-protocol";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { NoConnection } from "./http-api";
 import type { CheckoutApi, Mode, PayOption, Progress, QuoteView, SessionView } from "./api";
 import { Choose } from "./screens/Choose";
 import { Problem, ProgressView } from "./screens/Progress";
-import { Receipt } from "./screens/Receipt";
-import { ReportSheet } from "./screens/Report";
 import { Review, displayPay } from "./screens/Review";
 import { FeedbackProvider, OfflineBanner, useToast } from "./ui/feedback";
 import { BackIcon, CloseIcon, LockIcon } from "./ui/primitives";
 import { RecievrLogo } from "./ui/logo";
 import { BRAND } from "./brand";
 import { walletErrorMessage, type Connection } from "./wallet/wallet";
+
+// Not needed to start paying, so fetched while the customer reads the first screen.
+const later = { receipt: () => import("./screens/Receipt"), report: () => import("./screens/Report") };
+const Receipt = lazy(() => later.receipt().then((m) => ({ default: m.Receipt })));
+const ReportSheet = lazy(() => later.report().then((m) => ({ default: m.ReportSheet })));
 
 type Screen =
   | { name: "loading" }
@@ -64,6 +67,11 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
   const notify = useToast();
   // Kept in state so choosing a language redraws every screen in it.
   const [lang, showLang] = useState(currentLang);
+  const pickWords = async (l: Lang) => {
+    if (!(await loadLang(l))) return notify("warn", t("Couldn't change the language"), t("Check your connection and try again."));
+    setLang(l, true);
+    showLang(l);
+  };
   const [session, setSession] = useState<SessionView | null>(null);
   const [screen, setScreen] = useState<Screen>({ name: "loading" });
   const [mode, setMode] = useState<Mode>("wallet");
@@ -105,7 +113,9 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
   }, [api]);
 
   useEffect(() => {
-    if (session) post("ready");
+    if (!session) return;
+    post("ready");
+    void Promise.all([later.receipt(), later.report()]).catch(() => undefined);
   }, [session, post]);
   useEffect(() => () => stopRef.current?.(), []);
 
@@ -293,7 +303,9 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
           )}
           {session && screen.name === "progress" && screen.progress.step === "completed" && receiptReady && (
             <div className="swap-in receipt-in">
+              <Suspense fallback={<Skeleton />}>
               <Receipt session={session} quote={screen.quote} txHash={screen.progress.txHash} paidAt={screen.progress.paidAt} {...(screen.progress.paidOn ? { paidOn: screen.progress.paidOn } : {})} embedded={embedded} onDone={close} api={api} onReport={() => setReporting(true)} />
+              </Suspense>
             </div>
           )}
           {session && screen.name === "progress" && (screen.progress.step === "expired" || screen.progress.step === "underpaid") && (
@@ -304,7 +316,11 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
           )}
         </div>
 
-        {session && reporting && <ReportSheet api={api} session={session} chain={reportChain} onClose={() => setReporting(false)} />}
+        {session && reporting && (
+          <Suspense fallback={null}>
+            <ReportSheet api={api} session={session} chain={reportChain} onClose={() => setReporting(false)} />
+          </Suspense>
+        )}
 
         <footer className="foot">
           {session?.poweredBy && /^https:\/\//.test(session.poweredBy) ? (
@@ -323,7 +339,7 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
             </>
           ) : null}
           <span className="foot-sep" aria-hidden="true" />
-          <select className="foot-lang" aria-label={t("Language")} value={lang} onChange={(e) => (setLang(e.target.value as Lang, true), showLang(e.target.value as Lang))}>
+          <select className="foot-lang" aria-label={t("Language")} value={lang} onChange={(e) => void pickWords(e.target.value as Lang)}>
             {Object.entries(LANGUAGES).map(([code, name]) => (
               <option key={code} value={code} lang={code}>
                 {name}
@@ -339,10 +355,7 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
 function Skeleton() {
   return (
     <section className="flow" aria-label={t("Loading checkout")}>
-      <div className="hero">
-        <div className="sk sk-pill" />
-        <div className="sk sk-amount" />
-      </div>
+      <div className="sk sk-hero" />
       <div className="sk sk-card" />
     </section>
   );

@@ -1689,3 +1689,19 @@ test("PEN: a screen left open doesn't stay signed in by asking for news itself",
   t.tick(11 * 60_000);
   assert.equal((await ask(true)).statusCode, 401, "31 minutes since anyone touched it");
 });
+
+test("the bell counts only payments that need a person, and only this business's", async () => {
+  const t = await setup();
+  const s = await t.signup("bell@shop.example");
+  const other = await t.signup("other@shop.example");
+  const p = await t.newProject(s);
+  const link = (await t.post(`/app/api/orgs/${s.org}/projects/${p.project.id}/links`, { label: "Bag", amountCents: 2000 }, s.cookie)).json().link as { id: string };
+  for (let i = 0; i < 2; i++) await t.h.app.inject({ url: `/l/${link.id}?again=1` });
+  const look = async (x: { cookie: string; org: string }) => ((await t.get(`/app/api/orgs/${x.org}/pulse`, x.cookie)).json() as { look: { id: string; state: string }[] }).look;
+  assert.deepEqual(await look(s), []);
+  const [a] = await t.h.engine.recentSessions(p.project.id, 2);
+  const was = (await t.h.store.getSession(a!.id))!;
+  await t.h.store.saveSession({ ...was.value, state: "underpaid" }, was.version, []);
+  assert.deepEqual((await look(s)).map((x) => [x.id, x.state]), [[a!.id, "underpaid"]]);
+  assert.deepEqual(await look(other), []);
+});

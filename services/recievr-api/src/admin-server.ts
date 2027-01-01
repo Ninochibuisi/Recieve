@@ -12,6 +12,7 @@
  * Secrets (API key, webhook secret, approval key) are shown once in the
  * response that creates them and are never readable again.
  */
+import { sendBuilt } from "./built-files.js";
 import { levelLimits, type Accounts, type Org } from "./accounts.js";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -846,14 +847,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     app.get("/", async (_req, reply) => reply.redirect("/admin/"));
     app.get("/admin", async (_req, reply) => reply.redirect("/admin/"));
     app.get("/admin/", page);
-    app.get("/admin/assets/:file", async (req, reply) => {
-      const file = (req.params as { file: string }).file;
-      if (!/^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.(js|css|woff2|svg)$/.test(file)) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "not found" } });
-      const body = await readFile(join(dist, "assets", file)).catch(() => null);
-      if (!body) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "not found" } });
-      const type = { js: "text/javascript", css: "text/css", woff2: "font/woff2", svg: "image/svg+xml" }[file.split(".").pop() as string] as string;
-      return reply.header("cache-control", "private, max-age=31536000, immutable").type(type).send(body);
-    });
+    app.get("/admin/assets/:file", (req, reply) => sendBuilt(req, reply, dist, "private, max-age=31536000, immutable"));
   }
 
   return app;

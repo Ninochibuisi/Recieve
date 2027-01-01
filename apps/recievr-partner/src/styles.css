@@ -1,5 +1,7 @@
-:root { --bg: #f2f3f5; --card: #fff; --sunk: #eceef1; --line: #d7dade; --ink: #111214; --ink-2: #565a63; --go: #15803d; --go-soft: #e6f4ea; --bad: #b91c1c; --bad-soft: #fdecec; --lime: #d4f36a; color-scheme: light; font: 400 16px/1.5 "Inter Variable", system-ui, sans-serif; }
-@media (prefers-color-scheme: dark) { :root { --bg: #0e0f11; --card: #17191c; --sunk: #202327; --line: #33373d; --ink: #f2f3f5; --ink-2: #a5aab3; --go: #4ade80; --go-soft: #12301d; --bad: #fca5a5; --bad-soft: #3a1717; color-scheme: dark; } }
+@import "../../../brand/look.css";
+
+/* Recievr Partner. The shared look is in brand/look.css. One screen, one thumb: dollars on ink, orders on paper. */
+:root { --bg: var(--b-page); --card: var(--b-card); --sunk: var(--b-tray); --line: var(--b-line); --ink: var(--b-text); --ink-2: var(--b-text-2); --go: var(--b-ok); --go-soft: var(--b-ok-soft); --bad: var(--b-bad); --bad-soft: var(--b-bad-soft); --lime: var(--b-lime); font: 400 16px/1.5 var(--b-sans); }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink); -webkit-text-size-adjust: 100%; }
 main { width: min(480px, 100%); margin: 0 auto; padding: 24px 16px max(32px, env(safe-area-inset-bottom)); display: grid; gap: 16px; }
@@ -47,3 +49,42 @@ section { display: grid; gap: 10px; }
 @keyframes rise { from { transform: translateY(40%); opacity: 0; } }
 @keyframes beat { 50% { box-shadow: 0 0 0 6px rgb(21 128 61 / 0.2); } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+body { -webkit-font-smoothing: antialiased; }
+main { gap: 12px; padding: 18px 14px max(32px, env(safe-area-inset-bottom)); }
+.door { padding: 24px 20px; }
+.door h1 { font-size: 34px; letter-spacing: -0.03em; }
+h1 { font-size: 24px; }
+header { padding: 0 6px 6px; align-items: center; }
+input:not([type="checkbox"]) { min-height: 54px; border: 0; border-radius: 16px; background: var(--b-card); box-shadow: inset 0 0 0 1px var(--line); font-size: 17px; }
+.card input:not([type="checkbox"]), .sheet input { background: var(--b-well); }
+input:not([type="checkbox"]):focus { outline: none; box-shadow: inset 0 0 0 2px var(--ink); }
+.main { background: var(--b-act); color: var(--b-on-act); min-height: 54px; }
+.soft { min-height: 54px; }
+.small { min-height: 48px; }
+.card { border: 0; border-radius: 26px; }
+.big { font-weight: 500; letter-spacing: -0.03em; }
+.switch { min-height: 48px; padding: 0 18px; font-weight: 500; background: var(--sunk); }
+.switch i { border-radius: 3px; background: var(--b-text-3); }
+.switch.on { color: var(--b-ink); }
+.switch.on i { background: var(--b-ink); }
+.note { border-radius: 18px; background: var(--bad-soft); }
+.note.good { background: var(--b-lime); color: var(--b-ink); font-weight: 500; }
+.oops[role="alert"] { border-radius: 18px; }
+/* dollars, on ink */
+.money { background: var(--b-hero); color: var(--b-on-ink); border-radius: 30px; padding: 22px; }
+.money .hint { color: var(--b-on-ink-2); }
+.money .big { font-size: clamp(24px, 7.6vw, 32px); line-height: 1.15; }
+.money .field span { color: var(--b-on-ink-2); }
+.money input:not([type="checkbox"]) { background: rgba(242, 244, 248, 0.1); box-shadow: none; color: var(--b-on-ink); }
+.money input:not([type="checkbox"]):focus { box-shadow: inset 0 0 0 2px var(--b-lime); }
+.money .main { background: var(--b-lime); color: var(--b-ink); }
+.money .soft { background: rgba(242, 244, 248, 0.12); color: var(--b-on-ink); }
+.money .oops { background: rgba(242, 244, 248, 0.1); color: #ffb3aa; }
+/* an order waits on this person: the one lime edge on the page */
+.order { border: 0; border-radius: 26px; padding: 18px; box-shadow: inset 0 0 0 2px var(--b-lime); }
+@media (prefers-color-scheme: light) { .order { box-shadow: inset 0 0 0 2px var(--ink); } }
+.order .big { font-size: 26px; }
+.sheet { border-radius: 30px 30px 0 0; padding: 24px 18px max(22px, env(safe-area-inset-bottom)); background: var(--card); }
+.sheet h2 { font-size: 22px; letter-spacing: -0.02em; }
+@keyframes beat { 50% { opacity: 0.35; } }

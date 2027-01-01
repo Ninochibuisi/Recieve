@@ -2,12 +2,14 @@
  * Money out, across every project: what is held for payouts, payouts sent from that balance, and a
  * statement for each month of what customers paid, Recievr's fee, refunds and what reached the wallet.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, ApiError, cancelled, type OrgRef, type PaymentRow, type Project, type ProjectDetail } from "./api";
-import { PAYOUT_STATE, StateTag, tokens, usd } from "./dashboard";
+import { useMemo } from "react";
+import { api, type OrgRef, type PaymentRow, type Project, type ProjectDetail } from "./api";
+import { useKept } from "./cache";
+import { Money, PayGhosts } from "./pay-list";
+import { usePayments } from "./payments";
+import { PAYOUT_STATE, StateTag, tokens, usd } from "./words";
 import { Button, Problem, when } from "./ui";
 
-const errText = (e: unknown, fallback: string) => (cancelled(e) ? null : e instanceof ApiError ? e.message : fallback);
 type Row = PaymentRow & { project: Project };
 type Month = { key: string; label: string; rows: Row[]; collected: number; fees: number; refunded: number; net: number };
 
@@ -34,23 +36,16 @@ function download(m: Month) {
 }
 
 export function Payouts({ org }: { org: OrgRef }) {
-  const [rows, setRows] = useState<Row[] | null>(null);
-  const [details, setDetails] = useState<ProjectDetail[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const load = useCallback(async () => {
-    try {
-      const list = await api.projects(org.id);
-      const [pays, dets] = await Promise.all([
-        Promise.all(list.map((p) => api.payments(org.id, p.id).then((r) => r.payments.map((x) => ({ ...x, project: p })), () => [] as Row[]))),
-        Promise.all(list.map((p) => api.project(org.id, p.id).catch(() => null))),
-      ]);
-      setRows(pays.flat());
-      setDetails(dets.filter((d): d is ProjectDetail => !!d));
-    } catch (e) {
-      setError(errText(e, "Couldn't load payouts."));
-    }
-  }, [org.id]);
-  useEffect(() => void load(), [load]);
+  const { data: rows, error } = usePayments(org.id);
+  const { data: dets } = useKept<ProjectDetail[]>(
+    `details:${org.id}`,
+    async () => {
+      const all = await Promise.all((await api.projects(org.id)).map((p) => api.project(org.id, p.id).catch(() => null)));
+      return all.filter((d): d is ProjectDetail => !!d);
+    },
+    "Couldn't load payouts.",
+  );
+  const details = dets ?? [];
 
   const months = useMemo(() => {
     const by = new Map<string, Month>();
@@ -79,22 +74,24 @@ export function Payouts({ org }: { org: OrgRef }) {
         <p className="muted">Your money goes straight to your wallet.</p>
       </div>
       <Problem error={error} />
-      {!rows && !error ? <div className="panel skeleton" aria-busy="true" /> : null}
+      {!rows && !error ? <div className="panel"><PayGhosts n={4} /></div> : null}
       {rows ? (
         <>
-          <div className="stat-row three">
-            <div className="stat">
-              <p className="stat-k">To your wallets this month</p>
-              <p className="stat-v">{usd(thisMonth?.net ?? 0)}</p>
-            </div>
-            <div className="stat">
-              <p className="stat-k">Recievr fees this month</p>
-              <p className="stat-v">{usd(thisMonth?.fees ?? 0)}</p>
-            </div>
-            <div className="stat">
-              <p className="stat-k">Refunded this month</p>
-              <p className="stat-v">{usd(thisMonth?.refunded ?? 0)}</p>
-            </div>
+          <div className="hero hero-slim">
+            <p className="hero-k">To your wallets this month</p>
+            <p className="hero-v num">
+              <Money cents={thisMonth?.net ?? 0} />
+            </p>
+            <dl className="hero-facts two">
+              <div>
+                <dt>Fees</dt>
+                <dd className="num">{usd(thisMonth?.fees ?? 0)}</dd>
+              </div>
+              <div>
+                <dt>Refunded</dt>
+                <dd className="num">{usd(thisMonth?.refunded ?? 0)}</dd>
+              </div>
+            </dl>
           </div>
 
           <div className="panel stack">

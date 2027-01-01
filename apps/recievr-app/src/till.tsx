@@ -8,6 +8,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, cancelled, type Project, type TillSale, type TillStatus } from "./api";
+import { Icon } from "./icons";
 import { Button, Problem, Qr } from "./ui";
 
 const usd = (cents: number) => (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
@@ -97,7 +98,7 @@ export function Till({ org, project }: { org: string; project: Project }) {
         <p className="till-amount num">{usd(status.amountCents)}</p>
         <p className="muted">
           {sale.merchantName}
-          {sale.saleCents < status.amountCents ? ` · ${usd(sale.saleCents)} plus ${usd(status.amountCents - sale.saleCents)} payment fee` : ""}
+          {sale.saleCents < status.amountCents ? `, ${usd(sale.saleCents)} plus ${usd(status.amountCents - sale.saleCents)} payment fee` : ""}
         </p>
         {status.state === "waiting" || status.state === "short" ? (
           <div className="till-code">
@@ -105,7 +106,7 @@ export function Till({ org, project }: { org: string; project: Project }) {
           </div>
         ) : (
           <div className={`till-mark tone-${w.tone || "wait"}`} aria-hidden="true">
-            {status.state === "paid" ? "✓" : status.state === "expired" ? "!" : "…"}
+            {status.state === "paid" ? Icon.tick : status.state === "expired" ? "!" : <span className="blocks-wait"><i /><i /><i /></span>}
           </div>
         )}
         <h2 className="h1" ref={live} aria-live="polite">
@@ -130,26 +131,22 @@ export function Till({ org, project }: { org: string; project: Project }) {
   }
 
   return (
-    <div className="panel till">
-      <p className="till-amount num" aria-live="polite" aria-label={`Amount ${usd(cents)}`}>
+    <div className="tray till">
+      <p className={`till-amount num ${cents ? "" : "zero"}`} aria-live="polite" aria-label={`Amount ${usd(cents)}`}>
         {usd(cents)}
       </p>
       <div className="till-keys" role="group" aria-label="Amount keypad">
         {KEYS.map((k) => (
           <button key={k} type="button" className="till-key" onClick={() => press(k)} aria-label={k === "back" ? "Delete last digit" : k}>
-            {k === "back" ? "⌫" : k}
+            {k === "back" ? Icon.back : k}
           </button>
         ))}
       </div>
-      <label className="till-note">
-        <span className="small muted">Note for your records (optional)</span>
-        <input className="input" maxLength={60} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Table 4, order 1022" />
-      </label>
+      <input className="till-note" aria-label="Note for your records (optional)" maxLength={60} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Add a note" />
       <Problem error={error} />
       <Button kind="ink" className="till-charge" busy={busy} disabled={cents < 100} onClick={() => void charge()}>
         Charge {usd(cents)}
       </Button>
-      <p className="muted small">Any wallet or exchange works.</p>
     </div>
   );
 }

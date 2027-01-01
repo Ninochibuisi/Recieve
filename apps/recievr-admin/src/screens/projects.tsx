@@ -1,11 +1,11 @@
 import { api } from "../api";
 import { go } from "../App";
-import { Address, Badge, Button, Empty, ago, money, useLoad } from "../ui";
+import { Loading, Address, Badge, Button, Empty, ago, money, useLoad } from "../ui";
 
 export function Projects() {
   const { data, error } = useLoad(() => api.projects());
   if (error) return <div className="notice tone-bad">{error}</div>;
-  if (!data) return <div className="loading" aria-busy="true" />;
+  if (!data) return <Loading />;
   return (
     <div className="page">
       <header className="page-head">
