@@ -8,6 +8,7 @@ import { Projects } from "./screens/projects";
 import { Approvals } from "./screens/approvals";
 import { Businesses } from "./screens/businesses";
 import { Disputes } from "./screens/disputes";
+import { Partners } from "./screens/partners";
 import { Reports } from "./screens/reports";
 import { Security } from "./screens/security";
 import { Button, Field, Icon, StepUpHost, Toasts } from "./ui";
@@ -44,7 +45,7 @@ export function App() {
   else if (setupToken) body = <Setup token={setupToken} onIn={refresh} />;
   else if (!me.signedIn) body = route === "/recover" ? <Recover onIn={refresh} /> : <SignIn onIn={refresh} />;
   else if (me.mode === "recovery") body = <RecoveryAddPasskey email={me.email} onDone={() => setMe({ signedIn: false })} />;
-  else body = <Shell email={me.email} testServer={me.testServer === true} disputes={me.disputes === true} onOut={() => setMe({ signedIn: false })} />;
+  else body = <Shell email={me.email} testServer={me.testServer === true} disputes={me.disputes === true} partners={me.partners === true} onOut={() => setMe({ signedIn: false })} />;
   return (
     <Toasts>
       <StepUpHost>{body}</StepUpHost>
@@ -308,7 +309,7 @@ function RecoveryAddPasskey({ email, onDone }: { email: string; onDone: () => vo
 
 /* ---------- signed in ---------- */
 
-function Shell({ email, testServer, disputes, onOut }: { email: string; testServer: boolean; disputes: boolean; onOut: () => void }) {
+function Shell({ email, testServer, disputes, partners, onOut }: { email: string; testServer: boolean; disputes: boolean; partners: boolean; onOut: () => void }) {
   const route = useRoute();
   const parts = route.split("/").filter(Boolean);
   const section = parts[0] ?? "";
@@ -330,6 +331,7 @@ function Shell({ email, testServer, disputes, onOut }: { email: string; testServ
     { path: "/approvals", label: "Approvals", icon: Icon.check, on: section === "approvals" },
     { path: "/reports", label: "Customer reports", icon: Icon.flag, on: section === "reports" },
     ...(disputes ? [{ path: "/disputes", label: "Disputes", icon: Icon.scales, on: section === "disputes" }] : []),
+    ...(partners ? [{ path: "/partners", label: "Partners", icon: Icon.people, on: section === "partners" }] : []),
     { path: "/activity", label: "Activity", icon: Icon.activity, on: section === "activity" },
     { path: "/security", label: "Security", icon: Icon.shield, on: section === "security" },
   ];
@@ -342,6 +344,7 @@ function Shell({ email, testServer, disputes, onOut }: { email: string; testServ
   else if (section === "approvals") page = <Approvals />;
   else if (section === "businesses") page = <Businesses />;
   else if (section === "reports") page = <Reports />;
+  else if (section === "partners" && partners) page = <Partners />;
   else if (section === "disputes" && disputes) page = <Disputes />;
   else page = <Overview />;
   const signOut = async () => {

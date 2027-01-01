@@ -10,6 +10,7 @@ import { HttpSigner, type SignerAssertion } from "../src/adapters.js";
 import { addOwner, newEnrollLink, OwnerAuth, OwnerStore, totp, unbase32, type NewOwner } from "../src/owner.js";
 import { harness } from "./harness.js";
 import { town } from "../../../packages/recievr-local/test/town.js";
+import { LocalPartners } from "@recievr/local";
 import { Accounts, AccountStore } from "../src/accounts.js";
 import { pgliteClient } from "../src/runtime.js";
 import { SoftPasskey } from "./soft-passkey.js";
@@ -697,4 +698,40 @@ test("local payment disputes: evidence for owners only, and a decision needs a p
   assert.equal(after.decision.by, ME);
   assert.equal(after.call.to, w.contract);
   assert.match(JSON.stringify((await t.get("/admin/api/activity", cookie)).json()), /return to the partner/);
+});
+
+test("payment partners: only owners, every change needs a fresh passkey touch, and the key is never shown again", async () => {
+  const w = await town();
+  const partners = new LocalPartners({ store: w.store, countries: { BR: w.here }, funds: w.fundsOf, pepper: "p".repeat(40), now: w.now });
+  const off = await setup();
+  const o0 = await off.enroll();
+  assert.equal((await off.get("/admin/api/partners", o0.cookie)).statusCode, 404, "off: no such page");
+
+  const t = await setup({ partners });
+  const { cookie, pk } = await t.enroll();
+  assert.equal((await t.get("/admin/api/partners")).statusCode, 401);
+  const who = { name: "Lucia Prado Lima", country: "BR", wallet: ADDR, accounts: [{ method: "pix", bank: "Banco Um", number: "lucia@example.com", holder: "Lucia Prado Lima" }], checked: true };
+  const add = async (body: object) => t.post("/admin/api/partners", { ...body, proof: await t.proof(cookie, pk) }, cookie);
+  assert.equal((await t.post("/admin/api/partners", { ...who, proof: "x".repeat(40) }, cookie)).statusCode >= 400, true, "a made-up proof");
+  assert.equal((await add({ ...who, checked: false })).statusCode, 400, "identity not checked");
+  assert.equal((await add({ ...who, accounts: [{ ...who.accounts[0], holder: "Jose Pereira" }] })).statusCode, 400, "someone else's account");
+  const r = await add(who);
+  assert.equal(r.statusCode, 201, r.body);
+  const { id, key } = r.json() as { id: string; key: string };
+  assert.equal((await partners.bySecret(key))?.id, id);
+  assert.equal((await add(who)).statusCode, 400, "the same wallet twice");
+
+  const list = await t.get("/admin/api/partners", cookie);
+  assert.ok(!list.body.includes(key) && !list.body.includes("keyHash"), "neither the key nor its hash is ever sent again");
+  const change = async (path: string, body: object, proof?: string) => t.post(`/admin/api/partners/${id}/${path}`, { ...body, proof: proof ?? (await t.proof(cookie, pk)) }, cookie);
+  const once = await t.proof(cookie, pk);
+  assert.equal((await change("change", { limitCents: 25_000 }, once)).statusCode, 200);
+  assert.equal((await change("change", { limitCents: null }, once)).statusCode, 403, "one touch, one change");
+  assert.equal((await w.store.partner(id))?.limitCents, 25_000);
+  const fresh = (await change("key", {})).json() as { key: string };
+  assert.equal(await partners.bySecret(key), null, "the old key stops at once");
+  assert.equal((await partners.bySecret(fresh.key))?.id, id);
+  assert.equal((await change("change", { status: "removed" })).statusCode, 200);
+  assert.equal(await partners.bySecret(fresh.key), null);
+  assert.ok((await change("change", { status: "active" })).statusCode >= 400, "removed stays removed");
 });

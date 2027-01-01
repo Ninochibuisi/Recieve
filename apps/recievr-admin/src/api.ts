@@ -149,7 +149,7 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Pr
 export type Approver = { name: string; credentialId: string; publicKey: string; rpId: string; origin: string };
 export type HeldPayout = { id: string; reason: string; summary: Record<string, string>; createdAt: string; expiresAt: string; challenge: string };
 export type Approvals = { available: boolean; approvals: HeldPayout[]; credentials: string[]; rpId: string | null };
-export type Me = { signedIn: false } | { signedIn: true; mode: "full" | "recovery"; email: string; testServer?: boolean; disputes?: boolean };
+export type Me = { signedIn: false } | { signedIn: true; mode: "full" | "recovery"; email: string; testServer?: boolean; disputes?: boolean; partners?: boolean };
 export type Security = { email: string; recoveryEmail: string | null; passkeys: { id: string; name: string; createdAt: string; lastUsedAt: string | null; synced: boolean; approver: Approver | null }[]; recoveryCodesLeft: number; otherOwners: string[]; alerts: boolean };
 
 /* ---------- passkeys ---------- */
@@ -211,7 +211,15 @@ export type DirectoryEntry = {
   people: { id: string; email: string; role: string; suspended: boolean; passkeys: number; authenticator: boolean }[];
 };
 
+export type Account = { method: string; bank: string; number: string; holder: string };
+export type Partner = { id: string; name: string; country: string; wallet: string; accounts: Account[]; status: "active" | "paused" | "removed"; online: boolean; signedIn: boolean; open: number; done: number; missed: number; lost: number; limitCents?: number; funds: { free: string; held: string } | null };
+export type NewPartner = { name: string; country: string; wallet: string; accounts: Account[]; limitCents?: number };
+
 export const api = {
+  partners: () => call<{ partners: Partner[]; countries: { code: string; currency: string; methods: string[] }[] }>("GET", "/partners"),
+  addPartner: (p: NewPartner, proof: string) => call<{ id: string; key: string }>("POST", "/partners", { ...p, checked: true, proof }),
+  changePartner: (id: string, change: { status?: Partner["status"]; limitCents?: number | null }, proof: string) => call<{ ok: true }>("POST", `/partners/${id}/change`, { ...change, proof }),
+  partnerKey: (id: string, proof: string) => call<{ key: string }>("POST", `/partners/${id}/key`, { proof }),
   disputes: () => call<Dispute[]>("GET", "/disputes"),
   decideDispute: (id: string, to: "shop" | "partner" | "confirm", why: string, proof: string) => call<{ ok: true }>("POST", `/disputes/${id}/decide`, { to, why, proof }),
   directory: (q: string) => call<{ results: DirectoryEntry[] }>("GET", `/directory?q=${encodeURIComponent(q)}`),

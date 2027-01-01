@@ -1,0 +1,49 @@
+:root { --bg: #f2f3f5; --card: #fff; --sunk: #eceef1; --line: #d7dade; --ink: #111214; --ink-2: #565a63; --go: #15803d; --go-soft: #e6f4ea; --bad: #b91c1c; --bad-soft: #fdecec; --lime: #d4f36a; color-scheme: light; font: 400 16px/1.5 "Inter Variable", system-ui, sans-serif; }
+@media (prefers-color-scheme: dark) { :root { --bg: #0e0f11; --card: #17191c; --sunk: #202327; --line: #33373d; --ink: #f2f3f5; --ink-2: #a5aab3; --go: #4ade80; --go-soft: #12301d; --bad: #fca5a5; --bad-soft: #3a1717; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); -webkit-text-size-adjust: 100%; }
+main { width: min(480px, 100%); margin: 0 auto; padding: 24px 16px max(32px, env(safe-area-inset-bottom)); display: grid; gap: 16px; }
+.door { min-height: 100svh; align-content: center; gap: 20px; }
+h1, h2, p { margin: 0; }
+h1 { font-size: 26px; line-height: 1.2; font-weight: 500; letter-spacing: -0.02em; overflow-wrap: anywhere; }
+h2 { font-size: 18px; font-weight: 500; }
+.brand, .hint { color: var(--ink-2); font-size: 14px; }
+.center { text-align: center; }
+form { display: grid; gap: 14px; }
+header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+header > div { min-width: 0; }
+.field { display: grid; gap: 6px; min-width: 0; flex: 1; }
+.field span { font-size: 14px; font-weight: 500; }
+input:not([type="checkbox"]) { width: 100%; min-height: 50px; padding: 0 14px; font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 14px; }
+input:focus-visible, button:focus-visible { outline: 3px solid color-mix(in srgb, var(--ink) 35%, transparent); outline-offset: 2px; }
+button { font: inherit; font-weight: 500; color: inherit; border: 0; cursor: pointer; transition: transform 120ms, opacity 120ms; }
+button:active:not(:disabled) { transform: scale(0.97); }
+button:disabled { opacity: 0.45; cursor: default; }
+.main, .soft { min-height: 50px; padding: 0 22px; border-radius: 999px; width: 100%; }
+.main { background: var(--ink); color: var(--bg); }
+.soft { background: var(--sunk); }
+.small { width: auto; flex: none; min-height: 46px; }
+.quiet { background: none; color: var(--ink-2); min-height: 44px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 18px; display: grid; gap: 14px; min-width: 0; overflow-wrap: anywhere; }
+.row { display: flex; gap: 12px; align-items: flex-end; }
+.two > * { flex: 1; min-width: 0; }
+.big { font-size: 24px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.tick { display: flex; gap: 10px; align-items: center; min-height: 44px; }
+.tick input { width: 20px; height: 20px; accent-color: var(--ink); }
+.oops { color: var(--bad); font-size: 14px; }
+.oops[role="alert"] { background: var(--bad-soft); padding: 12px 14px; border-radius: 14px; }
+.note { text-align: left; background: var(--bad-soft); color: var(--bad); padding: 14px 16px; border-radius: 14px; animation: drop 300ms ease-out; }
+.note.good { background: var(--go-soft); color: var(--go); }
+.switch { flex: none; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px; border-radius: 999px; background: var(--sunk); }
+.switch i { width: 10px; height: 10px; border-radius: 50%; background: var(--ink-2); }
+.switch.on { background: var(--lime); color: #111214; }
+.switch.on i { background: #15803d; animation: beat 2s infinite; }
+section { display: grid; gap: 10px; }
+.order { background: var(--card); border: 2px solid var(--ink); border-radius: 20px; padding: 16px 18px; display: flex; gap: 12px; align-items: center; justify-content: space-between; animation: drop 360ms cubic-bezier(0.2, 0.9, 0.3, 1.2); }
+.order > div { min-width: 0; overflow-wrap: anywhere; }
+.veil { position: fixed; inset: 0; background: rgb(0 0 0 / 0.5); display: grid; align-items: end; justify-items: center; }
+.sheet { width: min(480px, 100%); background: var(--bg); border-radius: 24px 24px 0 0; padding: 22px 16px max(22px, env(safe-area-inset-bottom)); animation: rise 260ms ease-out; }
+@keyframes drop { from { opacity: 0; transform: translateY(-12px); } }
+@keyframes rise { from { transform: translateY(40%); opacity: 0; } }
+@keyframes beat { 50% { box-shadow: 0 0 0 6px rgb(21 128 61 / 0.2); } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

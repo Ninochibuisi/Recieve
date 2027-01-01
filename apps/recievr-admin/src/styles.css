@@ -353,3 +353,7 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .choice input { margin: 3px 0 0; accent-color: var(--ink); }
 .choice:focus-within { outline: 2px solid var(--ink); outline-offset: 2px; }
 .facts.gap-top { margin-top: 18px; }
+
+.trio { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.trio > div { padding: 14px; border-radius: var(--r-md); background: var(--sunken); min-width: 0; }
+.trio .side-value { font-size: clamp(16px, 4.6vw, 24px); overflow-wrap: anywhere; }

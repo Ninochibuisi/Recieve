@@ -13,6 +13,7 @@ import { buildAdminServer } from "../../../services/recievr-api/src/admin-server
 import { addOwner, OwnerAuth, OwnerStore, totp, unbase32 } from "../../../services/recievr-api/src/owner.ts";
 import { Accounts, AccountStore } from "../../../services/recievr-api/src/accounts.ts";
 import { pgliteClient } from "../../../services/recievr-api/src/runtime.ts";
+import { LocalPartners } from "../../../packages/recievr-local/src/index.ts";
 import { town } from "../../../packages/recievr-local/test/town.ts";
 import { harness } from "../../../services/recievr-api/test/harness.ts";
 
@@ -85,7 +86,7 @@ const silent = await local.start({ buyer: local.buyer("Pedro Alves Costa"), unit
 await local.desk.iPaid(silent.id, silent.who.id);
 await local.wait(40 * 60);
 await local.desk.tick();
-const admin = buildAdminServer({ local: local.desk, accounts, revenue, outflows, signer, approverSite: { origin: ORIGIN, rpId: "localhost" }, engine: h.engine, payouts: h.payouts, auth, owner, publicUrl: "https://pay.example.com", dist: new URL("../dist", import.meta.url).pathname, alertsOn: true });
+const admin = buildAdminServer({ local: local.desk, partners: new LocalPartners({ store: local.store, countries: { BR: local.here }, funds: local.fundsOf, pepper: "p".repeat(40), now: local.now }), accounts, revenue, outflows, signer, approverSite: { origin: ORIGIN, rpId: "localhost" }, engine: h.engine, payouts: h.payouts, auth, owner, publicUrl: "https://pay.example.com", dist: new URL("../dist", import.meta.url).pathname, alertsOn: true });
 await admin.listen({ port: PORT, host: "127.0.0.1" });
 
 // some history: one existing project with checkouts
@@ -397,6 +398,40 @@ try {
       }
       await phone.close();
     }
+  });
+
+  await step("partners: add one, see the key once, limit, pause and resume them, each with a passkey", async () => {
+    await page.getByRole("link", { name: "Partners" }).first().click();
+    await page.getByRole("heading", { name: "Partners" }).waitFor();
+    await page.getByRole("button", { name: "Add partner" }).click();
+    for (const [l, v] of [["Full name", "Carla Mendes Rocha"], ["Bank", "Banco Dois"], ["Account number or ID", "carla@example.com"], ["Name on the account", "Carla Mendes Rocha"], ["Their wallet", "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65"]] as const) await page.getByLabel(l, { exact: true }).fill(v);
+    assert.ok(await page.getByRole("button", { name: "Continue" }).isDisabled(), "not before their ID is checked");
+    await page.getByLabel("I've checked their ID").check();
+    await shot(page, "15-partner-add");
+    await page.getByRole("button", { name: "Continue" }).click();
+    await page.getByRole("button", { name: "Add partner" }).last().click();
+    await page.getByText(/^rclp_/).waitFor();
+    await shot(page, "16-partner-key");
+    await page.getByText(/I've saved this/).click();
+    await page.getByRole("button", { name: "Done" }).click();
+    const card = page.getByRole("region", { name: "Carla Mendes Rocha" });
+    await card.getByRole("button", { name: "Limit" }).click();
+    await page.getByLabel("Dollars").fill("250");
+    await page.getByRole("button", { name: "Save" }).click();
+    await page.getByRole("button", { name: "Save" }).click();
+    await card.getByText("$250.00 an order").waitFor();
+    await card.getByRole("button", { name: "Pause" }).click();
+    await page.getByRole("button", { name: "Pause" }).last().click();
+    await card.getByText("Paused").waitFor();
+    await card.getByRole("button", { name: "Resume" }).click();
+    await page.getByRole("button", { name: "Resume" }).last().click();
+    await card.getByText("Offline").waitFor();
+    await shot(page, "17-partners");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await shot(page, "18-partners-phone");
+    const w = await page.evaluate(() => document.documentElement.scrollWidth);
+    assert.ok(w <= 390, `${w}px wide on a phone`);
+    await page.setViewportSize({ width: 1360, height: 900 });
   });
 
   await step("lost device: recovery codes let a new passkey in, then nothing else until signing in with it", async () => {

@@ -66,6 +66,7 @@ export async function town(opts: { store?: LocalStore; in?: string; country?: Pa
     },
     { [here.code]: here },
   );
+  const mint = (to: string, n: number) => c.must(Token, usd, "mint", [to, $(n)], to);
   const addPartner = async (i: number, over: Partial<Partner> = {}, dollars = 2000): Promise<Partner> => {
     const wallet = addr(0xa00 + i);
     if (dollars) {
@@ -95,5 +96,5 @@ export async function town(opts: { store?: LocalStore; in?: string; country?: Pa
   const fundsOf = async (wallet: string) => decodeLocalPartner(await chainCall(encodeLocalPartnerRead(wallet)));
   const funds = async (i: number) => decodeLocalPartner(await chainCall(encodeLocalPartnerRead(addr(0xa00 + i))));
   const resolve = async (id: string, toMerchant: boolean) => c.send(Local, local, "resolve", [(await store.order(id))!.key, toMerchant], RESOLVER);
-  return { c, here, logs, keyFor, contract: local, desk, store, moods, alerts, sent, asked, net, addPartner, wait, buyer, start, notice, bal, funds, fundsOf, resolve, now };
+  return { c, here, usd, mint, logs, keyFor, contract: local, desk, store, moods, alerts, sent, asked, net, addPartner, wait, buyer, start, notice, bal, funds, fundsOf, resolve, now };
 }

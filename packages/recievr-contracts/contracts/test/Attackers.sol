@@ -79,3 +79,59 @@ contract ReentrantToken {
         return true;
     }
 }
+
+/// A coin that keeps 1% of every transfer.
+contract CutToken {
+    mapping(address => uint256) public balanceOf;
+
+    function mint(address to, uint256 v) external {
+        balanceOf[to] += v;
+    }
+
+    function approve(address, uint256) external pure returns (bool) {
+        return true;
+    }
+
+    function transferFrom(address from, address to, uint256 v) external returns (bool) {
+        balanceOf[from] -= v;
+        balanceOf[to] += v - v / 100;
+        return true;
+    }
+}
+
+/// A coin that, while paying someone out, tries to settle another payment.
+contract BackToken {
+    mapping(address => uint256) public balanceOf;
+    address public target;
+    bytes32 public other;
+    bool public blocked;
+
+    function arm(address t, bytes32 k) external {
+        target = t;
+        other = k;
+    }
+
+    function mint(address to, uint256 v) external {
+        balanceOf[to] += v;
+    }
+
+    function approve(address, uint256) external pure returns (bool) {
+        return true;
+    }
+
+    function transferFrom(address from, address to, uint256 v) external returns (bool) {
+        balanceOf[from] -= v;
+        balanceOf[to] += v;
+        return true;
+    }
+
+    function transfer(address to, uint256 v) external returns (bool) {
+        if (target != address(0)) {
+            (bool ok, ) = target.call(abi.encodeWithSignature("release(bytes32)", other));
+            blocked = !ok;
+        }
+        balanceOf[msg.sender] -= v;
+        balanceOf[to] += v;
+        return true;
+    }
+}

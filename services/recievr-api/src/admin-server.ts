@@ -22,7 +22,7 @@ import { EngineError, type RecievrEngine, type Merchant, type Outflows, type Pay
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { decodeCredentialPublicKey } from "@simplewebauthn/server/helpers";
 import type { SignerApprovals, SignerAssertion } from "./adapters.js";
-import { LocalError, type LocalDesk } from "@recievr/local";
+import { LocalError, type LocalDesk, type LocalPartners, type NewPartner } from "@recievr/local";
 import type { OwnerAuth, OwnerSession, OwnerStore, Refused } from "./owner.js";
 
 export type AdminDeps = {
@@ -56,6 +56,8 @@ export type AdminDeps = {
   accounts?: Accounts;
   /** Paying with local money: the payments a person has to settle. Absent while it's off. */
   local?: Pick<LocalDesk, "disputes" | "decide" | "askToConfirm">;
+  /** Who may take those payments. */
+  partners?: LocalPartners;
 };
 
 /**
@@ -274,7 +276,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
   });
   app.get("/admin/api/me", async (req) => {
     const s = deps.auth.session(tokenOf(req));
-    return s ? { signedIn: true, mode: s.kind, email: s.email, ...(deps.sandbox ? { testServer: true } : {}), ...(deps.local ? { disputes: true } : {}) } : { signedIn: false };
+    return s ? { signedIn: true, mode: s.kind, email: s.email, ...(deps.sandbox ? { testServer: true } : {}), ...(deps.local ? { disputes: true } : {}), ...(deps.partners ? { partners: true } : {}) } : { signedIn: false };
   });
 
   /* ----- a fresh passkey touch, for one sensitive change ----- */
@@ -722,6 +724,40 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
       return { ok: true };
     },
   );
+
+  /* ----- payment partners ----- */
+  if (deps.partners) {
+    const partners = deps.partners;
+    app.get("/admin/api/partners", async () => json({ partners: await partners.list(), countries: partners.countries() }));
+    const words = (max: number) => ({ type: "string", minLength: 1, maxLength: max });
+    const LIMIT = { type: "integer", minimum: 100, maximum: 10_000_000 };
+    app.post(
+      "/admin/api/partners",
+      { schema: { body: obj({ name: words(100), country: { type: "string", pattern: "^[A-Z]{2}$" }, wallet: words(64), accounts: { type: "array", minItems: 1, maxItems: 5, items: obj({ method: words(40), bank: words(80), number: words(80), holder: words(100) }, ["method", "bank", "number", "holder"]) }, limitCents: LIMIT, checked: { const: true }, proof: PROOF }, ["name", "country", "wallet", "accounts", "checked", "proof"]) } },
+      async (req, reply) => {
+        await stepUp(req);
+        const { proof: _p, checked: _c, ...b } = req.body as NewPartner & { proof: string; checked: true };
+        const r = await partners.add(b);
+        await audit(req, "payment partner added, identity checked", undefined, `${r.partner.name} (${r.partner.id}), ${b.country}`);
+        return reply.code(201).send({ id: r.partner.id, key: r.key });
+      },
+    );
+    app.post("/admin/api/partners/:id/change", { schema: { ...idParams, body: obj({ status: { type: "string", enum: ["active", "paused", "removed"] }, limitCents: { anyOf: [LIMIT, { type: "null" }] }, proof: PROOF }, ["proof"]) } }, async (req) => {
+      await stepUp(req);
+      const id = (req.params as { id: string }).id;
+      const { proof: _p, ...b } = req.body as { status?: "active" | "paused" | "removed"; limitCents?: number | null; proof: string };
+      await partners.set(id, b);
+      await audit(req, b.status ? `payment partner ${b.status === "active" ? "resumed" : b.status}` : "payment partner limit changed", undefined, `${id}${b.limitCents === undefined ? "" : `: ${b.limitCents === null ? "no limit of its own" : `$${(b.limitCents / 100).toFixed(2)}`}`}`);
+      return { ok: true };
+    });
+    app.post("/admin/api/partners/:id/key", { schema: { ...idParams, body: obj({ proof: PROOF }, ["proof"]) } }, async (req) => {
+      await stepUp(req);
+      const id = (req.params as { id: string }).id;
+      const key = await partners.newKey(id);
+      await audit(req, "payment partner given a new key", undefined, id);
+      return { key };
+    });
+  }
 
   /* ----- local payments a person has to settle ----- */
   if (deps.local) {

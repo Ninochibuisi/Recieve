@@ -255,6 +255,7 @@ export const Icon = {
   activity: <svg {...s}><path d="M2.5 10h3l2-5 4 10 2-5h4" /></svg>,
   shield: <svg {...s}><path d="M10 2.5 16 5v4.5c0 4-2.6 6.8-6 8-3.4-1.2-6-4-6-8V5Z" /><path d="m7.5 10 1.8 1.8L13 8" /></svg>,
   flag: <svg {...s}><path d="M5 17.5V3.5M5 4h9.5l-2 3.5 2 3.5H5" /></svg>,
+  people: <svg {...s}><circle cx="7.5" cy="7" r="3" /><path d="M2.5 16.5c0-2.8 2.2-4.5 5-4.5s5 1.7 5 4.5M13 4.3a3 3 0 0 1 0 5.4M14.5 12.3c1.8.5 3 2 3 4.2" /></svg>,
   scales: <svg {...s}><path d="M10 3.5v13M6.5 16.5h7M4 6h12M4 6l-2 5a2.2 2.2 0 0 0 4 0L4 6ZM16 6l-2 5a2.2 2.2 0 0 0 4 0l-2-5Z" /></svg>,
   check: <svg {...s}><rect x="3" y="3" width="14" height="14" rx="4" /><path d="m7 10.2 2.2 2.2L13.5 8" /></svg>,
   business: <svg {...s}><rect x="2.5" y="6" width="15" height="10.5" rx="2" /><path d="M7 6V4.5A1.5 1.5 0 0 1 8.5 3h3A1.5 1.5 0 0 1 13 4.5V6M2.5 10.5h15" /></svg>,
