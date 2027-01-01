@@ -126,13 +126,18 @@ export type NewProject = { name: string; domain: string; webhookUrl: string; all
 let onSignedOut: () => void = () => {};
 export const whenSignedOut = (fn: () => void) => (onSignedOut = fn);
 
+/** When someone last touched this page. What it asks for by itself after that mustn't keep them signed in. */
+let touched = Date.now();
+for (const e of ["pointerdown", "keydown", "scroll", "touchstart"]) addEventListener(e, () => (touched = Date.now()), { passive: true, capture: true });
+const away = (): Record<string, string> => (Date.now() - touched > 60_000 ? { "x-recievr-away": "1" } : {});
+
 async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`/admin/api${path}`, {
       method,
       credentials: "same-origin",
-      headers: method === "POST" ? { "content-type": "application/json", "x-recievr-admin": "1" } : {},
+      headers: { ...away(), ...(method === "POST" ? { "content-type": "application/json", "x-recievr-admin": "1" } : {}) },
       body: body === undefined ? (method === "POST" ? "{}" : null) : JSON.stringify(body),
     });
   } catch {

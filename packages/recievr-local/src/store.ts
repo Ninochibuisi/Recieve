@@ -72,7 +72,7 @@ export interface LocalStore {
   forPerson(): Promise<LocalOrder[]>;
   /** A customer's orders since then, newest first. */
   buyerSince(buyerId: string, since: Date): Promise<LocalOrder[]>;
-  /** Uses a bank notice once, for good. False if it was used before. */
+  /** Gives a bank notice to one order, for good. True for that order, however often it asks; false for any other. */
   useNotice(partnerId: string, noticeId: string, orderId: string): Promise<boolean>;
 }
 
@@ -85,8 +85,8 @@ const needsPerson = (o: LocalOrder) => o.stage === "dispute" || o.stage === "sen
 
 export class MemoryLocalStore implements LocalStore {
   private readonly partners = new Map<string, string>();
+  private readonly notices = new Map<string, string>();
   private readonly orders = new Map<string, string>();
-  private readonly notices = new Set<string>();
   private readonly asks = new Map<string, AskRow>();
   async putAsk(a: AskRow) {
     const was = this.asks.get(a.id);
@@ -159,11 +159,10 @@ export class MemoryLocalStore implements LocalStore {
   async buyerSince(buyerId: string, since: Date) {
     return this.all().filter((o) => o.buyer.id === buyerId && o.createdAt >= since).reverse();
   }
-  async useNotice(partnerId: string, noticeId: string, _orderId: string) {
+  async useNotice(partnerId: string, noticeId: string, orderId: string) {
     const k = JSON.stringify([partnerId, noticeId]);
-    if (this.notices.has(k)) return false;
-    this.notices.add(k);
-    return true;
+    if (!this.notices.has(k)) this.notices.set(k, orderId);
+    return this.notices.get(k) === orderId;
   }
 }
 
@@ -301,7 +300,9 @@ export class SqlLocalStore implements LocalStore {
     return (await this.db.query<Row>(`select id, data::text as data from recievr_local_orders where buyer = $1 and created_at >= $2 order by created_at desc`, [this.sealer.tag(buyerId), since.toISOString()])).rows.map(this.o);
   }
   async useNotice(partnerId: string, noticeId: string, orderId: string) {
-    const r = await this.db.query(`insert into recievr_local_notices (partner_id, notice, order_id) values ($1, $2, $3) on conflict do nothing`, [partnerId, this.sealer.tag(noticeId), orderId]);
-    return (r.affectedRows ?? r.rowCount ?? 0) === 1;
+    const k = [partnerId, this.sealer.tag(noticeId)];
+    await this.db.query(`insert into recievr_local_notices (partner_id, notice, order_id) values ($1, $2, $3) on conflict do nothing`, [...k, orderId]);
+    const r = await this.db.query<{ order_id: string }>(`select order_id from recievr_local_notices where partner_id = $1 and notice = $2`, k);
+    return r.rows[0]?.order_id === orderId;
   }
 }

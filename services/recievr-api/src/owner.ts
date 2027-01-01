@@ -521,7 +521,8 @@ export class OwnerAuth {
 
   /* ----- sessions ----- */
 
-  session(token: string | undefined): OwnerSession | null {
+  /** `there` false: an open page asked by itself, which doesn't keep a sign-in alive. */
+  session(token: string | undefined, there = true): OwnerSession | null {
     if (!token || token.length > 100) return null;
     const k = sha(token);
     const s = this.sessions.get(k);
@@ -530,7 +531,7 @@ export class OwnerAuth {
       this.sessions.delete(k);
       return null;
     }
-    s.seen = now;
+    if (there) s.seen = now;
     return s;
   }
 

@@ -191,7 +191,8 @@ export class LocalDesk {
     const byAmount = open.filter((o) => o.localAmount === n.amount && n.at.getTime() >= o.createdAt.getTime() - MINUTE);
     const o = byCode.length === 1 ? byCode[0] : byCode.length === 0 && byAmount.length === 1 ? byAmount[0] : undefined;
     if (!o) return "unknown";
-    if (!(await store.useNotice(partnerId, n.id, o.id))) return "used";
+    // Its own order may pick a message up again, in case we died halfway the first time. No other order ever can.
+    if (o.notice?.id === n.id || !(await store.useNotice(partnerId, n.id, o.id))) return "used";
     const person = async (why: string) => {
       const d = await this.move(o.id, ["waiting", "checking", "dispute"], why, { stage: "dispute", notice: n, why });
       if (o.stage === "waiting") await this.ports.send(`mark:${o.key}`, encodeLocalMark(o.key));
@@ -209,8 +210,15 @@ export class LocalDesk {
       return "send back";
     }
     if (who === "unsure") return person("the sender's name isn't clearly the customer's");
-    const checked = await this.move(o.id, ["waiting", "checking", "dispute"], "the money arrived", { stage: "checking", notice: n, ...(o.stage === "dispute" ? { clearedAt: this.ports.now() } : {}) });
-    if (!checked || checked.stage !== "checking") return "person";
+    // Two servers may hold the same message: the first to write it goes on.
+    let first = false;
+    const at = this.ports.now();
+    const checked = await store.changeOrder(o.id, (x) => {
+      if (x.notice?.id === n.id || !["waiting", "checking", "dispute"].includes(x.stage)) return null;
+      first = true;
+      return { ...x, stage: "checking", notice: n, ...(x.stage === "dispute" ? { clearedAt: at } : {}), history: [...x.history, { at, what: "the money arrived" }] };
+    });
+    if (!first || !checked) return checked?.notice?.id === n.id ? "used" : "person";
     await this.payOut(checked);
     return "paid";
   }

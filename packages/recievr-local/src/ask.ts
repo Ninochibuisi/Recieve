@@ -47,3 +47,40 @@ export function fairAsk(a: Ask, mine: { rate: number; decimals: number; accounts
     mine.accounts.some((x) => x.method === a.account.method && x.bank === a.account.bank && x.number === a.account.number && x.holder === a.account.holder)
   );
 }
+
+/**
+ * What this partner's app has agreed to and been told, so one "it arrived" can release one order only: the one it
+ * reserved, for no more than what arrived. Kept on the device, out of a hijacked server's reach.
+ */
+export class Arrived {
+  private readonly agreed = new Map<string, string>();
+  private readonly said = new Map<string, { currency: string; amount: bigint; digest?: string }>();
+
+  private key = (a: Ask) => localOrderKey(a.contract, a.terms);
+
+  /** False for a second, different order under a number already used. Call once an ask is about to be signed. */
+  reserve(a: Ask): boolean {
+    const k = this.key(a);
+    if ((this.agreed.get(a.orderId) ?? k) !== k) return false;
+    this.agreed.set(a.orderId, k);
+    return true;
+  }
+
+  /** The partner saw this much land in their bank for this order. */
+  say(orderId: string, currency: string, amount: bigint): void {
+    if (!this.said.has(orderId)) this.said.set(orderId, { currency, amount });
+  }
+  unsay(orderId: string): void {
+    if (!this.said.get(orderId)?.digest) this.said.delete(orderId);
+  }
+
+  /** May this be signed? Use after `checkAsk`. */
+  confirms(a: Ask): boolean {
+    const s = this.said.get(a.orderId);
+    if (!s || a.currency !== s.currency || a.localAmount > s.amount) return false;
+    const k = this.key(a);
+    if ((this.agreed.get(a.orderId) ?? k) !== k || (s.digest ?? a.digest) !== a.digest) return false;
+    s.digest = a.digest;
+    return true;
+  }
+}

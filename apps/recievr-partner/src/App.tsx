@@ -1,5 +1,5 @@
 import { encodeApprove, encodeLocalDeposit, encodeLocalSetSigner, encodeLocalWithdraw } from "@recievr/chain/local-sign";
-import type { Ask } from "@recievr/local/ask";
+import { Arrived, type Ask } from "@recievr/local/ask";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ApiError, client, type Arrival, type Client, type Config, type Me, type Order } from "./api";
 import { addressOf, clearVault, hasVault, newKey, save, unlock, type Secrets } from "./vault";
@@ -20,11 +20,21 @@ const toUnits = (v: string, d: number): bigint | null => {
 };
 const say = (e: unknown) => (e instanceof Error ? e.message : "Something went wrong.");
 
+/** Inside another page, a button here could be pressed by someone who thinks they're pressing something else. */
+const framed = (() => {
+  try {
+    return window.top !== window.self;
+  } catch {
+    return true;
+  }
+})();
+
 export function App() {
   const [cfg, setCfg] = useState<Config | null>(null);
   const [secrets, setSecrets] = useState<Secrets | null>(null);
   const [saved, setSaved] = useState(hasVault);
   useEffect(() => void fetch("/config.json", { cache: "no-store" }).then((r) => r.json()).then(setCfg, () => setCfg({ api: "", chain: "", contract: "", dollar: "" })), []);
+  if (framed) return <Door title="Open this on its own page" />;
   if (!cfg) return null;
   if (!cfg.contract) return <Door title="Not open yet" />;
   if (secrets) return <Desk cfg={cfg} secrets={secrets} />;
@@ -164,11 +174,11 @@ function Desk({ cfg, secrets }: { cfg: Config; secrets: Secrets }) {
     const t = setTimeout(() => setNote(null), 4_000);
     return () => clearTimeout(t);
   }, [note]);
-  const sure = useRef(new Set<string>());
+  const arrived = useRef(new Arrived());
   const [settled, setSettled] = useState<string[]>([]);
   const mind = useRef<Mind | null>(null);
   const ready = !!me?.funds && me.funds.signer.toLowerCase() === mine && BigInt(me.funds.free) + BigInt(me.funds.held) > 0n;
-  mind.current = { secrets, home: { chain: cfg.chain, address: cfg.contract } as Mind["home"], online: online && ready, rate, decimals: me?.decimals ?? 6, sure: sure.current };
+  mind.current = { secrets, home: { chain: cfg.chain, address: cfg.contract } as Mind["home"], online: online && ready, rate, decimals: me?.decimals ?? 6, arrived: arrived.current };
 
   const refresh = useCallback(async () => {
     try {
@@ -229,10 +239,10 @@ function Desk({ cfg, secrets }: { cfg: Config; secrets: Secrets }) {
   }, [online, rate, api]);
 
   const confirmOrder = async (o: Order, amount: string, sender: string) => {
-    sure.current.add(o.id);
+    arrived.current.say(o.id, o.currency, BigInt(amount));
     const r = await api.arrived({ amount, currency: o.currency, sender, code: o.code });
     if (r === "matched") setSettled((x) => [...x, o.id]);
-    else sure.current.delete(o.id);
+    else arrived.current.unsay(o.id);
     setNote({ text: SAID[r], good: r === "matched" });
     setOpen(null);
     void refresh();
@@ -283,7 +293,7 @@ function Desk({ cfg, secrets }: { cfg: Config; secrets: Secrets }) {
                   <p className="big">{local(a.localAmount, a.currency)}</p>
                   <p className="hint">We checked this one. Did it arrive? · {a.code}</p>
                 </div>
-                <button className="main small" onClick={() => (sure.current.add(a.orderId), setSettled((x) => [...x, a.orderId]), setNote({ text: SAID.matched, good: true }))}>
+                <button className="main small" onClick={() => (arrived.current.say(a.orderId, a.currency, a.localAmount), setSettled((x) => [...x, a.orderId]), setNote({ text: SAID.matched, good: true }))}>
                   Yes
                 </button>
               </article>

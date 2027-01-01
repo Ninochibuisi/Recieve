@@ -278,3 +278,24 @@ test("PEN: the app refuses a fair-looking question that isn't its own deal", asy
   assert.equal(fairAsk(a, { ...mine, accounts: [{ ...a.account, number: "other" }] }), false, "customers sent to someone else's account");
   assert.equal(fairAsk(a, { ...mine, now: new Date(w.t.now().getTime() - 2 * 3_600_000) }), false, "held too long");
 });
+
+test("PEN: junk on every partner and local payment route is refused, never a crash, and changes nothing", async () => {
+  const w = await world();
+  const c = await w.checkout();
+  await start(c);
+  const before = JSON.stringify(await w.store.allPartners(), (_k, v) => (typeof v === "bigint" ? String(v) : v));
+  const held = await w.t.funds(1);
+  const junk: unknown[] = [null, [], "x", 1, {}, { rate: -1 }, { rate: 1e400 }, { rate: "5" }, { signature: "0x" }, { signature: `0x${"g".repeat(130)}` }, { country: "br" }, { country: "BR", agreed: "-1" }, { country: "BR", agreed: "9".repeat(40) }, { __proto__: { x: 1 }, constructor: { prototype: { x: 1 } } }, { id: "1", amount: "-5", currency: "BRL", sender: "x", text: "", at: "now" }, { id: "1", amount: "5", currency: "BRL", sender: "x", text: "", at: "9999-01-01T00:00:00Z" }, { id: "1", amount: "5", currency: "BRL", sender: "x".repeat(5_000), text: "", at: w.t.now().toISOString() }, { x: "y".repeat(200_000) }];
+  for (const url of ["rate", "arrivals", "asks/reserve_lo_00000001", "asks/received_lo_00000001", "asks/..%2f..%2fme"]) {
+    for (const j of junk) {
+      const r = await w.h.app.inject({ method: "POST", url: `/v1/partner/${url}`, headers: { authorization: `Bearer ${w.key}`, "content-type": "application/json" }, payload: JSON.stringify(j) });
+      assert.ok(r.statusCode >= 400 && r.statusCode < 500, `${url} ${JSON.stringify(j)?.slice(0, 60)}: ${r.statusCode}`);
+      assert.ok(!/at .*\.ts|select |insert /i.test(r.body), "nothing internal in the answer");
+    }
+  }
+  for (const key of ["", "rclp_p1_x", `rclp_p1_${"A".repeat(43)}`, `rclp_nobody_${"A".repeat(43)}`, `${w.key}x`]) {
+    for (const url of ["me", "asks", "orders"]) assert.equal((await w.ask("GET", `/v1/partner/${url}`, { authorization: `Bearer ${key}` })).code, 401);
+  }
+  assert.equal(JSON.stringify(await w.store.allPartners(), (_k, v) => (typeof v === "bigint" ? String(v) : v)), before);
+  assert.deepEqual(await w.t.funds(1), held);
+});

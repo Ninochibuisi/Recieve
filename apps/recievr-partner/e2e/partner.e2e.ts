@@ -194,6 +194,14 @@ try {
     assert.equal(await t.bal(SHOP), before);
   });
 
+  await step("PEN: shown inside another page, it offers nothing to press", async () => {
+    const q = await ctx.newPage();
+    await q.setContent(`<iframe src="${APP}" width="380" height="700"></iframe>`);
+    await q.frameLocator("iframe").getByText("Open this on its own page").waitFor();
+    assert.equal(await q.frameLocator("iframe").getByRole("button").count(), 0);
+    await q.close();
+  });
+
   await step("paused by us: shown, and no longer taking orders", async () => {
     const id = (await partners.list())[0]!.id;
     await partners.set(id, { status: "paused" });

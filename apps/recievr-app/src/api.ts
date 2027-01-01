@@ -175,13 +175,18 @@ const TEST_ROUTE = /^\/(me|options|orgs\/[^/]+\/(projects|pulse))(\/|$)/;
 let onSignedOut: () => void = () => {};
 export const whenSignedOut = (fn: () => void) => (onSignedOut = fn);
 
+/** When someone last touched this page. What it asks for by itself after that mustn't keep them signed in. */
+let touched = Date.now();
+for (const e of ["pointerdown", "keydown", "scroll", "touchstart"]) addEventListener(e, () => (touched = Date.now()), { passive: true, capture: true });
+const away = (): Record<string, string> => (Date.now() - touched > 60_000 ? { "x-recievr-away": "1" } : {});
+
 async function call<T>(method: "GET" | "POST", path: string, body?: unknown, work?: string): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`/app/api${testing && TEST_ROUTE.test(path) ? `/test${path}` : path}`, {
       method,
       credentials: "same-origin",
-      headers: method === "POST" ? { "content-type": "application/json", "x-recievr-app": "1", ...(work ? { "x-recievr-work": work } : {}) } : {},
+      headers: { ...away(), ...(method === "POST" ? { "content-type": "application/json", "x-recievr-app": "1", ...(work ? { "x-recievr-work": work } : {}) } : {}) },
       body: body === undefined ? (method === "POST" ? "{}" : null) : JSON.stringify(body),
     });
   } catch {

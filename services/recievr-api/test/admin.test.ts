@@ -735,3 +735,15 @@ test("payment partners: only owners, every change needs a fresh passkey touch, a
   assert.equal(await partners.bySecret(fresh.key), null);
   assert.ok((await change("change", { status: "active" })).statusCode >= 400, "removed stays removed");
 });
+
+test("PEN: an owner dashboard left open signs out after 30 minutes, though it keeps refreshing itself", async () => {
+  const t = await setup();
+  const { cookie } = await t.enroll();
+  const ask = (away: boolean) => t.app.inject({ url: "/admin/api/overview", headers: { cookie, ...(away ? { "x-recievr-away": "1" } : {}) } });
+  t.tick(20 * 60_000);
+  assert.equal((await ask(false)).statusCode, 200);
+  t.tick(20 * 60_000);
+  assert.equal((await ask(true)).statusCode, 200);
+  t.tick(11 * 60_000);
+  assert.equal((await ask(true)).statusCode, 401);
+});

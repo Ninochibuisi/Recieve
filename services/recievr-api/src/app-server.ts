@@ -24,7 +24,7 @@ import { API_SCOPES, BoundedMap, CHAINS, SAME_COIN_CHAINS, SETTLEMENT_ASSETS, se
 import { alertsOf, type AlertPrefs } from "./merchant-alerts.js";
 import { EngineError, SUBSCRIBABLE_EVENTS, payoutAssetOn, USE_CASES, refundableCents, refundedCents, refundToken, type Refund, type Session, type Merchant, type PaymentLink, type LinkItem, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
-import { LIMITS, ROLES, VOLUMES, isNo, levelLimits, type Accounts, type Action, type No, type Review } from "./accounts.js";
+import { LIMITS, ROLES, VOLUMES, isNo, levelLimits, nobodyThere, type Accounts, type Action, type No, type Review } from "./accounts.js";
 import { SHIELD, type Shield, type ShieldVerdict } from "./shield.js";
 
 export type AppDeps = {
@@ -197,6 +197,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     return reply.code(v.status).send({ error: { code: v.code, message: v.message, ...(v.challenge ? { challenge: v.challenge, bits: v.bits } : {}) } });
   };
 
+  app.addHook("onRequest", (req, _reply, next) => (req.headers["x-recievr-away"] === undefined ? next() : nobodyThere.run(true, next)));
   app.addHook("onRequest", async (req, reply) => {
     if (!req.url.startsWith("/app/api/")) return;
     // Changes must come from the dashboard itself: its exact origin, with its header.

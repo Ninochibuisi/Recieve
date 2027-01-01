@@ -1675,3 +1675,17 @@ test("a shop with no website: made without one, sells and is paid, and nothing i
   assert.ok(sent.length > 0 && sent.every((o) => o.status === "skipped" && o.attempts === 0), JSON.stringify(sent.map((o) => o.status)));
   assert.equal((await t.post(`/app/api/orgs/${owner.org}/projects/${p.id}/webhook/test`, {}, owner.cookie)).statusCode, 400);
 });
+
+test("PEN: a screen left open doesn't stay signed in by asking for news itself", async () => {
+  const t = await setup();
+  const s = await t.signup("left@open.example");
+  const ask = (away: boolean) => t.app.inject({ url: `/app/api/orgs/${s.org}/pulse`, headers: { cookie: s.cookie, ...(away ? { "x-recievr-away": "1" } : {}) } });
+  for (let i = 0; i < 4; i++) {
+    t.tick(10 * 60_000);
+    assert.equal((await ask(false)).statusCode, 200, "someone is there");
+  }
+  t.tick(20 * 60_000);
+  assert.equal((await ask(true)).statusCode, 200);
+  t.tick(11 * 60_000);
+  assert.equal((await ask(true)).statusCode, 401, "31 minutes since anyone touched it");
+});

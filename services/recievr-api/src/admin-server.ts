@@ -178,7 +178,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     if (req.method !== "GET" && (req.headers["x-recievr-admin"] !== "1" || req.headers.origin !== origin)) return reply.code(403).send({ error: { code: "FORBIDDEN", message: "refused" } });
     const path = req.url.split("?")[0] as string;
     if (PUBLIC.has(path)) return;
-    const s = deps.auth.session(tokenOf(req));
+    const s = deps.auth.session(tokenOf(req), req.headers["x-recievr-away"] === undefined);
     // An owner removed on the server is out on their next request.
     if (!s || !(await deps.owner.byId(s.ownerId))) return reply.code(401).send({ error: { code: "UNAUTHORIZED", message: "Sign in again." } });
     // A recovery session can only add a passkey.
@@ -216,7 +216,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     if (limits && org.projects.length) await deps.engine.setBusinessLimits(org.projects, limits);
   };
   const audit = (req: FastifyRequest, action: string, project?: string, detail?: string) => {
-    const by = deps.auth.session(tokenOf(req))?.email;
+    const by = deps.auth.session(tokenOf(req), req.headers["x-recievr-away"] === undefined)?.email;
     return deps.owner.audit({ at: new Date().toISOString(), action, ip: req.ip, ...(by ? { by } : {}), ...(project ? { project } : {}), ...(detail ? { detail } : {}) });
   };
 
@@ -275,7 +275,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     return { ok: true };
   });
   app.get("/admin/api/me", async (req) => {
-    const s = deps.auth.session(tokenOf(req));
+    const s = deps.auth.session(tokenOf(req), req.headers["x-recievr-away"] === undefined);
     return s ? { signedIn: true, mode: s.kind, email: s.email, ...(deps.sandbox ? { testServer: true } : {}), ...(deps.local ? { disputes: true } : {}), ...(deps.partners ? { partners: true } : {}) } : { signedIn: false };
   });
 
@@ -292,7 +292,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
 
   /* ----- your sign-in settings ----- */
   app.get("/admin/api/security", async (req) => {
-    const s = deps.auth.session(tokenOf(req)) as OwnerSession;
+    const s = deps.auth.session(tokenOf(req), req.headers["x-recievr-away"] === undefined) as OwnerSession;
     const o = await deps.owner.byId(s.ownerId);
     if (!o) throw new EngineError("UNAUTHORIZED", "Sign in again.");
     const others = (await deps.owner.list()).filter((x) => x.id !== o.id).map((x) => maskEmail(x.email));
@@ -463,7 +463,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     if (!deps.accounts) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "Business reviews run on the live server." } });
     const id = (req.params as { id: string }).id;
     const b = req.body as { approve: boolean; note?: string };
-    const by = deps.auth.session(tokenOf(req))?.email ?? "owner";
+    const by = deps.auth.session(tokenOf(req), req.headers["x-recievr-away"] === undefined)?.email ?? "owner";
     const r = await deps.accounts.decide(id, b.approve, b.note ?? null, by, req.ip);
     if ("refused" in r) return reply.code(r.status).send({ error: { code: r.code, message: r.refused } });
     const org = await deps.accounts.store.org(id);
@@ -498,7 +498,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     await stepUp(req);
     if (!deps.accounts) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "People are kept on the live server." } });
     const b = req.body as { suspend: boolean; reason?: string };
-    const by = deps.auth.session(tokenOf(req))?.email ?? "owner";
+    const by = deps.auth.session(tokenOf(req), req.headers["x-recievr-away"] === undefined)?.email ?? "owner";
     const r = await deps.accounts.setSuspended((req.params as { id: string }).id, b.suspend, b.reason ?? null, by, req.ip);
     if ("refused" in r) return reply.code(r.status).send({ error: { code: r.code, message: r.refused } });
     await audit(req, b.suspend ? "person paused" : "person unpaused", undefined, `${r.account.email}${b.reason ? `: ${b.reason}` : ""}`);
@@ -524,7 +524,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
       if (!deps.accounts) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "Business levels are set on the live server." } });
       const id = (req.params as { id: string }).id;
       const b = req.body as { tier: "starter" | "basic" | "verified" | "enhanced"; perCheckoutCents?: number; monthlyCents?: number };
-      const by = deps.auth.session(tokenOf(req))?.email ?? "owner";
+      const by = deps.auth.session(tokenOf(req), req.headers["x-recievr-away"] === undefined)?.email ?? "owner";
       const r = await deps.accounts.setLevel(id, b.tier, { ...(b.perCheckoutCents !== undefined ? { perCheckoutCents: b.perCheckoutCents } : {}), ...(b.monthlyCents !== undefined ? { monthlyCents: b.monthlyCents } : {}) }, by, req.ip);
       if ("refused" in r) return reply.code(r.status).send({ error: { code: r.code, message: r.refused } });
       await syncLimits(r.org);
@@ -653,14 +653,14 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     });
     app.post("/admin/api/outflows/pause", { schema: { body: obj({ reason: { type: "string", minLength: 3, maxLength: 300 }, proof: PROOF }, ["reason", "proof"]) } }, async (req) => {
       await stepUp(req);
-      const by = deps.auth.session(tokenOf(req))?.email ?? "an owner";
+      const by = deps.auth.session(tokenOf(req), req.headers["x-recievr-away"] === undefined)?.email ?? "an owner";
       const s = await outflows.pause((req.body as { reason: string }).reason, by);
       await audit(req, "money going out paused", undefined, s.reason);
       return { paused: true };
     });
     app.post("/admin/api/outflows/resume", { schema: { body: obj({ proof: PROOF }, ["proof"]) } }, async (req) => {
       await stepUp(req);
-      const by = deps.auth.session(tokenOf(req))?.email;
+      const by = deps.auth.session(tokenOf(req), req.headers["x-recievr-away"] === undefined)?.email;
       if (!by) throw new Denied("Sign in again.");
       const r = await outflows.voteResume(by);
       await audit(req, r.resumed ? "money going out resumed" : "asked to resume money going out");
@@ -718,7 +718,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     { schema: { params: obj({ session: ID, report: ID }, ["session", "report"]), body: obj({ note: { type: "string", minLength: 3, maxLength: 600 } }, ["note"]) } },
     async (req) => {
       const { session, report } = req.params as { session: string; report: string };
-      const who = deps.auth.session(tokenOf(req))?.email ?? "owner";
+      const who = deps.auth.session(tokenOf(req), req.headers["x-recievr-away"] === undefined)?.email ?? "owner";
       await deps.engine.resolveReport(session, report, who, (req.body as { note: string }).note);
       await audit(req, "customer report closed", undefined, `${report}: ${(req.body as { note: string }).note}`);
       return { ok: true };
@@ -792,7 +792,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
       await stepUp(req);
       const id = (req.params as { id: string }).id;
       const b = req.body as { to: "shop" | "partner" | "confirm"; why: string };
-      const by = deps.auth.session(tokenOf(req))?.email ?? "owner";
+      const by = deps.auth.session(tokenOf(req), req.headers["x-recievr-away"] === undefined)?.email ?? "owner";
       if (b.to === "confirm") await local.askToConfirm(id, by, b.why);
       else await local.decide(id, b.to, by, b.why);
       await audit(req, b.to === "confirm" ? "partner asked to confirm a local payment" : `local payment decided: ${b.to === "shop" ? "pay the shop" : "return to the partner"}`, undefined, `${id}: ${b.why}`);

@@ -50,7 +50,9 @@ The contract emits the same `Paid` event as the router, so a checkout can recogn
 | `POST /v1/partner/rate` | Their price |
 | `GET /v1/partner/orders`, `POST /v1/partner/arrivals` | Open payments, and money that arrived |
 
-- **The app must call `checkAsk` before signing.** It rebuilds the signature's contents from the words on screen, so a hijacked server can't show one thing and have another signed. The app must have the contract's address built in, never take it from us.
+- **The partner app is `apps/recievr-partner`.** It reads the contract's address from `config.json` on its own host, never from our server. Serve it from its own name, with `frame-ancestors 'none'`, from a host our API servers can't write to.
+- **Partners are added by owners** on the Partners screen, after checking their ID. The account must be in their own name.
+- **The app must call `checkAsk` before signing, then `Arrived`**, so one "it arrived" releases one order. It rebuilds the signature's contents from the words on screen, so a hijacked server can't show one thing and have another signed. The app must have the contract's address built in, never take it from us.
 - **One checkout, one way to pay.** While an order is open the engine refuses a crypto quote and the checkout can't run out, even through a long dispute. The business's address is fixed when the order starts.
 - **A checkout completes only on the contract's own event**, seen by the payment watcher. Our record of the order is never enough.
 - **The buyer's name comes from the identity check**, never from what they type.

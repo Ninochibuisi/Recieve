@@ -31,6 +31,7 @@
  *    can do nothing with money. The server-wide launch limits
  *    (RECIEVR_LIMIT_CHECKOUT_CENTS, RECIEVR_LIMIT_DAILY_CENTS) still apply.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   generateAuthenticationOptions,
@@ -485,6 +486,8 @@ export function cleanOrgName(raw: unknown): string | null {
 
 const IF_NOT_YOU = "If this wasn't you, sign in with your passkey, remove anything you don't recognise and sign out everywhere.";
 
+/** Set while answering a page that says nobody has touched it lately. */
+export const nobodyThere = new AsyncLocalStorage<true>();
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 export const LIMITS = Object.freeze({
@@ -1194,7 +1197,8 @@ export class Accounts {
       return null;
     }
     // Write the time seen at most once a minute, to keep every request from being a write.
-    if (now - s.seen > MIN) await this.store.putSession(k, { ...s, seen: now });
+    // What an open page asks for by itself isn't someone being there.
+    if (now - s.seen > MIN && !nobodyThere.getStore()) await this.store.putSession(k, { ...s, seen: now });
     return s;
   }
 
