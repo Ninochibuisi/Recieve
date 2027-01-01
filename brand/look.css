@@ -1,0 +1,197 @@
+/* =====================================================================
+   The Recievr look, shared by every app.
+
+   Ink, paper and one lime. Lime means "here" or "go": the page you're on,
+   the action on ink, money just in. It is never decoration.
+
+   Signature: the block, the small rounded square the logo is drawn in.
+   Charts, status marks, loading and empty states are all made of it.
+
+   Depth comes from layers, not shadows: a white card on a grey tray on
+   the page. A status is a block and a word; only what needs someone is
+   filled in.
+   ===================================================================== */
+
+:root {
+  --b-page: #eef0f3;
+  --b-card: #ffffff;
+  --b-tray: #e3e6eb;
+  --b-well: #f4f5f8;
+  --b-line: #dde0e6;
+  --b-line-2: #bfc4ce;
+  --b-text: #0b0d14;
+  --b-text-2: #454c5a;
+  --b-text-3: #565d6c;
+
+  --b-ink: #0b0d14;
+  --b-ink-2: #181b26;
+  --b-ink-3: #272b39;
+  --b-on-ink: #f2f4f8;
+  --b-on-ink-2: #a9afbf;
+  --b-hero: #0b0d14;
+
+  --b-lime: #d4f36a;
+  --b-lime-soft: #e9f8bd;
+  --b-lime-text: #3d5606;
+
+  /* the one action on paper */
+  --b-act: #0b0d14;
+  --b-act-hover: #272b39;
+  --b-on-act: #f2f4f8;
+
+  --b-ok: #12703a;
+  --b-ok-solid: #1a7c37;
+  --b-ok-soft: #e0f3e7;
+  --b-warn: #85430a;
+  --b-warn-soft: #fbeed9;
+  --b-bad: #b02318;
+  --b-bad-soft: #fce7e5;
+
+  --b-r-sm: 12px;
+  --b-r: 18px;
+  --b-r-lg: 26px;
+  --b-pill: 999px;
+  --b-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --b-float: 0 18px 40px -18px rgba(11, 13, 20, 0.45);
+  --b-sans: "Geist Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --b-mono: "Geist Mono Variable", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --b-page: #0b0d14;
+    --b-card: #171a24;
+    --b-tray: #222633;
+    --b-well: #1e222e;
+    --b-line: #2c3140;
+    --b-line-2: #4a5165;
+    --b-text: #f2f4f8;
+    --b-text-2: #c3c8d4;
+    --b-text-3: #a2a9ba;
+    --b-hero: #1b1f2b;
+    --b-lime-soft: #2b3612;
+    --b-lime-text: #d4f36a;
+    --b-act: #d4f36a;
+    --b-act-hover: #e0f78e;
+    --b-on-act: #0b0d14;
+    --b-ok: #62d892;
+    --b-ok-soft: #12301f;
+    --b-warn: #f3b26c;
+    --b-warn-soft: #35230e;
+    --b-bad: #ff9a8f;
+    --b-bad-soft: #3a1815;
+    --b-float: 0 18px 40px -18px rgba(0, 0, 0, 0.9);
+    color-scheme: dark;
+  }
+}
+
+/* ---------- status: a block and a word ---------- */
+.badge { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 500; line-height: 1.2; color: var(--b-text-2); white-space: nowrap; }
+.badge::before { content: ""; width: 8px; height: 8px; border-radius: 2px; flex: none; background: var(--b-line-2); }
+.badge.tone-ok::before { background: var(--b-ok); }
+.badge.tone-wait::before { background: transparent; box-shadow: inset 0 0 0 2px var(--b-text-3); }
+.badge.tone-sun::before { background: var(--b-lime); }
+/* Only what needs someone is filled in. */
+.badge.tone-warn, .badge.tone-bad { padding: 5px 10px 5px 9px; border-radius: 9px; }
+.badge.tone-warn { background: var(--b-warn-soft); color: var(--b-warn); }
+.badge.tone-bad { background: var(--b-bad-soft); color: var(--b-bad); }
+.badge.tone-warn::before, .badge.tone-bad::before { background: currentColor; }
+.badge.plain::before { content: none; }
+
+/* ---------- how many need you ---------- */
+.count { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 7px; background: var(--b-lime); color: var(--b-ink); font: 600 12px/1 var(--b-sans); font-variant-numeric: tabular-nums; }
+
+/* ---------- a short note: what it is about, then the words ---------- */
+.notice { position: relative; display: block; min-width: 0; margin: 0; padding: 12px 14px 12px 32px; overflow-wrap: anywhere; border: 0; border-radius: var(--b-r-sm); background: var(--b-well); color: var(--b-text); font-size: 14px; line-height: 1.45; box-shadow: none; }
+.notice::before { content: ""; position: absolute; left: 14px; top: 18px; width: 8px; height: 8px; border-radius: 2px; background: var(--b-text-3); }
+.notice.tone-ok::before { background: var(--b-ok); }
+.notice.tone-warn, .notice.warn { background: var(--b-warn-soft); color: var(--b-warn); }
+.notice.tone-bad { background: var(--b-bad-soft); color: var(--b-bad); }
+.notice.tone-warn::before, .notice.warn::before, .notice.tone-bad::before { background: currentColor; }
+
+/* ---------- loading: the page's own shape, in its own place ---------- */
+.ghost { display: block; border-radius: 6px; background: var(--b-tray); animation: ghost 1.1s ease-in-out infinite alternate; }
+@keyframes ghost { to { opacity: 0.45; } }
+
+/* ---------- nothing here yet ---------- */
+.nothing { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 36px 20px; text-align: center; color: var(--b-text-2); }
+.nothing-mark { display: grid; grid-template-columns: repeat(5, 9px); gap: 3px; margin-bottom: 12px; }
+.nothing-mark i { height: 9px; border-radius: 2px; background: var(--b-tray); }
+.nothing-mark i:nth-child(13) { background: var(--b-lime); box-shadow: 0 0 0 1px color-mix(in srgb, var(--b-lime-text) 30%, transparent); }
+.nothing-title { font-weight: 500; color: var(--b-text); }
+
+/* ---------- the floating menu: pictures, and the word for where you are ---------- */
+.pill-nav { position: fixed; z-index: 40; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; gap: 2px; max-width: calc(100vw - 24px); margin: 0; padding: 6px; list-style: none; border-radius: var(--b-pill); background: var(--b-ink); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.1), var(--b-float); }
+.pill-nav a, .pill-nav button { position: relative; display: flex; align-items: center; justify-content: center; gap: 8px; height: 48px; min-width: 52px; padding: 0 14px; border: 0; border-radius: var(--b-pill); background: none; color: var(--b-on-ink-2); font: 500 14px/1 var(--b-sans); text-decoration: none; cursor: pointer; -webkit-tap-highlight-color: transparent; transition: background-color 180ms var(--b-ease), color 180ms var(--b-ease), transform 120ms; }
+.pill-nav a:active, .pill-nav button:active { transform: scale(0.94); }
+.pill-nav svg { width: 22px; height: 22px; flex: none; }
+.pill-nav span { display: none; }
+.pill-nav .on { background: var(--b-lime); color: var(--b-ink); padding: 0 18px 0 15px; }
+.pill-nav .on span { display: inline; }
+.pill-nav .count { display: inline-grid; position: absolute; top: 5px; right: 6px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 5px; font-size: 10px; }
+.pill-nav :focus-visible { outline: 2px solid var(--b-lime); outline-offset: 2px; border-radius: var(--b-pill); }
+@media (max-width: 350px) { .pill-nav a, .pill-nav button { min-width: 44px; padding: 0 10px; } .pill-nav .on { padding: 0 13px 0 11px; } }
+
+/* ---------- cards: the shop's own, the wallet they stand in, and the slip ----------
+   A shop's card has a finish and a pattern of blocks that is only its own. The wallet holds the money and the cards.
+   A slip is white paper on a grey tray, and the tray's edge says how it stands. */
+.pass { --c: var(--b-hero); --on: var(--b-on-ink); --on-2: var(--b-on-ink-2); position: relative; isolation: isolate; overflow: hidden; display: block; border-radius: 24px; background: var(--c); color: var(--on); text-decoration: none; }
+.pass::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 1px rgba(255, 255, 255, 0.05); }
+.pass-own .cents { opacity: 1 !important; }
+.pass-lime { --c: #d4f36a; --on: #0b0d14; --on-2: #3d5606; }
+.pass-moss { --c: #2f4408; --on: #eef9cf; --on-2: #c3da86; }
+.pass-slate { --c: #3b4459; --on: #f2f4f8; --on-2: #cfd5e2; }
+.pass-mist { --c: #c6cfe0; --on: #0b0d14; --on-2: #37405a; }
+.pass-art { position: absolute; z-index: -1; top: 0; right: 0; height: 100%; width: auto; max-width: 56%; color: var(--on); }
+.slip { padding: 6px; border-radius: 30px; background: var(--b-tray); min-width: 0; }
+.slip-card { padding: 22px; border-radius: 24px; background: var(--b-card); min-width: 0; }
+.slip-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; min-height: 46px; padding: 8px 16px; font-size: 14px; color: var(--b-text-2); }
+
+/* ---------- how things move ---------- */
+@view-transition { navigation: auto; }
+::view-transition { background: var(--b-page); pointer-events: none; }
+::view-transition-group(*) { animation-duration: 340ms; animation-timing-function: var(--b-ease); }
+/* The old page is nearly gone before the new one shows, so two pages are never read at once. */
+::view-transition-old(root) { animation: gone 90ms linear both; mix-blend-mode: normal; }
+::view-transition-new(root) { animation: come 200ms 60ms linear both; mix-blend-mode: normal; }
+[data-move="in"]::view-transition-old(root) { animation: gone 90ms linear both, go-left 340ms var(--b-ease) both; }
+[data-move="in"]::view-transition-new(root) { animation: come 200ms 60ms linear both, from-right 340ms var(--b-ease) both; }
+[data-move="back"]::view-transition-old(root) { animation: gone 90ms linear both, go-right 300ms var(--b-ease) both; }
+[data-move="back"]::view-transition-new(root) { animation: come 200ms 60ms linear both, from-left 300ms var(--b-ease) both; }
+@keyframes gone { to { opacity: 0; } }
+@keyframes come { from { opacity: 0; } }
+@keyframes go-left { to { transform: translateX(-20px); } }
+@keyframes from-right { from { transform: translateX(36px); } }
+@keyframes go-right { to { transform: translateX(36px); } }
+@keyframes from-left { from { transform: translateX(-20px); } }
+/* The tapped thing is one object on both pages: its shape travels, its words change early and never stretch. */
+::view-transition-group(thing) { z-index: 1; border-radius: 26px; overflow: clip; }
+::view-transition-image-pair(thing) { isolation: auto; }
+::view-transition-old(thing), ::view-transition-new(thing) { width: 100%; height: 100%; object-fit: cover; object-position: top left; mix-blend-mode: normal; }
+::view-transition-old(thing) { width: auto; height: auto; animation: gone 90ms linear both; }
+::view-transition-new(thing) { animation: come 110ms linear both; }
+/* The menu stays where it is, and its mark slides to the new page. */
+::view-transition-group(frame), ::view-transition-group(frame-top) { z-index: 2; }
+::view-transition-old(frame), ::view-transition-old(frame-top) { display: none; }
+::view-transition-new(frame), ::view-transition-new(frame-top) { animation: none; }
+::view-transition-group(here), ::view-transition-group(here-2) { z-index: 3; animation-duration: 280ms; border-radius: 999px; overflow: clip; background: var(--b-act); }
+::view-transition-old(here), ::view-transition-old(here-2) { display: none; }
+::view-transition-new(here), ::view-transition-new(here-2) { width: auto; height: 100%; animation: come 160ms linear both; mix-blend-mode: normal; }
+[data-move="in"]::view-transition-new(here), [data-move="back"]::view-transition-new(here) { animation: none; }
+[data-move] .pill-nav { view-transition-name: frame; }
+[data-move] .pill-nav .on { view-transition-name: here; }
+[data-move] .pill-nav *, [data-move] .side-item, [data-move] .subtabs a, [data-move] .tabs a { transition: none; }
+
+/* a sheet leaves the way it came */
+.leaving { pointer-events: none; animation: gone 200ms 20ms linear both !important; }
+.leaving > * { animation: sink 220ms cubic-bezier(0.5, 0, 0.9, 0.6) both !important; }
+@keyframes sink { to { transform: translateY(64px); } }
+[role="dialog"]:focus { outline: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ghost { animation: none; }
+  .pill-nav * { transition: none; }
+  @view-transition { navigation: none; }
+  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
+}

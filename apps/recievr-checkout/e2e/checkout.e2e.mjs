@@ -7,6 +7,7 @@
  * method switching, refusals, offline, embedding, forged messages, XSS-free
  * rendering and the responsive layouts.
  */
+import { usability, usable } from "../../../brand/test/usable.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { chromium } from "playwright";
@@ -35,14 +36,17 @@ async function waitForServer() {
 }
 
 const results = [];
+let shown = null;
 async function step(name, fn) {
   try {
+    shown = null;
     await fn();
+    if (shown && !shown.isClosed()) await usable(shown, name);
     results.push(["ok", name]);
     console.log(`ok   ${name}`);
   } catch (err) {
     results.push(["FAIL", name]);
-    console.log(`FAIL ${name}\n     ${String(err.message).split("\n").slice(0, 4).join("\n     ")}`);
+    console.log(`FAIL ${name}\n     ${String(err.message).split("\n").slice(0, 400).join("\n     ")}`);
   }
 }
 
@@ -52,6 +56,7 @@ const errors = [];
 const newPage = async (opts = {}) => {
   const ctx = await browser.newContext({ viewport: { width: 430, height: 932 }, permissions: ["clipboard-read", "clipboard-write"], ...opts });
   const p = await ctx.newPage();
+  shown = p;
   p.on("pageerror", (e) => errors.push(e.message));
   p.on("console", (m) => m.type() === "error" && errors.push(m.text()));
   p.on("dialog", (d) => {
@@ -78,7 +83,7 @@ const pickAddress = async (p, sym, net) => {
 };
 const moreCoins = async (p) => {
   await p.getByRole("button", { name: /More coins/ }).click();
-  await p.locator(".coin-sheet").waitFor();
+  await p.locator(".coin-sheet[role]").waitFor();
 };
 
 try {
@@ -90,6 +95,7 @@ try {
     if (!/No real money moves here/.test(await banner.innerText())) throw new Error("test banner copy");
     await open(p);
     if (await p.locator(".test-banner").count()) throw new Error("banner on a real checkout");
+    assert.equal(await p.locator(".local-price").count(), 0, "a dollar customer sees one price");
     await p.close();
   });
 
@@ -287,7 +293,7 @@ try {
     const p = await newPage();
     await open(p);
     await pickAddress(p, "USDT", "Ethereum");
-    await p.getByText(/For this payment only\. Expires in 5\d:\d\d/).waitFor();
+    await p.getByText(/For this payment only\. Ends in 5\d:\d\d/).waitFor();
   });
 
   await step("switching between wallet and address keeps the same coin", async () => {
@@ -335,7 +341,185 @@ try {
     await p.getByText("A person will look at this").waitFor();
     await p.getByText(/^Reference /).waitFor();
     await p.getByRole("button", { name: "Done" }).click();
-    assert.equal(await p.locator(".report-sheet").count(), 0);
+    assert.equal(await p.locator(".report-sheet[role]").count(), 0);
+  });
+
+  // Every text comes from the same lists the page uses, so this can't drift from them.
+  const { es, pt, fr } = await import("./languages.mjs");
+  for (const [code, words, locale] of [["es", es, "es-MX"], ["pt", pt, "pt-BR"], ["fr", fr, "fr-FR"]]) {
+    await step(`language ${code}: follows the browser, no English left, everything fits a 320px phone`, async () => {
+      const p = await newPage({ viewport: { width: 320, height: 640 }, locale });
+      const say = (k, vars = {}) => words[k].replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "");
+      const english = Object.keys(words).filter((k) => k !== words[k] && !k.includes("{") && k.trim().length > 6);
+      const check = async (where) => {
+        if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/${code}-${where}.png`, fullPage: true });
+        const r = await p.evaluate(() => {
+          const lines = [];
+          const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode()) if (walk.currentNode.parentElement.checkVisibility()) lines.push(walk.currentNode.data.trim());
+          for (const e of document.querySelectorAll("[aria-label],[placeholder],[title]")) for (const a of ["aria-label", "placeholder", "title"]) lines.push(e.getAttribute(a) ?? "");
+          const cut = [...document.querySelectorAll("button, h1, h2, p, dt, dd, label, .tag, .fee, a")].filter((e) => !e.classList.contains("sr-only") && e.checkVisibility() && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== "inline").map((e) => e.innerText.slice(0, 60));
+          return { lines, cut, wide: document.documentElement.scrollWidth - innerWidth };
+        });
+        assert.deepEqual(r.lines.filter((l) => english.includes(l)), [], `English on ${where}`);
+        assert.deepEqual(r.cut, [], `cut off on ${where}`);
+        assert.ok(r.wide <= 0, `${where} scrolls sideways by ${r.wide}px`);
+      };
+      await open(p);
+      assert.equal(await p.locator("html").getAttribute("lang"), code);
+      const local = await p.locator(".local-price").innerText();
+      assert.match(local, { es: /2[.,]?575/, pt: /732/, fr: /121/ }[code]);
+      await check("1-coins");
+      await p.getByRole("button", { name: /^USDC,/ }).click();
+      await check("2-networks");
+      await p.getByRole("button", { name: /^Ethereum(,|$)/ }).click();
+      await p.locator(".wallet-row").waitFor();
+      await check("3-wallet");
+      await p.getByRole("button", { name: say("Send to an address instead") }).click();
+      await p.locator(".copy-field.address").waitFor();
+      await p.locator(".copy-field.address .copy-bar").click();
+      await toast(p, say("{label} copied", { label: words.Address }));
+      await p.locator("#paste-check").fill("0x" + "12".repeat(20));
+      await check("4-address");
+      await p.getByRole("button", { name: say("Already sent it and nothing's happening? Tell us") }).click();
+      await p.getByText(say("I sent it, but it isn't showing")).click();
+      await check("5-report");
+      await p.locator(".report-sheet input.mono").fill("0x" + "ab".repeat(32));
+      await p.getByRole("button", { name: say("Check my payment") }).click();
+      await p.getByText(say("We can't see that transaction yet")).waitFor();
+      await check("6-report-answer");
+      await p.keyboard.press("Escape");
+      await p.getByRole("button", { name: say("Pay from a browser wallet instead") }).click();
+      await p.locator(".wallet-row").click();
+      await p.locator(".checks").waitFor();
+      await check("7-connected");
+      const sw = p.locator(".check-btn");
+      if (await sw.count()) await sw.click();
+      await p.locator(".btn-black.btn-lg:enabled").click({ timeout: 8000 });
+      await p.locator(".timeline").waitFor();
+      await check("8-progress");
+      await p.locator(".ticket").waitFor({ timeout: 20000 });
+      await check("9-receipt");
+      await p.locator(".face").nth(4).click();
+      await check("10-rating");
+    });
+  }
+
+  await step("language: a link can ask for one, the customer's own choice wins and is remembered", async () => {
+    const p = await newPage();
+    await open(p, "&lang=pt");
+    await p.getByText(pt["Amount due"]).waitFor();
+    await p.locator(".foot-lang").selectOption("fr");
+    await p.getByText(fr["Amount due"]).waitFor();
+    await open(p, "&lang=pt");
+    await p.getByText(fr["Amount due"]).waitFor();
+    await p.locator(".foot-lang").selectOption("en");
+    await p.getByText("Amount due").waitFor();
+  });
+
+  const bank = async (how, ctx = {}) => {
+    const p = await newPage({ viewport: { width: 390, height: 844 }, locale: "pt-BR", ...ctx });
+    await p.goto(`${B}/?session=sess_demo0000${how}&local=${how}&lang=en`);
+    await p.getByRole("button", { name: /^Bank transfer/ }).click();
+    return p;
+  };
+  const upToSend = async (p) => {
+    await p.getByRole("button", { name: "Confirm who you are" }).click();
+    await p.getByRole("button", { name: /^Pay R\$/ }).click();
+    await p.getByText("Send exactly").waitFor();
+  };
+
+  await step("bank transfer: price in their own money, who they are first, then where to pay, then a receipt", async () => {
+    const p = await bank("well");
+    await p.getByText("First, confirm who you are.").waitFor();
+    assert.equal(await p.getByLabel("Your bank is in").inputValue(), "BR", "their own country is picked");
+    assert.equal(await p.getByRole("button", { name: /^Pay R/ }).count(), 0, "no paying before we know who it is");
+    await p.getByLabel("Your bank is in").selectOption("DE");
+    await p.getByText("SEPA Instant, from your own bank app").waitFor();
+    await p.getByLabel("Your bank is in").selectOption("BR");
+    await usable(p, "bank transfer, the price");
+    if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/local-1.png` });
+    await upToSend(p);
+    for (const x of ["00012345678", "K7Q2RM", "Lucia Prado Lima", "708.21"]) await p.getByText(x, { exact: true }).waitFor();
+    assert.equal(await p.getByRole("button", { name: "Back", exact: true }).count(), 0, "no second way to pay while this one is open");
+    const sent = p.getByRole("button", { name: "I've sent it" });
+    const box = await sent.boundingBox();
+    assert.ok(box && box.y + box.height <= 844, "the button that protects them is on screen without scrolling");
+    await usable(p, "bank transfer, where to pay");
+    if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/local-2.png` });
+    await sent.click();
+    await p.getByRole("heading", { name: "Waiting for your transfer" }).waitFor();
+    if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/local-3.png` });
+    await usable(p, "bank transfer, waiting");
+    await p.getByRole("heading", { name: "Payment complete" }).waitFor();
+    await p.getByText("Pix", { exact: true }).waitFor();
+    if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/local-4.png` });
+  });
+
+  await step("bank transfer: someone we can't check, nobody free, and a payment a person must settle each say what to do", async () => {
+    const no = await bank("no");
+    await no.getByRole("button", { name: "Confirm who you are" }).click();
+    await no.getByText("We couldn't confirm who you are. Pay another way.").waitFor();
+    await no.getByRole("button", { name: "Pay another way" }).click();
+    await no.getByRole("button", { name: /^USDC,/ }).waitFor();
+    const none = await bank("nobody");
+    await none.getByText("Nobody can take this right now.").waitFor();
+    assert.equal(await none.getByRole("button", { name: "Confirm who you are" }).count(), 0, "no papers asked for nothing");
+    const help = await bank("help");
+    await upToSend(help);
+    await help.getByRole("button", { name: "I've sent it" }).click();
+    await help.getByRole("heading", { name: "We're checking your payment" }).waitFor();
+    await help.getByText("Don't pay again.").waitFor();
+  });
+
+  const card = async (how) => {
+    const p = await newPage({ viewport: { width: 390, height: 844 } });
+    await p.goto(`${B}/?session=sess_demo0000card&card=${how}&lang=en`);
+    return p;
+  };
+  await step("card: one tap to the card page, then paid on the server's word, and a receipt with no transaction on it", async () => {
+    const p = await card("well");
+    const row = p.getByRole("button", { name: /^Card/ });
+    await row.getByText("Apple Pay, Google Pay").waitFor();
+    await usable(p, "card, choosing");
+    if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/card-1.png` });
+    assert.equal(await p.locator("input").count(), 0, "nowhere to type a card here");
+    await row.click();
+    await p.getByRole("heading", { name: "Waiting for your card payment" }).waitFor();
+    await usable(p, "card, waiting");
+    if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/card-2.png` });
+    await p.getByRole("heading", { name: "Payment complete" }).waitFor();
+    assert.equal(await p.getByText("Transaction", { exact: true }).count(), 0);
+    await usable(p, "card, receipt");
+    if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/card-3.png` });
+  });
+  await step("card: changing your mind closes the card page first, then shows every other way", async () => {
+    const p = await card("stay");
+    await p.getByRole("button", { name: /^Card/ }).click();
+    await p.getByRole("button", { name: "Pay another way" }).click();
+    await p.getByRole("button", { name: /^USDC,/ }).waitFor();
+  });
+  await step("card: the tab the card page opened in never shows a checkout of its own", async () => {
+    const p = await newPage();
+    await p.goto(`${B}/?session=sess_0123456789&card=back`);
+    await p.getByRole("heading", { name: "You can close this tab" }).waitFor();
+    assert.equal(await p.getByText("Amount due").count(), 0);
+  });
+
+  await step("bank transfer isn't shown where it isn't offered, and its screens load only when chosen", async () => {
+    const p = await newPage();
+    const got = [];
+    p.on("request", (r) => got.push(r.url()));
+    await p.goto(`${B}/?session=sess_demo000001`);
+    await p.locator(".due-amount").waitFor();
+    await p.waitForTimeout(800);
+    assert.equal(await p.getByRole("button", { name: /^Bank transfer/ }).count(), 0);
+    assert.equal(got.some((u) => /\/Local-/.test(u)), false);
+  });
+
+  await step("every screen above is usable at four widths, light and dark", async () => {
+    const u = usability();
+    assert.equal(u.problems.length, 0, `${u.screens} screens, ${u.problems.length} found:\n  ${u.problems.join("\n  ")}`);
   });
 
   await step("no errors, failed requests or dialogs anywhere", async () => {

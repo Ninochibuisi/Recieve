@@ -22,6 +22,7 @@ const ATTENTION: Partial<Record<WebhookEventType, (d: Record<string, unknown>) =
   "checkout.session.held": (d) => ({ subject: "A payment is on hold for review", line: `The payment for order ${d.reference} is on hold while it's reviewed. Don't ship until it's released.` }),
   "checkout.session.issue_reported": (d) => ({ subject: "A customer reported a problem", line: `A customer reported a problem with order ${d.reference}.` }),
   "checkout.session.refund_due": (d) => ({ subject: "A customer paid twice", line: `Order ${d.reference} was paid more than once. Refund the extra payment from the payment's page.` }),
+  "checkout.session.disputed": (d) => ({ subject: "A card payment is being disputed", line: `The buyer of order ${d.reference} asked their bank for the money back. Answer it in your card account before its deadline, or the bank decides without you.` }),
   "payout.failed": (d) => ({ subject: "A payout couldn't be sent", line: `Payout ${d.reference} couldn't be sent. The amount is back in your balance.` }),
 };
 

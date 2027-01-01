@@ -1,4 +1,6 @@
-import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { ART_BOX, art } from "../../../brand/pass";
+import { sheet } from "../../../brand/move";
 import { api, ApiError } from "./api";
 
 /* ---------- formatting ---------- */
@@ -159,16 +161,9 @@ export function Toasts({ children }: { children: ReactNode }) {
 
 export function Dialog({ title, children, onClose, wide }: { title: string; children: ReactNode; onClose?: (() => void) | undefined; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const prev = document.activeElement as HTMLElement | null;
-    ref.current?.querySelector<HTMLElement>("input, button:not(.dialog-x)")?.focus();
-    const key = (e: KeyboardEvent) => e.key === "Escape" && onClose?.();
-    window.addEventListener("keydown", key);
-    return () => {
-      window.removeEventListener("keydown", key);
-      prev?.focus();
-    };
-  }, [onClose]);
+  const close = useRef(onClose);
+  close.current = onClose;
+  useLayoutEffect(() => (ref.current ? sheet(ref.current, () => close.current?.()) : undefined), []);
   return (
     <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
       <div className={`dialog ${wide ? "wide" : ""}`} role="dialog" aria-modal="true" aria-label={title} ref={ref}>
@@ -250,11 +245,14 @@ function StepUpDialog({ req, close }: { req: StepUpRequest; close: () => void })
 
 const s = { width: 20, height: 20, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, "aria-hidden": true };
 export const Icon = {
+  more: <svg {...s}><path d="M4 10h.01M10 10h.01M16 10h.01" strokeWidth="2.6" strokeLinecap="round" /></svg>,
   home: <svg {...s}><path d="M3.5 9 10 3.5 16.5 9v7a1 1 0 0 1-1 1h-3v-4.5h-5V17h-3a1 1 0 0 1-1-1Z" /></svg>,
   projects: <svg {...s}><rect x="2.5" y="3.5" width="6.5" height="6.5" rx="2" /><rect x="11" y="3.5" width="6.5" height="6.5" rx="2" /><rect x="2.5" y="12" width="6.5" height="5" rx="2" /><rect x="11" y="12" width="6.5" height="5" rx="2" /></svg>,
   activity: <svg {...s}><path d="M2.5 10h3l2-5 4 10 2-5h4" /></svg>,
   shield: <svg {...s}><path d="M10 2.5 16 5v4.5c0 4-2.6 6.8-6 8-3.4-1.2-6-4-6-8V5Z" /><path d="m7.5 10 1.8 1.8L13 8" /></svg>,
   flag: <svg {...s}><path d="M5 17.5V3.5M5 4h9.5l-2 3.5 2 3.5H5" /></svg>,
+  people: <svg {...s}><circle cx="7.5" cy="7" r="3" /><path d="M2.5 16.5c0-2.8 2.2-4.5 5-4.5s5 1.7 5 4.5M13 4.3a3 3 0 0 1 0 5.4M14.5 12.3c1.8.5 3 2 3 4.2" /></svg>,
+  scales: <svg {...s}><path d="M10 3.5v13M6.5 16.5h7M4 6h12M4 6l-2 5a2.2 2.2 0 0 0 4 0L4 6ZM16 6l-2 5a2.2 2.2 0 0 0 4 0l-2-5Z" /></svg>,
   check: <svg {...s}><rect x="3" y="3" width="14" height="14" rx="4" /><path d="m7 10.2 2.2 2.2L13.5 8" /></svg>,
   business: <svg {...s}><rect x="2.5" y="6" width="15" height="10.5" rx="2" /><path d="M7 6V4.5A1.5 1.5 0 0 1 8.5 3h3A1.5 1.5 0 0 1 13 4.5V6M2.5 10.5h15" /></svg>,
   plus: <svg {...s}><path d="M10 4v12M4 10h12" /></svg>,
@@ -296,9 +294,25 @@ export function SecretReveal({ title, intro, secrets, onDone }: { title: string;
 
 export function Empty({ title, children }: { title: string; children?: ReactNode }) {
   return (
-    <div className="empty">
-      <p className="empty-title">{title}</p>
-      {children ? <div className="muted small">{children}</div> : null}
+    <div className="nothing">
+      <span className="nothing-mark" aria-hidden>
+        {Array.from({ length: 15 }, (_, i) => (
+          <i key={i} />
+        ))}
+      </span>
+      <p className="nothing-title">{title.replace(/\.$/, "")}</p>
+      {children ? <div className="small">{children}</div> : null}
+    </div>
+  );
+}
+
+/** A page on its way, in outline. */
+export function Loading() {
+  return (
+    <div className="page loading" aria-busy="true">
+      <span className="ghost" style={{ width: 170, height: 34 }} />
+      <span className="ghost" style={{ height: 120, borderRadius: 26 }} />
+      <span className="ghost" style={{ height: 260, borderRadius: 26 }} />
     </div>
   );
 }
@@ -322,3 +336,11 @@ export function useLoad<T>(load: () => Promise<T>, deps: unknown[] = []) {
   }, [reload]);
   return { data, error, reload };
 }
+
+export const Art = ({ id }: { id: string }) => (
+  <svg className="pass-art" viewBox={ART_BOX} preserveAspectRatio="xMaxYMid slice" fill="currentColor" aria-hidden="true">
+    {art(id).map((b) => (
+      <rect key={`${b.x}.${b.y}`} {...b} width="20" height="20" rx="5" />
+    ))}
+  </svg>
+);

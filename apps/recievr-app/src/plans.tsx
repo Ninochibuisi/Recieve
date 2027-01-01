@@ -45,7 +45,7 @@ export function BillingPlans({ org, project, canMake }: { org: string; project: 
       <div className="row between">
         <div>
           <h2 className="h2">Billing plans</h2>
-          <p className="muted small">Bill a customer the same amount every week or month. Each invoice is emailed with a link to pay.</p>
+          <p className="muted small">Same invoice, emailed every week or month.</p>
         </div>
         {canMake && !making ? <Button onClick={() => (setMaking(true), setNote(null))}>New plan</Button> : null}
       </div>

@@ -3,6 +3,7 @@
  * a banner while offline, a light tap of haptics on phones, and a live
  * region so screen readers hear the same updates.
  */
+import { T, t } from "../i18n";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 export type Tone = "success" | "info" | "warn" | "error";
@@ -81,15 +82,12 @@ export function OfflineBanner() {
   const notify = useToast();
   const was = useRef(online);
   useEffect(() => {
-    if (!was.current && online) notify("success", "Back online", "Picking up where you left off.");
+    if (!was.current && online) notify("success", t("Back online"), t("Picking up where you left off."));
     was.current = online;
   }, [online, notify]);
   if (online) return null;
   return (
-    <div className="offline" role="alert">
-      <span className="offline-dot" aria-hidden="true" />
-      You're offline. Your payment is safe, and we'll update this page when you're back.
-    </div>
+    <div className="offline" role="alert"><T k="{dot}You're offline. Your payment is safe, and we'll update this page when you're back." v={{ dot: <span className="offline-dot" aria-hidden="true" /> }} /></div>
   );
 }
 

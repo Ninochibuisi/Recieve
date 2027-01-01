@@ -6,7 +6,8 @@
 import { existsSync } from "node:fs";
 import { HDKey } from "@scure/bip32";
 import { mnemonicToSeedSync } from "@scure/bip39";
-import { CHAINS, RECEIVING_CHAINS, SAME_COIN_CHAINS, isValidPayoutAddress, type ChainId } from "@recievr/core";
+import { isOnCurve } from "@recievr/chain";
+import { CHAINS, RECEIVING_CHAINS, SAME_COIN_CHAINS, isSolanaAddress, isValidPayoutAddress, type ChainId } from "@recievr/core";
 import type { EngineConfig } from "@recievr/engine";
 
 /** The shared wallet test mode uses on a network that has none set: a public test address that never holds real money. */
@@ -118,12 +119,22 @@ export type Config = {
    * RECIEVR_NATIVE_COINS=0.
    */
   nativeCoins: boolean;
+  /** Show an approximate local price beside the dollar price. */
+  localPrices: boolean;
   /**
    * Bitcoin: two independent data services in the Esplora format (RECIEVR_BITCOIN_ESPLORA, comma separated). Every
    * payment must be seen on both. Bitcoin is received only with these, RECIEVR_XPUB_BITCOIN (the signer's Bitcoin
    * branch) and RECIEVR_HOT_BITCOIN (Recievr's own Bitcoin fee address, the same one the signer is set to pay).
    */
   bitcoinEsplora: string[];
+  /** Businesses may connect their own card accounts and take cards. Off unless RECIEVR_CARDS=1. */
+  cards: boolean;
+  /**
+   * Solana: two independent providers (RECIEVR_SOLANA_RPC, comma separated), the signer's pinned address key
+   * (RECIEVR_SOLANA_SIGNER_KEY) and Recievr's fee address (RECIEVR_HOT_SOLANA). Null, and Solana isn't offered,
+   * unless RECIEVR_SOLANA=1.
+   */
+  solana: { rpcs: [string, string]; signerKey: string; /** Kept out of hotWallets on purpose: nothing is ever paid out from it. */ feeWallet: string } | null;
   /**
    * Owner dashboard. `origin` is the exact address owners open (a hidden
    * subdomain in production, https only); passkeys are bound to its host name.
@@ -216,6 +227,26 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     }
     if (env.RECIEVR_DEV_WEBHOOK_SINK || env.RECIEVR_DEV_CLOCK_OFFSET_MS) problems.push("RECIEVR_DEV_WEBHOOK_SINK and RECIEVR_DEV_CLOCK_OFFSET_MS are for rehearsals only; remove them");
   }
+  // Solana is asked for by name, and then every piece must be there: a half-set network must never take a payment.
+  let solana: Config["solana"] = null;
+  if (env.RECIEVR_SOLANA === "1") {
+    const urls = splitList(env.RECIEVR_SOLANA_RPC);
+    const key = env.RECIEVR_SOLANA_SIGNER_KEY?.trim() ?? "";
+    const fee = env.RECIEVR_HOT_SOLANA?.trim() ?? "";
+    const before = problems.length;
+    if (sandbox) problems.push("the sandbox doesn't simulate Solana yet: remove RECIEVR_SOLANA");
+    if (urls.length !== 2 || new Set(urls.map((u) => (URL.canParse(u) ? new URL(u).host : u))).size !== 2) problems.push("RECIEVR_SOLANA_RPC needs exactly two Solana providers on different hosts, so a payment is never counted on one provider's word");
+    if (!isSolanaAddress(key) || !isOnCurve(key)) problems.push("RECIEVR_SOLANA_SIGNER_KEY is required: the public key the signer signs Solana deposit addresses with");
+    if (!isSolanaAddress(fee) || !isOnCurve(fee)) problems.push("RECIEVR_HOT_SOLANA is required: Recievr's own Solana fee wallet, the one the signer is set to pay");
+    if (key && key === fee) problems.push("RECIEVR_SOLANA_SIGNER_KEY and RECIEVR_HOT_SOLANA must be different keys");
+    if (env.RECIEVR_PRIVATE_WATCH !== "0") problems.push("Solana needs RECIEVR_PRIVATE_WATCH=0: finding a payment names its address to the provider (use your own node for the first one)");
+    if (!env.RECIEVR_SIGNER_URL || !env.RECIEVR_SIGNER_KEY) problems.push("Solana needs the signer: RECIEVR_SIGNER_URL and RECIEVR_SIGNER_KEY");
+    if (problems.length === before) {
+      solana = { rpcs: [urls[0]!, urls[1]!], signerKey: key, feeWallet: fee };
+    }
+  }
+  const cards = env.RECIEVR_CARDS === "1";
+  if (cards && !env.RECIEVR_DATA_KEY) problems.push("RECIEVR_CARDS needs RECIEVR_DATA_KEY: it keeps businesses' card account keys, and they must be encrypted");
   if (problems.length) throw new Error(`refusing to start:\n - ${problems.join("\n - ")}`);
   if (sandbox) {
     // Test mode moves nothing real: a network that receives payments but has no shared wallet set uses a
@@ -336,7 +367,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     allowOnboarding: env.RECIEVR_ALLOW_ONBOARDING === "1",
     privateWatch: env.RECIEVR_PRIVATE_WATCH !== "0",
     nativeCoins: env.RECIEVR_NATIVE_COINS !== "0",
+    localPrices: env.RECIEVR_LOCAL_PRICES !== "0",
     bitcoinEsplora: splitList(env.RECIEVR_BITCOIN_ESPLORA),
+    solana,
+    cards,
     admin: (() => {
       const port = Number(env.RECIEVR_ADMIN_PORT ?? 8788);
       const origin = (env.RECIEVR_DASHBOARD_ORIGIN || `http://localhost:${port}`).replace(/\/+$/, "");

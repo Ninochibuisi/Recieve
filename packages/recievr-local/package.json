@@ -1,0 +1,26 @@
+{
+  "name": "@recievr/local",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Paying with local money: finds a payment partner, follows the order, and never trusts a screenshot",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./ask": "./src/ask.ts",
+    "./match": "./src/match.ts"
+  },
+  "scripts": {
+    "test": "tsx --test test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@noble/hashes": "1.8.0",
+    "@recievr/chain": "workspace:*",
+    "@recievr/core": "workspace:*",
+    "@recievr/engine": "workspace:*"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.5.16",
+    "@noble/curves": "2.4.0"
+  }
+}

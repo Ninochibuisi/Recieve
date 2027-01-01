@@ -81,7 +81,7 @@ Then:
 - Reply 2xx quickly. Any other reply, or a timeout, is retried later with backoff.
 - Return 400 for a bad signature so it shows up in the delivery log.
 
-Events: checkout.session.payment_detected, checkout.session.completed, checkout.session.underpaid, checkout.session.expired, checkout.session.held, checkout.session.refund_due, payout.sent, payout.settled, payout.failed, balance.credited.`,
+Events: checkout.session.payment_detected, checkout.session.completed, checkout.session.underpaid, checkout.session.expired, checkout.session.held, checkout.session.refund_due, checkout.session.refunded, checkout.session.disputed, payout.sent, payout.settled, payout.failed, balance.credited.`,
 
   states: `# Checkout states
 

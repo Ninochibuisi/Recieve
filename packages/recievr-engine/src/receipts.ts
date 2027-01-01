@@ -18,6 +18,10 @@ export const RECEIPT_CONSENT =
 /** Changes whenever RECEIPT_CONSENT does, so each session records which promise the customer saw. */
 export const RECEIPT_CONSENT_VERSION = "2026-12-16";
 
+/** Languages the checkout shows that promise in. The one the customer read is kept beside the version. */
+export const CONSENT_LANGUAGES = ["en", "es", "pt", "fr"] as const;
+export type ConsentLanguage = (typeof CONSENT_LANGUAGES)[number];
+
 /** One email request per session, plus a couple of corrections. */
 export const RECEIPT_LIMITS = { burst: 3, perSecond: 1 / 300 } as const;
 
@@ -47,6 +51,8 @@ export type ReceiptMail = {
   paidAt: Date;
   /** "49.00 USDC" and the network's name, when the customer paid with a token. */
   paidWith?: { amount: string; symbol: string; chainName: string };
+  /** Paid by card. Which card is on the provider's own receipt; we never see it. */
+  byCard?: true;
   txHash?: string;
   chain?: ChainId;
   testMode: boolean;

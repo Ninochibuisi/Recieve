@@ -1,10 +1,13 @@
+import { T, t } from "../i18n";
 import { PayerDetails } from "./Payer";
 import { formatUsd } from "@recievr/core/amounts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CheckoutApi, Network, PayOption, SessionView } from "../api";
 import { useToast } from "../ui/feedback";
-import { BackIcon, Chevron, CloseIcon, SearchIcon, TokenGlyph, humanEta } from "../ui/primitives";
-import { ToPill } from "../ui/sheet";
+import { methodName } from "../local-money";
+import { BankIcon, BackIcon, CardIcon, Chevron, CloseIcon, SearchIcon, TokenGlyph, humanEta } from "../ui/primitives";
+import { PayCard, ToPill, useSheet } from "../ui/sheet";
+import { localPrice } from "../local-price";
 
 /** One coin, on every network it can be paid on. */
 export type Asset = { symbol: string; name: string; options: PayOption[] };
@@ -28,7 +31,7 @@ export function groupAssets(options: PayOption[]): Asset[] {
   return [...by.values()].sort((a, b) => rank(a) - rank(b) || a.symbol.localeCompare(b.symbol));
 }
 
-const capitalize = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 const LAST_KEY = "recievr:last-coin";
 const readLast = () => {
@@ -55,7 +58,9 @@ export function shortList(assets: Asset[], last: string | null, max = 5): Asset[
 }
 
 /** First screen: the amount, who it goes to, and the coin. The network comes next. */
-export function Choose({ session, onChoose, busy, api }: { session: SessionView; onChoose: (o: PayOption) => void; busy: string | null; api: CheckoutApi }) {
+export function Choose({ session, onChoose, onLocal, onCard, busy, api }: { onLocal: () => void; onCard: () => void; session: SessionView; onChoose: (o: PayOption) => void; busy: string | null; api: CheckoutApi }) {
+  const local = localPrice(session.amountCents, session.localRates, navigator.languages ?? [navigator.language]);
+  const due = formatUsd(session.amountCents);
   const [needsPayer, setNeedsPayer] = useState(session.payerDetails === "needed");
   const assets = useMemo(() => groupAssets(session.options), [session.options]);
   const [sheet, setSheet] = useState<null | { asset: Asset | null }>(null);
@@ -74,37 +79,71 @@ export function Choose({ session, onChoose, busy, api }: { session: SessionView;
 
   return (
     <section className="flow">
-      <div className="hero">
+      <PayCard session={session}>
         <ToPill session={session} />
-        <div className="hero-label">Amount due</div>
-        <div className="hero-amount num due-amount">{formatUsd(session.amountCents)}</div>
+        <div className="hero-label">{t("Amount due")}</div>
+        <div className="hero-amount num due-amount">
+          {due.slice(0, -3)}
+          <span className="cents">{due.slice(-3)}</span>
+        </div>
+        {local && <p className="local-price">{t("About {amount} at the rate of {date}. Source: ECB.", local)}</p>}
         <div className="hero-sub">
           {session.reference}
-          {session.feeCents ? ` · includes ${formatUsd(session.feeCents)} service fee` : ""}
+          {session.feeCents ? t(" · includes {feeCents} service fee", { feeCents: formatUsd(session.feeCents) }) : ""}
         </div>
-      </div>
+      </PayCard>
 
       {needsPayer ? <PayerDetails api={api} onDone={() => setNeedsPayer(false)} /> : null}
       <div className="sheet-card pay-card" hidden={needsPayer}>
-        <h2 className="card-label">Pay with</h2>
+        <h2 className="card-label">{t("Pay with")}</h2>
         <ul className="coin-list">
+          {session.card ? (
+            <li>
+              <button className={`coin-row ${busy === "card" ? "is-busy" : ""}`} onClick={onCard} disabled={busy !== null}>
+                <span className="bank-icon" aria-hidden="true">
+                  <CardIcon />
+                </span>
+                <span className="grow">
+                  <span className="coin-sym">{t("Card")}</span>
+                  <span className="coin-name">{session.card.wallets.length ? session.card.wallets.join(", ") : t("On a secure card page")}</span>
+                </span>
+                {session.card.amountCents !== session.amountCents ? <span className="coin-net num">{formatUsd(session.card.amountCents)}</span> : null}
+                {busy === "card" ? <span className="btn-spinner dark" aria-label={t("Opening")} /> : <Chevron />}
+              </button>
+            </li>
+          ) : null}
+          {session.localMoney ? (
+            <li>
+              <button className="coin-row" onClick={onLocal} disabled={busy !== null}>
+                <span className="bank-icon" aria-hidden="true">
+                  <BankIcon />
+                </span>
+                <span className="grow">
+                  <span className="coin-sym">{t("Bank transfer")}</span>
+                  <span className="coin-name">{t("From your bank app")}</span>
+                </span>
+                <span className="coin-net">{session.localMoney.countries.length === 1 ? methodName(session.localMoney.countries[0]?.methods[0] ?? "") : t("{n} countries", { n: session.localMoney.countries.length })}</span>
+                <Chevron />
+              </button>
+            </li>
+          ) : null}
           {shown.map((a) => {
             const one = a.options.length === 1 ? a.options[0] : null;
             const isBusy = a.options.some((o) => o.id === busy);
             const isLast = a.symbol === last;
             return (
               <li key={a.symbol}>
-                <button className={`coin-row ${isBusy ? "is-busy" : ""}`} onClick={() => pickAsset(a)} disabled={busy !== null} aria-label={`${a.symbol}, ${one ? `on ${one.chainName}` : `${a.options.length} networks`}${isLast ? ", used last time" : ""}`}>
+                <button className={`coin-row ${isBusy ? "is-busy" : ""}`} onClick={() => pickAsset(a)} disabled={busy !== null} aria-label={`${a.symbol}, ${one ? t("on {chainName}", { chainName: one.chainName }) : t("{n} networks", { n: a.options.length })}${isLast ? t(", used last time") : ""}`}>
                   <TokenGlyph symbol={a.symbol} size={36} />
                   <span className="grow">
                     <span className="coin-sym">
                       {a.symbol}
-                      {isLast && <span className="tag">Last used</span>}
+                      {isLast && <span className="tag">{t("Last used")}</span>}
                     </span>
                     <span className="coin-name">{a.name}</span>
                   </span>
-                  <span className="coin-net">{one ? one.chainName : `${a.options.length} networks`}</span>
-                  {isBusy ? <span className="btn-spinner dark" aria-label="Getting price" /> : <Chevron />}
+                  <span className="coin-net">{one ? one.chainName : t("{n} networks", { n: a.options.length })}</span>
+                  {isBusy ? <span className="btn-spinner dark" aria-label={t("Getting price")} /> : <Chevron />}
                 </button>
               </li>
             );
@@ -116,8 +155,8 @@ export function Choose({ session, onChoose, busy, api }: { session: SessionView;
                   <SearchIcon />
                 </span>
                 <span className="grow">
-                  <span className="coin-sym">More coins</span>
-                  <span className="coin-name">{rest} more, or search</span>
+                  <span className="coin-sym">{t("More coins")}</span>
+                  <span className="coin-name"><T k="{rest} more, or search" v={{ rest }} /></span>
                 </span>
                 <Chevron />
               </button>
@@ -150,15 +189,11 @@ function PickSheet({
   onChoose: (o: PayOption) => void;
 }) {
   const [asset, setAsset] = useState<Asset | null>(start);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const box = useSheet<HTMLDivElement>(onClose);
 
   return (
     <div className="scrim" onClick={onClose}>
-      <div className="coin-sheet" role="dialog" aria-modal="true" aria-label={asset ? `Choose a network for ${asset.symbol}` : "Choose a coin"} onClick={(e) => e.stopPropagation()}>
+      <div className="coin-sheet" ref={box} role="dialog" aria-modal="true" aria-label={asset ? t("Choose a network for {symbol}", { symbol: asset.symbol }) : t("Choose a coin")} onClick={(e) => e.stopPropagation()}>
         {asset ? (
           <NetworkStep
             session={session}
@@ -218,15 +253,15 @@ function CoinStep({
     if (r.ok) onChoose(r.option);
     else {
       setRejected(r.message);
-      notify("warn", "This token can't be used", r.message);
+      notify("warn", t("This token can't be used"), r.message);
     }
   };
 
   return (
     <>
       <div className="sheet-head">
-        <h2 className="sheet-title">Choose a coin</h2>
-        <button className="icon-btn" onClick={onClose} aria-label="Close">
+        <h2 className="sheet-title">{t("Choose a coin")}</h2>
+        <button className="icon-btn" onClick={onClose} aria-label={t("Close")}>
           <CloseIcon />
         </button>
       </div>
@@ -239,8 +274,8 @@ function CoinStep({
             setQuery(e.target.value);
             setRejected(null);
           }}
-          placeholder={walletAvailable ? "Search, or paste a token address" : "Search coins"}
-          aria-label="Search coins"
+          placeholder={walletAvailable ? t("Search, or paste a token address") : t("Search coins")}
+          aria-label={t("Search coins")}
           spellCheck={false}
           autoComplete="off"
         />
@@ -248,13 +283,13 @@ function CoinStep({
 
       {isAddress ? (
         <div className="custom">
-          <div className="custom-title">Pay with this token</div>
+          <div className="custom-title">{t("Pay with this token")}</div>
           <div className="mono small muted break">{q}</div>
-          <p className="small muted">We'll check it has enough trading to price fairly and that it moves amounts exactly.</p>
+          <p className="small muted">{t("We'll check it has enough trading to price fairly and that it moves amounts exactly.")}</p>
           {rejected && <div className="notice warn">{rejected}</div>}
           <button className="btn btn-soft btn-block" onClick={checkCustom} disabled={checking}>
             {checking && <span className="btn-spinner dark" aria-hidden="true" />}
-            {checking ? "Checking this token..." : "Check and get a price"}
+            {checking ? t("Checking this token...") : t("Check and get a price")}
           </button>
         </div>
       ) : (
@@ -270,13 +305,13 @@ function CoinStep({
                     <span className="token-symbol">{a.symbol}</span>
                     <span className="token-name">{a.name}</span>
                   </span>
-                  <span className="net-count">{one ? one.chainName : `${a.options.length} networks`}</span>
-                  {isBusy ? <span className="btn-spinner dark" aria-label="Getting price" /> : <Chevron />}
+                  <span className="net-count">{one ? one.chainName : t("{n} networks", { n: a.options.length })}</span>
+                  {isBusy ? <span className="btn-spinner dark" aria-label={t("Getting price")} /> : <Chevron />}
                 </button>
               </li>
             );
           })}
-          {list.length === 0 && <li className="empty small muted">Nothing matches "{q}". Try a name like USDC or Bitcoin.</li>}
+          {list.length === 0 && <li className="empty small muted"><T k={"Nothing matches \"{q}\". Try a name like USDC or Bitcoin."} v={{ q }} /></li>}
         </ul>
       )}
     </>
@@ -308,21 +343,19 @@ function NetworkStep({
     <>
       <div className="sheet-head">
         {onBack ? (
-          <button className="icon-btn" onClick={onBack} aria-label="Back to coins">
+          <button className="icon-btn" onClick={onBack} aria-label={t("Back to coins")}>
             <BackIcon />
           </button>
         ) : null}
         <div className="sheet-head-text">
-          <h2 className="sheet-title">Choose a network</h2>
-          <span className="sheet-sub">
-            for <b>{asset.symbol}</b>
-          </span>
+          <h2 className="sheet-title">{t("Choose a network")}</h2>
+          <span className="sheet-sub"><T k="for {symbol}" v={{ symbol: <b>{asset.symbol}</b> }} /></span>
         </div>
-        <button className="icon-btn" onClick={onClose} aria-label="Close">
+        <button className="icon-btn" onClick={onClose} aria-label={t("Close")}>
           <CloseIcon />
         </button>
       </div>
-      <p className="net-note">Pick the network your wallet or exchange sends {asset.symbol} on. They must match, or the payment can't be recovered.</p>
+      <p className="net-note"><T k="Must match the network you send {symbol} on." v={{ symbol: asset.symbol }} /></p>
       <ul className="net-list">
         {rows.map(({ o, n }, i) => (
           <li key={o.id}>
@@ -330,18 +363,18 @@ function NetworkStep({
               className={`net-row ${busy === o.id ? "is-busy" : ""}`}
               onClick={() => onChoose(o)}
               disabled={busy !== null}
-              aria-label={`${o.chainName}${n ? `, ${FEE_TEXT[n.fee].toLowerCase()}, ${humanEta(n.etaSeconds)}` : ""}`}
+              aria-label={`${o.chainName}${n ? `, ${t(FEE_TEXT[n.fee]).toLowerCase()}, ${humanEta(n.etaSeconds)}` : ""}`}
             >
               <TokenGlyph symbol={asset.symbol} chain={o.chain} size={36} />
               <span className="grow">
                 <span className="net-name">
                   {o.chainName}
-                  {i === 0 && rows.length > 1 && <span className="tag safe">Best choice</span>}
+                  {i === 0 && rows.length > 1 && <span className="tag safe">{t("Best choice")}</span>}
                 </span>
-                {n && <span className="net-meta">{capitalize(humanEta(n.etaSeconds))} to confirm</span>}
+                {n && <span className="net-meta">{capitalize(t("{time} to confirm", { time: humanEta(n.etaSeconds) }))}</span>}
               </span>
-              {n && <span className={`fee fee-${n.fee}`}>{FEE_TEXT[n.fee]}</span>}
-              {busy === o.id ? <span className="btn-spinner dark" aria-label="Getting price" /> : <Chevron />}
+              {n && <span className={`fee fee-${n.fee}`}>{t(FEE_TEXT[n.fee])}</span>}
+              {busy === o.id ? <span className="btn-spinner dark" aria-label={t("Getting price")} /> : <Chevron />}
             </button>
           </li>
         ))}

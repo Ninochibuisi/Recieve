@@ -3,12 +3,13 @@
  *   every few seconds: advance payments, send payouts, watch the chain for
  *   deposits and top-ups, and confirm our own outgoing transfers by hash.
  */
+import { LocalPrices } from "./local-prices.js";
 import { mkdir } from "node:fs/promises";
 import { parseBackupKeys } from "./backup.js";
 import { newestBackup, runBackup } from "./backup-schedule.js";
 import { randomBytes } from "node:crypto";
-import { CHAINS, FailureGuard, FallbackFailureStore, NATIVE, RECEIVING_CHAINS, SIGN_IN_RULES, VERIFIED_TOKENS, type ChainId, type Token, type WebhookEventType } from "@recievr/core";
-import { CatalogScreening, Esplora, JsonRpc, UtxoWatcher, tokenHoldings, DEFAULT_ENDPOINTS, LivePrices, OnChainRoutes, ChainWatcher, NativeWatcher, RouterWatcher, XpubAddresses, buildFlushTx, buildSwap, buildWalletTx, defaultRpcs, forwarderAddress, quoteExactIn, transfersInTx, treasuryProblems, WitnessGate, witnessedTransfersInTx } from "@recievr/chain";
+import { CHAINS, FailureGuard, FallbackFailureStore, NATIVE, RECEIVING_CHAINS, SIGN_IN_RULES, VERIFIED_TOKENS, type ChainId, type DepositAddressPort, type Token, type WebhookEventType } from "@recievr/core";
+import { SignerAddresses, SolanaNode, SolanaWatcher, checkSolanaNodes, CatalogScreening, Esplora, JsonRpc, UtxoWatcher, tokenHoldings, DEFAULT_ENDPOINTS, LivePrices, OnChainRoutes, ChainWatcher, NativeWatcher, RouterWatcher, XpubAddresses, buildFlushTx, buildSwap, buildWalletTx, defaultRpcs, forwarderAddress, quoteExactIn, transfersInTx, treasuryProblems, WitnessGate, witnessedTransfersInTx } from "@recievr/chain";
 import { Outflows, PayoutService, Reconciler, RecievrEngine, RevenueService, SqlRevenueStore, SandboxChain, SandboxSimulator, confirmOutgoing as confirmSession, sandboxScreening, sandboxTokens, guardSigner, type TransactionReader } from "@recievr/engine";
 import { BlocklistScreening, HttpSigner, RefusingSigner, dnsResolver, httpsWebhooks, signerFetch } from "./adapters.js";
 import { openRuntime, withMigrationLock } from "./runtime.js";
@@ -25,6 +26,8 @@ import { pushAlerts, smtpNotifier } from "./alerts.js";
 import { smtpReceipts } from "./receipt-mail.js";
 import { engineSettings, loadConfig, parseAnchor, witnessProblems } from "./config.js";
 import { buildServer } from "./server.js";
+import { CardDesk, Mollie, SqlCardStore, Stripe } from "@recievr/cards";
+import { CardService } from "./cards.js";
 
 async function main() {
   const cfg = loadConfig();
@@ -66,7 +69,16 @@ async function main() {
   const verified = await prices.init();
   console.log(`[recievr] price feeds verified on chain: ${verified.verified}${verified.dropped.length ? `; dropped: ${verified.dropped.join("; ")}` : ""}`);
 
-  const deposits = new XpubAddresses(cfg.xpubs, (c) => counter.next(c));
+  const xpubAddresses = new XpubAddresses(cfg.xpubs, (c) => counter.next(c));
+  let solanaAddresses: SignerAddresses | null = null;
+  const deposits: DepositAddressPort = {
+    allocate: (chain) => {
+      if (chain !== "solana") return xpubAddresses.allocate(chain);
+      if (!solanaAddresses) throw new Error("Solana isn't on");
+      return solanaAddresses.allocate();
+    },
+    addressAt: (chain, index) => xpubAddresses.addressAt(chain, index),
+  };
   // Conversions: the exact swap is built from a fresh live quote, never below the agreed minimum, paying the company's own wallet.
   const prepareSwap = async (r: { chain: ChainId; from: Token; to: Token; amountIn: bigint; minOut: bigint; recipient: string }) => {
     const rpc = rpcs[r.chain];
@@ -151,6 +163,41 @@ async function main() {
     console.warn("[recievr] no sanctions list loaded (RECIEVR_BLOCKLIST_FILE)");
   }
 
+  /*
+   * Solana: the signer makes and proves each address, two providers must agree on each payment, and the signer pays
+   * the business straight from that address. It is on only when both providers answer from the main network and the
+   * signer proves an address now; otherwise it isn't offered.
+   */
+  let solanaWatcher: SolanaWatcher | null = null;
+  if (cfg.solana && !sandboxChain) {
+    try {
+      const [primary, witness] = cfg.solana.rpcs.map((u) => new SolanaNode(new JsonRpc([u], { maxBytes: 8_000_000 }))) as [SolanaNode, SolanaNode];
+      await checkSolanaNodes(primary, witness);
+      if (!(rawSigner instanceof HttpSigner)) throw new Error("no signer");
+      const http = rawSigner;
+      const made = new SignerAddresses(cfg.solana.signerKey, (i) => http.solanaAddress(i), () => counter.next("solana:signer"));
+      await made.allocate();
+      const w = new SolanaWatcher(primary, witness, {
+        now,
+        held: (x) => {
+          console.warn(`[recievr] solana: ${x.txid} held: ${x.reason}`);
+          const h = heldSince.get(`solana:${x.txid}`) ?? { since: Date.now(), told: false };
+          heldSince.set(`solana:${x.txid}`, h);
+          if (heldSince.size > 10_000) heldSince.delete(heldSince.keys().next().value as string);
+          const urgent = /differently|flooded/.test(x.reason);
+          if (h.told || (!urgent && Date.now() - h.since < 15 * 60_000)) return;
+          h.told = true;
+          alertOwners("Recievr: a Solana payment is being held", `${x.txid}: ${x.reason}. It is not counted. Check both providers in RECIEVR_SOLANA_RPC against a block explorer before doing anything else.`);
+        },
+      });
+      if (!(await w.isWallet(cfg.solana.feeWallet))) throw new Error("RECIEVR_HOT_SOLANA isn't a wallet both providers can see");
+      solanaAddresses = made;
+      solanaWatcher = w;
+    } catch (err) {
+      console.warn(`[recievr] solana is off: ${(err as Error).message}`);
+    }
+  }
+
   const ports = {
     clock: { now },
     random: { id: (p: string) => `${p}_${Date.now().toString(36)}${randomBytes(10).toString("hex")}`.slice(0, 40), float: () => Math.random() },
@@ -164,10 +211,12 @@ async function main() {
     payTo,
     checkXpub,
     ...(vaults ? { vaults } : {}),
+    walletExists: async (chain: ChainId, address: string) => chain === "solana" && !!solanaWatcher && (await solanaWatcher.isWallet(address)),
     ...(Object.keys(cfg.tunnels).length ? { tunnel } : {}),
     ...(cfg.receipts ? { receipts: smtpReceipts(cfg.receipts.smtpUrl, cfg.receipts.from) } : {}),
     // A customer's reported transaction, read from our own nodes. Networks we can't read go to a person.
     txLookup: async (chain: ChainId, hash: string) => {
+      if (chain === "solana") return solanaWatcher ? solanaWatcher.transfersInTx(hash) : null;
       return rpcs[chain] && CHAINS[chain].family === "evm" ? readOurTx(chain, hash) : null;
     },
   };
@@ -215,7 +264,7 @@ async function main() {
     }
   }
   const bitcoinReceiving: ChainId[] = bitcoinWatcher ? ["bitcoin"] : [];
-  const depositChains: ChainId[] = [...evmReceiving, ...bitcoinReceiving];
+  const depositChains: ChainId[] = [...evmReceiving, ...bitcoinReceiving, ...(solanaWatcher ? (["solana"] as const) : [])];
   const coinDepositChains: ChainId[] = [...nativeReceiving, ...bitcoinReceiving];
   // The sandbox receives only simulated payments, so it watches no real network for deposits.
   const evmWatched = sandboxChain ? [] : evmReceiving;
@@ -236,7 +285,22 @@ async function main() {
     alarms.event(m, type, data);
     void merchantAlerts?.event(m, type, data).catch((e) => console.error(`[recievr] couldn't send a business alert: ${(e as Error).message}`));
   };
+  // Card payments already made are followed even when nothing new is offered, so refunds and disputes still show.
+  const cardStore = new SqlCardStore(db, sealer);
+  await withMigrationLock(cfg.migrate ? cfg.databaseUrl : null, () => (cfg.migrate ? cardStore.migrate() : Promise.resolve()));
+  const publicUrl = process.env.RECIEVR_PUBLIC_URL || cfg.checkoutOrigin;
+  const cardDesk: CardDesk = new CardDesk({
+    store: cardStore,
+    providers: [new Stripe(fetch), new Mollie(fetch)],
+    live: cfg.livemode,
+    now,
+    returnTo: (id) => `${cfg.checkoutOrigin}/?session=${id}`,
+    ...(publicUrl.startsWith("https://") ? { pingUrl: (id: string) => `${publicUrl.replace(/[/]+$/, "")}/v1/cards/ping/${id}` } : {}),
+    tell: (sessionId, news) => engine.cardPaid(sessionId, news),
+    alert: alertOwners,
+  });
   const coinPorts = {
+    cardHeld: (id: string) => cardDesk.held(id),
     // A coin's price in millionths of a dollar, only when two independent sources agree.
     coinPrice: async (symbol: string) => {
       const r = await prices.price(symbol).catch(() => null);
@@ -251,10 +315,12 @@ async function main() {
     onDecoy: (keyId) => void outflows.pause(`a decoy API key (${keyId}) was used: a key has leaked from wherever it was planted`, "decoy key"),
     onEvent: tell,
     ...engineSettings(cfg),
+    ...(solanaWatcher && cfg.solana ? { hotWallets: { ...cfg.hotWallets, solana: cfg.solana.feeWallet } } : {}),
     // Addresses only where a watcher reads deposits: the same list the checkout offers. Native coins: none yet.
     ...(sandboxChain ? {} : { depositChains }),
     nativeDepositChains: coinDepositChains,
   }, store);
+  const cards = new CardService(engine, cardDesk, cfg.cards);
   const payouts = new PayoutService(engine, ports, store, payoutStore, { pepper: cfg.pepper, hotWallets: cfg.hotWallets, onEvent: tell, onUnusual: (u) => alarms.unusualPayout(u) });
 
   /* ---------- revenue: Recievr's fees, recorded per payment and moved to the treasury ---------- */
@@ -328,6 +394,13 @@ async function main() {
       .catch((err) => console.error("[recievr] reconciliation couldn't run", err));
   void onLeader(reconcile)();
   setInterval(() => void onLeader(reconcile)(), 10 * 60_000).unref();
+
+  // Buyers' addresses don't outlive their use.
+  const forget = async () => {
+    const n = await engine.forgetDeliveries();
+    if (n) console.log(`[recievr] deleted ${n} old delivery addresses`);
+  };
+  setInterval(() => void onLeader(forget)().catch((err) => console.error("[recievr] deleting old delivery addresses failed", (err as Error).message)), 60 * 60_000).unref();
   // Once a day the ledger's head goes to every owner, off this machine. Kept, it proves later that nothing before it was rewritten.
   const sendHead = async () => {
     const h = await payoutStore.ledgerHead();
@@ -378,6 +451,13 @@ async function main() {
   await refreshPriceable();
   setInterval(() => void refreshPriceable(), 600_000);
 
+  // Approximate local prices on the checkout. A failed read costs nothing: the line just isn't shown.
+  const localPrices = cfg.localPrices ? new LocalPrices() : null;
+  if (localPrices) {
+    void localPrices.refresh();
+    setInterval(() => void localPrices.refresh(), 3 * 60 * 60_000).unref();
+  }
+
   // Onboarding over HTTP is off unless asked for: projects are added with the CLI (pnpm recievr projects add).
   const adminToken = !cfg.allowOnboarding ? null : (process.env.RECIEVR_ADMIN_TOKEN ?? (cfg.production ? null : randomBytes(24).toString("base64url")));
   const app = buildServer({
@@ -393,6 +473,8 @@ async function main() {
     engine,
     payouts,
     prices,
+    ...(localPrices ? { localRates: () => localPrices.current() } : {}),
+    cards,
     checkoutOrigin: cfg.checkoutOrigin,
     depositChains,
     nativeDepositChains: coinDepositChains,
@@ -415,7 +497,7 @@ async function main() {
   await app.listen({ port: cfg.port, host: cfg.production ? "0.0.0.0" : "127.0.0.1" });
   if (adminToken && !cfg.production) console.log(`[recievr] development admin token (merchant onboarding): ${adminToken}`);
   if (!adminToken) console.log("[recievr] onboarding over HTTP is off; add projects with: pnpm recievr projects add");
-  console.log(`[recievr] receiving on: ${evmWatched.join(", ") || "none"}; native coins on: ${nativeReceiving.join(", ") || "none"}; bitcoin: ${bitcoinWatcher ? "on" : "off"}; wallet payments on: ${Object.keys(cfg.routers).join(", ") || "none (router not deployed)"}`);
+  console.log(`[recievr] receiving on: ${evmWatched.join(", ") || "none"}; native coins on: ${nativeReceiving.join(", ") || "none"}; bitcoin: ${bitcoinWatcher ? "on" : "off"}; solana: ${solanaWatcher ? "on" : "off"}; wallet payments on: ${Object.keys(cfg.routers).join(", ") || "none (router not deployed)"}`);
 
   /* ---------- sign-in limits shared by every server; local memory if the database can't be reached ---------- */
   let lastLimitError = 0;
@@ -479,13 +561,15 @@ async function main() {
       engine,
       payouts,
       accounts,
+      cards,
       ...(cfg.app.otherDashboard ? { otherDashboard: cfg.app.otherDashboard } : {}),
       ...(cfg.app.testLink ? { testLink: cfg.app.testLink } : {}),
       // Every server signs challenges and device marks with the same key, so an
       // answer or a mark from one is good at the next behind the load balancer.
       shield: new Shield(Date.now, Buffer.from(sealer.tag("recievr shield v1")), SHIELD, { surge: (n) => alarms.signInSurge("merchant dashboard", n) }),
       dist: process.env.RECIEVR_APP_DIST || new URL("../../../apps/recievr-app/dist", import.meta.url).pathname,
-      ...(process.env.RECIEVR_PUBLIC_URL ? { publicUrl: process.env.RECIEVR_PUBLIC_URL } : {}),
+      // Always set: sale, invoice and refund links are copied from here, and without it they would have no address.
+      publicUrl: process.env.RECIEVR_PUBLIC_URL || cfg.checkoutOrigin,
       trustProxy: cfg.trustProxy,
       logger: true,
     });
@@ -493,10 +577,19 @@ async function main() {
     console.log(`[recievr] merchant dashboard listening on ${cfg.app.host}:${cfg.app.port}, opened at ${cfg.app.origin}`);
   }
 
+  // Card payments, on a timer of their own: a slow provider must never hold up watching the networks.
+  let askingCards = false;
+  const askCards = async () => {
+    if (askingCards || stopping) return;
+    askingCards = true;
+    await cardDesk.tick().finally(() => (askingCards = false));
+  };
+  setInterval(() => void onLeader(askCards)().catch((err) => console.error("[recievr] card payments", (err as Error).message)), 10_000).unref();
+
   // Billing plans: each due invoice made once and emailed, and sent ones marked paid or overdue.
   const billing = async () => {
     const r = await runBillingJob(engine, accounts, process.env.RECIEVR_PUBLIC_URL || cfg.checkoutOrigin);
-    if (r.issued || r.paid || r.overdue) console.log(`[recievr] billing: ${r.issued} invoices sent (${r.emailed} emailed), ${r.paid} paid, ${r.overdue} overdue`);
+    if (r.issued || r.paid || r.overdue || r.reminded) console.log(`[recievr] billing: ${r.issued} invoices sent (${r.emailed} emailed), ${r.paid} paid, ${r.overdue} overdue, ${r.reminded} reminded`);
   };
   setInterval(() => void onLeader(billing)().catch((err) => console.error("[recievr] billing run failed", err)), 5 * 60_000).unref();
 
@@ -625,17 +718,27 @@ async function main() {
       alarms.watched("bitcoin", ok);
       for (const t of transfers) await engine.ingestDeposit("bitcoin", t.to, t);
     }
+    // Solana: final in about 13 seconds, read every 8.
+    if (solanaWatcher && Date.now() - lastSolanaPoll >= 8_000) {
+      lastSolanaPoll = Date.now();
+      const mine = deposits.filter((k) => k.startsWith("solana:")).map((k) => k.slice("solana:".length));
+      let ok = true;
+      const transfers = await solanaWatcher.poll(mine).catch((err) => ((ok = false), console.error("[recievr] watching solana", (err as Error).message), []));
+      alarms.watched("solana", ok);
+      for (const t of transfers) await engine.ingestDeposit("solana", t.to, t);
+    }
   }
   let lastBitcoinPoll = 0;
+  let lastSolanaPoll = 0;
 
   /** Our own conversions, forwards and payouts, confirmed by transaction hash: from our nodes, or the sandbox's chain. */
   const readTx: TransactionReader = sandboxChain
     ? sandboxChain.transfersInTx
-    : readOurTx;
+    : async (chain, hash) => (chain === "solana" ? (solanaWatcher?.transfersInTx(hash) ?? []) : readOurTx(chain, hash));
   async function confirmOutgoing() {
     for (const id of await store.openSessionIds(500)) {
       const s = (await store.getSession(id))?.value;
-      if (s && (sandboxChain || rpcs[s.settlementToken.chain])) await confirmSession(engine, s, readTx);
+      if (s && (sandboxChain || rpcs[s.settlementToken.chain] || (solanaWatcher && s.settlementToken.chain === "solana"))) await confirmSession(engine, s, readTx);
     }
     for (const id of await payoutStore.openPayouts(200)) {
       const p = (await payoutStore.getPayout(id))?.value;

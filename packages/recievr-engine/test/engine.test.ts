@@ -175,7 +175,7 @@ test("a link where the customer chooses: only amounts between the lowest and hig
   await assert.rejects(w.engine.createLink(id, { label: "Tips", custom: { minCents: 100, maxCents: 500 }, amountCents: 900 }), /between the lowest and highest/);
   await assert.rejects(w.engine.createLink(id, { label: "Tips", once: true, custom: { minCents: 100, maxCents: 500 } }), /set amount/);
   const tips = await w.engine.createLink(id, { label: "Support the studio", custom: { minCents: 300, maxCents: 50_000 }, amountCents: 1_000 });
-  assert.deepEqual(await w.engine.linkInfo(tips.id), { label: "Support the studio", merchantName: "Northwind Audio", amountCents: 1_000, custom: { minCents: 300, maxCents: 50_000 } });
+  assert.deepEqual(await w.engine.linkInfo(tips.id), { label: "Support the studio", merchantName: "Northwind Audio", merchantDomain: "northwind.example", feeAdded: false, amountCents: 1_000, custom: { minCents: 300, maxCents: 50_000 } });
   await assert.rejects(w.engine.openLink(tips.id, "1.1.1.1"), /choose an amount/);
   await assert.rejects(w.engine.openLink(tips.id, "1.1.1.1", 299), /from \$3 to \$500/);
   await assert.rejects(w.engine.openLink(tips.id, "1.1.1.1", 50_001), /from \$3 to \$500/);
@@ -636,7 +636,7 @@ test("refund links: the customer gives their own address once; a wrong, used, ca
   assert.equal(r.status, "asking");
   assert.equal(r.to, "");
   const token = refundToken(s.id, r) as string;
-  assert.match(token, /^sess_.+\.rfd_.+\.[A-Za-z0-9_-]{32}$/);
+  assert.match(token, /^sess_.+\.rfdt_.+\.[A-Za-z0-9_-]{32}$/);
   // counted against what's left, so the same money can't be asked for twice
   await assert.rejects(w.engine.startRefund(id, s.id, { amountCents: 11_000 }), /up to/);
   const page = await w.engine.refundAsk(token, "1.2.3.4");

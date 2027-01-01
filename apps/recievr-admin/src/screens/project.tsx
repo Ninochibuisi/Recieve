@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api, ApiError, type Detail } from "../api";
-import { Address, Badge, Button, CopyButton, Dialog, Empty, Field, SecretReveal, ago, money, units, useLoad, useStepUp, useToast, when } from "../ui";
+import { Loading, Address, Badge, Button, CopyButton, Dialog, Empty, Field, SecretReveal, ago, money, units, useLoad, useStepUp, useToast, when } from "../ui";
 
 const TABS = [
   { id: "payments", label: "Payments" },
@@ -12,7 +12,7 @@ const TABS = [
 export function ProjectDetail({ id, tab }: { id: string; tab: string }) {
   const { data, error, reload } = useLoad(() => api.project(id), [id]);
   if (error) return <div className="notice tone-bad">{error}</div>;
-  if (!data) return <div className="loading" aria-busy="true" />;
+  if (!data) return <Loading />;
   const p = data.project;
   return (
     <div className="page">
@@ -29,7 +29,7 @@ export function ProjectDetail({ id, tab }: { id: string; tab: string }) {
           </p>
         </div>
       </header>
-      {p.paused ? <div className="notice tone-warn">This project is paused. New checkouts are refused; payments already under way still complete.</div> : null}
+      {p.paused ? <div className="notice tone-warn">Paused. Open payments still finish.</div> : null}
       <nav className="tabs" aria-label="Project">
         {TABS.map((t) => (
           <a key={t.id} href={`#/projects/${id}/${t.id}`} className={tab === t.id ? "on" : undefined} aria-current={tab === t.id ? "page" : undefined}>
@@ -48,7 +48,7 @@ function Payments({ d }: { d: Detail }) {
   if (d.sessions.length === 0)
     return (
       <section className="panel">
-        <Empty title="No checkouts yet.">Once the project's server starts a checkout, it shows up here.</Empty>
+        <Empty title="No checkouts yet.">They show up here.</Empty>
       </section>
     );
   return (
@@ -182,7 +182,7 @@ function Payouts({ d, reload }: { d: Detail; reload: () => void }) {
           <h2 className="h2">Payout destinations</h2>
         </div>
         {d.destinations.length === 0 ? (
-          <Empty title="None yet.">The project's server adds destinations through the API. Each can be paid 24 hours after it's added.</Empty>
+          <Empty title="None yet.">Added through the API. Each can be paid after 24 hours.</Empty>
         ) : (
           <ul className="list">
             {d.destinations.map((x) => (
@@ -232,7 +232,7 @@ function ApproveDialog({ projectId, payoutId, close, done }: { projectId: string
           }
         }}
       >
-        <p className="muted">Large payouts need the project's approval key, kept apart from its API key. Paste it here.</p>
+        <p className="muted">Paste the project's approval key.</p>
         <Field label="Approval key" error={error}>
           {(id, dd) => <input id={id} aria-describedby={dd} className="input mono" type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} />}
         </Field>
@@ -333,7 +333,7 @@ function Settings({ d, reload }: { d: Detail; reload: () => void }) {
     <>
       <section className="panel stack">
         <h2 className="h2">Connect the project</h2>
-        <p className="muted">Set these in the project's server settings, then use the server library to start checkouts. The full guide is in the repository, under docs, recievr-integrate.</p>
+        <p className="muted">Put these in the project's server settings.</p>
         <pre className="snippet mono">{`RECIEVR_URL=${base}\nRECIEVR_API_KEY=rcsk_…_${p.keyId}_…\nRECIEVR_WEBHOOK_SECRET=whsec_…`}</pre>
         <div className="row">
           <CopyButton value={`RECIEVR_URL=${base}\nRECIEVR_API_KEY=\nRECIEVR_WEBHOOK_SECRET=\n`} label="Copy template" />
@@ -391,7 +391,7 @@ function Settings({ d, reload }: { d: Detail; reload: () => void }) {
         </dl>
         {!p.freshAddresses ? (
           <>
-            <Field label="Change the settlement address" hint="Paste it from your wallet. It's used 24 hours after the change.">
+            <Field label="Change the settlement address" hint="Paste it from your wallet. Used after 24 hours.">
               {(id) => <input id={id} className="input mono" value={address} onChange={(e) => setAddress(e.target.value.trim())} placeholder="0x…" spellCheck={false} autoComplete="off" />}
             </Field>
             <div className="row end">
@@ -406,7 +406,7 @@ function Settings({ d, reload }: { d: Detail; reload: () => void }) {
                           <span className="label">New address</span>
                           <Address value={address} />
                         </div>
-                        <p className="muted small">Check the highlighted start and end against your wallet. It's used from 24 hours after this change.</p>
+                        <p className="muted small">Check every character against your wallet. Used after 24 hours.</p>
                       </div>
                     ),
                     confirm: "Change address",
@@ -442,12 +442,12 @@ function Settings({ d, reload }: { d: Detail; reload: () => void }) {
               onClick={() =>
                 stepUp({
                   title: "Replace the API key",
-                  detail: <p>The current key stops working at once. Update the project's server right after.</p>,
+                  detail: <p>The current key stops now. Update the server right after.</p>,
                   confirm: "Replace key",
                   danger: true,
                   run: async (proof) => {
                     const r = await api.rotateKey(p.id, proof);
-                    setReveal({ title: "New API key", intro: "The old key no longer works. Put this one in the project's server settings now.", label: "API key", value: r.apiKey, where: "RECIEVR_API_KEY on the project's server." });
+                    setReveal({ title: "New API key", intro: "The old key has stopped. Use this one now.", label: "API key", value: r.apiKey, where: "RECIEVR_API_KEY on the project's server." });
                     reload();
                   },
                 })
@@ -459,7 +459,7 @@ function Settings({ d, reload }: { d: Detail; reload: () => void }) {
           <li className="list-row static">
             <span className="grow">
               <span className="strong">Webhook secret</span>
-              <span className="muted small block">The previous secret keeps working until the next replacement, so no updates are lost.</span>
+              <span className="muted small block">The old one works until you next replace it.</span>
             </span>
             <Button
               className="btn-sm"
@@ -469,7 +469,7 @@ function Settings({ d, reload }: { d: Detail; reload: () => void }) {
                   confirm: "Replace secret",
                   run: async (proof) => {
                     const r = await api.rotateWebhookSecret(p.id, proof);
-                    setReveal({ title: "New webhook secret", intro: "Updates are signed with this from now on. Add it to the project's server; keep the old one there too until it's updated.", label: "Webhook secret", value: r.webhookSecret, where: "RECIEVR_WEBHOOK_SECRET on the project's server." });
+                    setReveal({ title: "New webhook secret", intro: "Add it beside the old one, then remove the old one.", label: "Webhook secret", value: r.webhookSecret, where: "RECIEVR_WEBHOOK_SECRET on the project's server." });
                     reload();
                   },
                 })
@@ -491,7 +491,7 @@ function Settings({ d, reload }: { d: Detail; reload: () => void }) {
                   confirm: "Issue key",
                   run: async (proof) => {
                     const r = await api.approvalKey(p.id, proof);
-                    setReveal({ title: "Approval key", intro: "Large payouts wait until approved with this key. Keep it with a person or a separate secret store, never next to the API key.", label: "Approval key", value: r.approvalKey, where: "Needed to approve large payouts here or through the API." });
+                    setReveal({ title: "Approval key", intro: "Keep it with a person, never beside the API key.", label: "Approval key", value: r.approvalKey, where: "Approves large payouts." });
                     reload();
                   },
                 })
@@ -505,7 +505,7 @@ function Settings({ d, reload }: { d: Detail; reload: () => void }) {
 
       <section className="panel stack">
         <h2 className="h2">Restricted keys</h2>
-        <p className="muted small">Give a system only what it needs. A storefront that just starts checkouts should hold a key that can do nothing else, so a leak there can't read orders or move money.</p>
+        <p className="muted small">Give each system only what it needs.</p>
         <ul className="list">
           {(p.restrictedKeys ?? []).filter((k) => !k.revoked).map((k) => (
             <li key={k.keyId} className="list-row static">
@@ -536,7 +536,7 @@ function Settings({ d, reload }: { d: Detail; reload: () => void }) {
           ))}
         </ul>
         <Field label="Label">
-          {(id, d) => <input id={id} aria-describedby={d} value={keyLabel} maxLength={60} onChange={(e) => setKeyLabel(e.target.value)} placeholder="Storefront" />}
+          {(id, d) => <input id={id} className="input" aria-describedby={d} value={keyLabel} maxLength={60} onChange={(e) => setKeyLabel(e.target.value)} placeholder="Storefront" />}
         </Field>
         <div className="row wrap">
           {[
@@ -561,7 +561,7 @@ function Settings({ d, reload }: { d: Detail; reload: () => void }) {
                 confirm: "Make key",
                 run: async (proof) => {
                   const r = await api.restrictedKey(p.id, keyLabel.trim(), keyScopes, proof);
-                  setReveal({ title: "Restricted key", intro: "Shown once. It can only do what you ticked.", label: keyLabel.trim(), value: r.key, where: "The system that needs it, in place of the main API key." });
+                  setReveal({ title: "Restricted key", intro: "Shown once. It can only do what you ticked.", label: keyLabel.trim(), value: r.key, where: "The system that needs it." });
                   setKeyLabel("");
                   reload();
                 },

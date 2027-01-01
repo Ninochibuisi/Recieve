@@ -99,6 +99,10 @@ curl https://pay.recievr.com/v1/sessions \
 }
 ```
 
+**Language.** The checkout opens in the customer's browser language: English, Spanish, Portuguese or French, and they can switch at the bottom of the page. To ask for one yourself, add `&lang=es` (or `pt`, `fr`, `en`) to `checkout_url` before the `#`. Amounts, addresses and network names stay the same in every language. Emailed receipts are in English for now.
+
+**Local price.** Customers whose browser is set to a supported region also see roughly what the price is in their own currency, with the date and source of the rate. It is an estimate for reading; the dollar amount is what they pay. Covered: the euro, West African CFA franc, and most currencies the European Central Bank publishes. The naira and currencies of countries that restrict pricing or paying in crypto are left out until a lawyer clears them.
+
 ### 3. Receive the webhook
 
 Verify the **raw** body before you parse it. Express:
@@ -328,7 +332,7 @@ curl -X POST https://pay.recievr.com/v1/payouts/po_abc12345/approve \
 | `payouts.retrieve(id)` | `GET /v1/payouts/{id}` |
 | `payouts.approve(id, approvalKey)` | `POST /v1/payouts/{id}/approve` |
 | `payouts.cancel(id)` | `POST /v1/payouts/{id}/cancel` |
-| `test.simulate(id, outcome)` | `POST /v1/test/sessions/{id}/simulate` (sandbox only) |
+| `test.simulate(id, outcome)` | `POST /v1/test/sessions/{id}/simulate` (sandbox only). `wrong_network` needs a payout address on a second network |
 | `webhooks.verify(rawBody, header, secrets)` | (local check, no request) |
 
 The SDK returns `camelCase` fields and throws `RecievrError` with `code`, `status` and, for `429`, `retryAfterMs`.
@@ -384,6 +388,7 @@ Every checkout event's `data` carries `session_id`, `reference` and `amount_cent
 | `checkout.session.expired` | Nothing arrived in time | |
 | `checkout.session.held` | The payer was flagged; a person must look | |
 | `checkout.session.refund_due` | A second payment arrived for a completed checkout | |
+| `checkout.session.disputed` | A card payment the buyer's bank is taking back | `mode: "card"`, `card_payment` |
 | `checkout.session.issue_reported` | The customer reported a problem on the checkout page | |
 | `payout.settled` | Your share of a payment reached your wallet | `amount`, `fee`, `tx_hash`, and `batch_id`, `batch_size`, `batch_amount` or `direct: true`. A Bitcoin payment is paid out in Bitcoin, with `amount` in satoshis and `network_fee` |
 | `payout.sent`, `payout.failed` | A payout you created was sent or failed | |
@@ -534,7 +539,7 @@ All settings start with `RECIEVR_`. The full annotated list is `services/recievr
 | `RECIEVR_DATA_KEY` | Production | Encrypts every record at rest. Rotate by putting the new key first: `k2:...,k1:...` |
 | `RECIEVR_PEPPER` | Yes | 32+ random characters; hashes API keys. Changing it invalidates every key (see `recievr pepper rotate` with `RECIEVR_OLD_PEPPER`) |
 | `RECIEVR_CHECKOUT_ORIGIN` | Yes | Exact origin of the hosted checkout, e.g. `https://pay.recievr.com` |
-| `RECIEVR_PUBLIC_URL` | | Public address of the API, shown in dashboard snippets |
+| `RECIEVR_PUBLIC_URL` | the checkout origin | Public address of the API: in every payment, invoice and refund link a business copies, and in dashboard snippets |
 | `RECIEVR_SITE_URL` | | Public site linked from checkout footers |
 | `RECIEVR_DB_MIGRATE` | | `1` runs schema changes at start; `0` when the server uses a restricted database login |
 | `RECIEVR_TRUST_PROXY` | | `1` behind a reverse proxy, so rate limits see the real address |
@@ -550,7 +555,10 @@ All settings start with `RECIEVR_`. The full annotated list is `services/recievr
 | `RECIEVR_RECONCILE_RPC_<CHAIN>` | | Nodes you run, for checking what Recievr's own addresses hold |
 | `RECIEVR_PRIVATE_WATCH` | | `1` (default) keeps Recievr's addresses private from node providers |
 | `RECIEVR_NATIVE_COINS` | | `1` (default) receives each watched network's own coin (ETH, BNB, POL, AVAX) as well, on networks with an xpub and a company wallet whose nodes answer for recent blocks. Needs `RECIEVR_PRIVATE_WATCH=0`: a balance can't be read without naming the address, so run your own nodes for privacy |
+| `RECIEVR_LOCAL_PRICES` | | `1` (default) shows an approximate local price under the dollar price, from the European Central Bank's daily reference rates (one read of a public file every 3 hours; nothing about customers is sent). Display only: it never changes what is charged. Hidden when the rates are more than 6 days old. `0` turns it off |
 | `RECIEVR_BITCOIN_ESPLORA` | Live, to receive Bitcoin | Two Bitcoin data services in the Esplora format, on different hosts, comma separated. A payment counts only when both report it in the same block. Also needs `RECIEVR_XPUB_BITCOIN`, `RECIEVR_HOT_BITCOIN` (Recievr's Bitcoin fee address, the signer's `feeAddress`) and `RECIEVR_PRIVATE_WATCH=0` |
+| `RECIEVR_CARDS` | Off | `1` lets businesses connect their own card account (Stripe or Mollie) and take cards. Needs `RECIEVR_DATA_KEY`, since it holds their keys. Turned off, payments already made are still followed |
+| `RECIEVR_SOLANA` | Off | `1` takes USDC and USDT on Solana. Needs the signer's Solana calls and `RECIEVR_SOLANA_RPC`, `RECIEVR_SOLANA_SIGNER_KEY`, `RECIEVR_HOT_SOLANA`: see [recievr-solana-signer.md](recievr-solana-signer.md) |
 | `RECIEVR_XPUB_<CHAIN>` | Per chain | Public key for deposit addresses. Printed by the signer; a private key is refused |
 | `RECIEVR_VAULT_XPUB_<CHAIN>` | Production, per chain with a hot wallet | Public key of the company-wallet branch. Printed by the signer |
 | `RECIEVR_HOT_<CHAIN>` | | The signer's sending address for balance payouts. Printed by the signer. In production it needs `RECIEVR_VAULT_XPUB_<CHAIN>` for the same chain, or the server refuses to start. A sandbox with neither set uses a made-up test address, since it sends nothing |

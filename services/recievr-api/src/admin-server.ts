@@ -12,15 +12,18 @@
  * Secrets (API key, webhook secret, approval key) are shown once in the
  * response that creates them and are never readable again.
  */
+import { sendBuilt } from "./built-files.js";
 import { levelLimits, type Accounts, type Org } from "./accounts.js";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { safeRequestLog } from "./log-safe.js";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { API_SCOPES, CHAINS, SETTLEMENT_ASSETS, settlementUnlocksAt, type ApiScope, type ChainId } from "@recievr/core";
 import { EngineError, type RecievrEngine, type Merchant, type Outflows, type PayoutService, type Reconciler, type Session, RevenueService } from "@recievr/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { decodeCredentialPublicKey } from "@simplewebauthn/server/helpers";
 import type { SignerApprovals, SignerAssertion } from "./adapters.js";
+import { LocalError, type LocalDesk, type LocalPartners, type NewPartner } from "@recievr/local";
 import type { OwnerAuth, OwnerSession, OwnerStore, Refused } from "./owner.js";
 
 export type AdminDeps = {
@@ -52,6 +55,10 @@ export type AdminDeps = {
   revenue?: RevenueService;
   /** Live merchant accounts, for reviewing business details and setting limits on one business (live server only). */
   accounts?: Accounts;
+  /** Paying with local money: the payments a person has to settle. Absent while it's off. */
+  local?: Pick<LocalDesk, "disputes" | "decide" | "askToConfirm">;
+  /** Who may take those payments. */
+  partners?: LocalPartners;
 };
 
 /**
@@ -135,6 +142,7 @@ function sessionView(s: Session) {
     amountCents: s.amountCents,
     state: s.state,
     createdAt: s.createdAt,
+    byCard: !!s.card?.paid,
     paidWith: s.quote ? { chain: s.quote.token.chain, symbol: s.quote.token.symbol, mode: s.quote.mode } : null,
     txHash: (s as { payment?: { txHash?: string } }).payment?.txHash ?? null,
   };
@@ -148,7 +156,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
   const app = Fastify({
     bodyLimit: 16_384,
     trustProxy: deps.trustProxy ?? false,
-    logger: deps.logger ? { redact: ["req.headers.cookie", "res.headers['set-cookie']"] } : false,
+    logger: deps.logger ? { ...safeRequestLog, redact: ["req.headers.cookie", "res.headers['set-cookie']"] } : false,
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
   });
   const origin = deps.auth.rp.origin;
@@ -172,7 +180,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     if (req.method !== "GET" && (req.headers["x-recievr-admin"] !== "1" || req.headers.origin !== origin)) return reply.code(403).send({ error: { code: "FORBIDDEN", message: "refused" } });
     const path = req.url.split("?")[0] as string;
     if (PUBLIC.has(path)) return;
-    const s = deps.auth.session(tokenOf(req));
+    const s = deps.auth.session(tokenOf(req), req.headers["x-recievr-away"] === undefined);
     // An owner removed on the server is out on their next request.
     if (!s || !(await deps.owner.byId(s.ownerId))) return reply.code(401).send({ error: { code: "UNAUTHORIZED", message: "Sign in again." } });
     // A recovery session can only add a passkey.
@@ -186,6 +194,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
 
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof Denied) return reply.code(403).send({ error: { code: "STEP_UP_REQUIRED", message: err.message } });
+    if (err instanceof LocalError) return reply.code(err.code === "NOT_FOUND" ? 404 : err.code === "INVALID" ? 400 : 409).send({ error: { code: err.code, message: err.message } });
     if (err instanceof EngineError) return reply.code(STATUS[err.code] ?? 400).send({ error: { code: err.code, message: err.message } });
     const e = err as { validation?: unknown; statusCode?: number };
     if (e.validation || (e.statusCode && e.statusCode < 500)) return reply.code(400).send({ error: { code: "INVALID_REQUEST", message: "Check the form and try again." } });
@@ -209,7 +218,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     if (limits && org.projects.length) await deps.engine.setBusinessLimits(org.projects, limits);
   };
   const audit = (req: FastifyRequest, action: string, project?: string, detail?: string) => {
-    const by = deps.auth.session(tokenOf(req))?.email;
+    const by = deps.auth.session(tokenOf(req), req.headers["x-recievr-away"] === undefined)?.email;
     return deps.owner.audit({ at: new Date().toISOString(), action, ip: req.ip, ...(by ? { by } : {}), ...(project ? { project } : {}), ...(detail ? { detail } : {}) });
   };
 
@@ -268,8 +277,8 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     return { ok: true };
   });
   app.get("/admin/api/me", async (req) => {
-    const s = deps.auth.session(tokenOf(req));
-    return s ? { signedIn: true, mode: s.kind, email: s.email, ...(deps.sandbox ? { testServer: true } : {}) } : { signedIn: false };
+    const s = deps.auth.session(tokenOf(req), req.headers["x-recievr-away"] === undefined);
+    return s ? { signedIn: true, mode: s.kind, email: s.email, ...(deps.sandbox ? { testServer: true } : {}), ...(deps.local ? { disputes: true } : {}), ...(deps.partners ? { partners: true } : {}) } : { signedIn: false };
   });
 
   /* ----- a fresh passkey touch, for one sensitive change ----- */
@@ -285,7 +294,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
 
   /* ----- your sign-in settings ----- */
   app.get("/admin/api/security", async (req) => {
-    const s = deps.auth.session(tokenOf(req)) as OwnerSession;
+    const s = deps.auth.session(tokenOf(req), req.headers["x-recievr-away"] === undefined) as OwnerSession;
     const o = await deps.owner.byId(s.ownerId);
     if (!o) throw new EngineError("UNAUTHORIZED", "Sign in again.");
     const others = (await deps.owner.list()).filter((x) => x.id !== o.id).map((x) => maskEmail(x.email));
@@ -345,7 +354,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     let open = 0;
     const attention: { project: string; projectName: string; kind: string; id: string; note: string; at: string }[] = [];
     // The general checks, as counts, so an owner can see at a glance what's waiting.
-    const checks = { held: 0, failed: 0, unconfirmed: 0, payoutsWaiting: 0, webhooksFailing: 0, reports: 0, pausedProjects: projects.filter((m) => m.pausedAt).length };
+    const checks = { held: 0, failed: 0, unconfirmed: 0, payoutsWaiting: 0, webhooksFailing: 0, reports: 0, ...(deps.local ? { disputes: 0 } : {}), pausedProjects: projects.filter((m) => m.pausedAt).length };
     const daily = new Map<string, number>();
     const ratings: number[] = [];
     for (let i = 13; i >= 0; i--) daily.set(new Date(now - i * 86_400_000).toISOString().slice(0, 10), 0);
@@ -379,6 +388,11 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     }
     const reports = await deps.engine.openReports(200);
     checks.reports = reports.length;
+    if (deps.local) {
+      const open = await deps.local.disputes();
+      checks.disputes = open.length;
+      if (open.length) attention.push({ project: "", projectName: "Local payments", kind: "dispute", id: open[0]!.order.id, note: `${open.length} local ${open.length === 1 ? "payment needs" : "payments need"} a decision`, at: open[0]!.order.createdAt.toISOString() });
+    }
     if (reports.length) attention.push({ project: reports[0]!.session.merchantId, projectName: reports[0]!.merchantName, kind: "report", id: reports[0]!.report.id, note: `${reports.length} customer ${reports.length === 1 ? "report needs" : "reports need"} a person`, at: new Date(reports[0]!.report.at).toISOString() });
     // Satisfaction over the last 30 days: the share of 4 and 5 ratings, and how many answered.
     const satisfaction = ratings.length ? { score: Math.round((ratings.filter((r) => r >= 4).length / ratings.length) * 100), average: Math.round((ratings.reduce((a, b) => a + b, 0) / ratings.length) * 10) / 10, answers: ratings.length } : null;
@@ -451,7 +465,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     if (!deps.accounts) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "Business reviews run on the live server." } });
     const id = (req.params as { id: string }).id;
     const b = req.body as { approve: boolean; note?: string };
-    const by = deps.auth.session(tokenOf(req))?.email ?? "owner";
+    const by = deps.auth.session(tokenOf(req), req.headers["x-recievr-away"] === undefined)?.email ?? "owner";
     const r = await deps.accounts.decide(id, b.approve, b.note ?? null, by, req.ip);
     if ("refused" in r) return reply.code(r.status).send({ error: { code: r.code, message: r.refused } });
     const org = await deps.accounts.store.org(id);
@@ -486,7 +500,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     await stepUp(req);
     if (!deps.accounts) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "People are kept on the live server." } });
     const b = req.body as { suspend: boolean; reason?: string };
-    const by = deps.auth.session(tokenOf(req))?.email ?? "owner";
+    const by = deps.auth.session(tokenOf(req), req.headers["x-recievr-away"] === undefined)?.email ?? "owner";
     const r = await deps.accounts.setSuspended((req.params as { id: string }).id, b.suspend, b.reason ?? null, by, req.ip);
     if ("refused" in r) return reply.code(r.status).send({ error: { code: r.code, message: r.refused } });
     await audit(req, b.suspend ? "person paused" : "person unpaused", undefined, `${r.account.email}${b.reason ? `: ${b.reason}` : ""}`);
@@ -512,7 +526,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
       if (!deps.accounts) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "Business levels are set on the live server." } });
       const id = (req.params as { id: string }).id;
       const b = req.body as { tier: "starter" | "basic" | "verified" | "enhanced"; perCheckoutCents?: number; monthlyCents?: number };
-      const by = deps.auth.session(tokenOf(req))?.email ?? "owner";
+      const by = deps.auth.session(tokenOf(req), req.headers["x-recievr-away"] === undefined)?.email ?? "owner";
       const r = await deps.accounts.setLevel(id, b.tier, { ...(b.perCheckoutCents !== undefined ? { perCheckoutCents: b.perCheckoutCents } : {}), ...(b.monthlyCents !== undefined ? { monthlyCents: b.monthlyCents } : {}) }, by, req.ip);
       if ("refused" in r) return reply.code(r.status).send({ error: { code: r.code, message: r.refused } });
       await syncLimits(r.org);
@@ -641,14 +655,14 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     });
     app.post("/admin/api/outflows/pause", { schema: { body: obj({ reason: { type: "string", minLength: 3, maxLength: 300 }, proof: PROOF }, ["reason", "proof"]) } }, async (req) => {
       await stepUp(req);
-      const by = deps.auth.session(tokenOf(req))?.email ?? "an owner";
+      const by = deps.auth.session(tokenOf(req), req.headers["x-recievr-away"] === undefined)?.email ?? "an owner";
       const s = await outflows.pause((req.body as { reason: string }).reason, by);
       await audit(req, "money going out paused", undefined, s.reason);
       return { paused: true };
     });
     app.post("/admin/api/outflows/resume", { schema: { body: obj({ proof: PROOF }, ["proof"]) } }, async (req) => {
       await stepUp(req);
-      const by = deps.auth.session(tokenOf(req))?.email;
+      const by = deps.auth.session(tokenOf(req), req.headers["x-recievr-away"] === undefined)?.email;
       if (!by) throw new Denied("Sign in again.");
       const r = await outflows.voteResume(by);
       await audit(req, r.resumed ? "money going out resumed" : "asked to resume money going out");
@@ -706,12 +720,87 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     { schema: { params: obj({ session: ID, report: ID }, ["session", "report"]), body: obj({ note: { type: "string", minLength: 3, maxLength: 600 } }, ["note"]) } },
     async (req) => {
       const { session, report } = req.params as { session: string; report: string };
-      const who = deps.auth.session(tokenOf(req))?.email ?? "owner";
+      const who = deps.auth.session(tokenOf(req), req.headers["x-recievr-away"] === undefined)?.email ?? "owner";
       await deps.engine.resolveReport(session, report, who, (req.body as { note: string }).note);
       await audit(req, "customer report closed", undefined, `${report}: ${(req.body as { note: string }).note}`);
       return { ok: true };
     },
   );
+
+  /* ----- payment partners ----- */
+  if (deps.partners) {
+    const partners = deps.partners;
+    app.get("/admin/api/partners", async () => json({ partners: await partners.list(), countries: partners.countries() }));
+    const words = (max: number) => ({ type: "string", minLength: 1, maxLength: max });
+    const LIMIT = { type: "integer", minimum: 100, maximum: 10_000_000 };
+    app.post(
+      "/admin/api/partners",
+      { schema: { body: obj({ name: words(100), country: { type: "string", pattern: "^[A-Z]{2}$" }, wallet: words(64), accounts: { type: "array", minItems: 1, maxItems: 5, items: obj({ method: words(40), bank: words(80), number: words(80), holder: words(100) }, ["method", "bank", "number", "holder"]) }, limitCents: LIMIT, checked: { const: true }, proof: PROOF }, ["name", "country", "wallet", "accounts", "checked", "proof"]) } },
+      async (req, reply) => {
+        await stepUp(req);
+        const { proof: _p, checked: _c, ...b } = req.body as NewPartner & { proof: string; checked: true };
+        const r = await partners.add(b);
+        await audit(req, "payment partner added, identity checked", undefined, `${r.partner.name} (${r.partner.id}), ${b.country}`);
+        return reply.code(201).send({ id: r.partner.id, key: r.key });
+      },
+    );
+    app.post("/admin/api/partners/:id/change", { schema: { ...idParams, body: obj({ status: { type: "string", enum: ["active", "paused", "removed"] }, limitCents: { anyOf: [LIMIT, { type: "null" }] }, proof: PROOF }, ["proof"]) } }, async (req) => {
+      await stepUp(req);
+      const id = (req.params as { id: string }).id;
+      const { proof: _p, ...b } = req.body as { status?: "active" | "paused" | "removed"; limitCents?: number | null; proof: string };
+      await partners.set(id, b);
+      await audit(req, b.status ? `payment partner ${b.status === "active" ? "resumed" : b.status}` : "payment partner limit changed", undefined, `${id}${b.limitCents === undefined ? "" : `: ${b.limitCents === null ? "no limit of its own" : `$${(b.limitCents / 100).toFixed(2)}`}`}`);
+      return { ok: true };
+    });
+    app.post("/admin/api/partners/:id/key", { schema: { ...idParams, body: obj({ proof: PROOF }, ["proof"]) } }, async (req) => {
+      await stepUp(req);
+      const id = (req.params as { id: string }).id;
+      const key = await partners.newKey(id);
+      await audit(req, "payment partner given a new key", undefined, id);
+      return { key };
+    });
+  }
+
+  /* ----- local payments a person has to settle ----- */
+  if (deps.local) {
+    const local = deps.local;
+    app.get("/admin/api/disputes", async () => {
+      const shops = new Map((await deps.engine.merchants()).map((m) => [m.id, m.name]));
+      return Promise.all(
+        (await local.disputes()).map(async ({ order: o, partner: p, ...d }) => {
+          const s = await deps.engine.sessionForOwner(o.checkoutId);
+          return json({
+            ...d,
+            id: o.id,
+            kind: o.stage === "sendback" ? "other_account" : o.notice ? "unclear" : "unconfirmed",
+            why: o.why ?? null,
+            openedAt: o.createdAt,
+            shop: s ? { id: s.merchantId, name: shops.get(s.merchantId) ?? "", reference: s.reference } : null,
+            buyer: o.buyer.name,
+            currency: o.currency,
+            amount: o.localAmount,
+            code: o.code,
+            account: o.account,
+            claimedAt: o.claimedAt ?? null,
+            arrived: o.notice ? { amount: o.notice.amount, currency: o.notice.currency, sender: o.notice.sender, text: o.notice.text, at: o.notice.at, source: o.notice.source } : null,
+            partner: p ? { name: p.name, done: p.done, missed: p.missed, lost: p.lost, status: p.status } : null,
+            decision: o.decision ?? null,
+            history: o.history,
+          });
+        }),
+      );
+    });
+    app.post("/admin/api/disputes/:id/decide", { schema: { ...idParams, body: obj({ to: { type: "string", enum: ["shop", "partner", "confirm"] }, why: { type: "string", minLength: 10, maxLength: 600 }, proof: PROOF }, ["to", "why", "proof"]) } }, async (req) => {
+      await stepUp(req);
+      const id = (req.params as { id: string }).id;
+      const b = req.body as { to: "shop" | "partner" | "confirm"; why: string };
+      const by = deps.auth.session(tokenOf(req), req.headers["x-recievr-away"] === undefined)?.email ?? "owner";
+      if (b.to === "confirm") await local.askToConfirm(id, by, b.why);
+      else await local.decide(id, b.to, by, b.why);
+      await audit(req, b.to === "confirm" ? "partner asked to confirm a local payment" : `local payment decided: ${b.to === "shop" ? "pay the shop" : "return to the partner"}`, undefined, `${id}: ${b.why}`);
+      return { ok: true };
+    });
+  }
 
   /* ----- payouts the signer holds for a person ----- */
   app.get("/admin/api/approvals", async () => {
@@ -759,14 +848,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
     app.get("/", async (_req, reply) => reply.redirect("/admin/"));
     app.get("/admin", async (_req, reply) => reply.redirect("/admin/"));
     app.get("/admin/", page);
-    app.get("/admin/assets/:file", async (req, reply) => {
-      const file = (req.params as { file: string }).file;
-      if (!/^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.(js|css|woff2|svg)$/.test(file)) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "not found" } });
-      const body = await readFile(join(dist, "assets", file)).catch(() => null);
-      if (!body) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "not found" } });
-      const type = { js: "text/javascript", css: "text/css", woff2: "font/woff2", svg: "image/svg+xml" }[file.split(".").pop() as string] as string;
-      return reply.header("cache-control", "private, max-age=31536000, immutable").type(type).send(body);
-    });
+    app.get("/admin/assets/:file", (req, reply) => sendBuilt(req, reply, dist, "private, max-age=31536000, immutable"));
   }
 
   return app;

@@ -15,6 +15,9 @@ importers:
       '@types/node':
         specifier: ^22.19.0
         version: 22.20.7
+      axe-core:
+        specifier: ^4.14.1
+        version: 4.14.1
       tsx:
         specifier: ^4.20.3
         version: 4.23.15
@@ -24,10 +27,10 @@ importers:
 
   apps/recievr-admin:
     dependencies:
-      '@fontsource-variable/inter':
+      '@fontsource-variable/geist':
         specifier: 5.3.0
         version: 5.3.0
-      '@fontsource-variable/jetbrains-mono':
+      '@fontsource-variable/geist-mono':
         specifier: 5.3.0
         version: 5.3.0
       '@simplewebauthn/browser':
@@ -113,10 +116,10 @@ importers:
 
   apps/recievr-checkout:
     dependencies:
-      '@fontsource-variable/inter':
+      '@fontsource-variable/geist':
         specifier: 5.3.0
         version: 5.3.0
-      '@fontsource-variable/jetbrains-mono':
+      '@fontsource-variable/geist-mono':
         specifier: 5.3.0
         version: 5.3.0
       '@recievr/core':
@@ -151,6 +154,52 @@ importers:
         specifier: 8.3.8
         version: 8.3.8(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)
 
+  apps/recievr-partner:
+    dependencies:
+      '@fontsource-variable/geist':
+        specifier: 5.3.0
+        version: 5.3.0
+      '@noble/curves':
+        specifier: 2.4.0
+        version: 2.4.0
+      '@noble/hashes':
+        specifier: 1.8.0
+        version: 1.8.0
+      '@recievr/chain':
+        specifier: workspace:*
+        version: link:../../packages/recievr-chain
+      '@recievr/local':
+        specifier: workspace:*
+        version: link:../../packages/recievr-local
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      react-dom:
+        specifier: 19.3.1
+        version: 19.3.1(react@19.3.1)
+    devDependencies:
+      '@electric-sql/pglite':
+        specifier: 0.5.16
+        version: 0.5.16
+      '@recievr/core':
+        specifier: workspace:*
+        version: link:../../packages/recievr-core
+      '@types/react':
+        specifier: 19.3.3
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: 19.3.0
+        version: 19.3.0(@types/react@19.3.3)
+      '@vitejs/plugin-react':
+        specifier: 6.3.0
+        version: 6.3.0(vite@8.3.8(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15))
+      playwright:
+        specifier: 1.63.0
+        version: 1.63.0
+      vite:
+        specifier: 8.3.8
+        version: 8.3.8(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)
+
   apps/recievr-site:
     dependencies:
       '@fontsource-variable/geist':
@@ -169,6 +218,16 @@ importers:
       vite:
         specifier: 8.3.8
         version: 8.3.8(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)
+
+  packages/recievr-cards:
+    dependencies:
+      '@recievr/engine':
+        specifier: workspace:*
+        version: link:../recievr-engine
+    devDependencies:
+      '@electric-sql/pglite':
+        specifier: 0.5.16
+        version: 0.5.16
 
   packages/recievr-chain:
     dependencies:
@@ -209,7 +268,7 @@ importers:
         version: 10.1.3
       '@ethereumjs/vm':
         specifier: 10.1.3
-        version: 10.1.3
+        version: 10.1.3(supports-color@8.1.1)
       '@recievr/chain':
         specifier: workspace:*
         version: link:../recievr-chain
@@ -246,11 +305,33 @@ importers:
         specifier: workspace:*
         version: link:../recievr-core
 
+  packages/recievr-local:
+    dependencies:
+      '@noble/hashes':
+        specifier: 1.8.0
+        version: 1.8.0
+      '@recievr/chain':
+        specifier: workspace:*
+        version: link:../recievr-chain
+      '@recievr/core':
+        specifier: workspace:*
+        version: link:../recievr-core
+      '@recievr/engine':
+        specifier: workspace:*
+        version: link:../recievr-engine
+    devDependencies:
+      '@electric-sql/pglite':
+        specifier: 0.5.16
+        version: 0.5.16
+      '@noble/curves':
+        specifier: 2.4.0
+        version: 2.4.0
+
   packages/recievr-mcp:
     dependencies:
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
-        version: 1.32.2(zod@4.6.7)
+        version: 1.32.2(supports-color@8.1.1)(zod@4.6.7)
       '@recievr/node':
         specifier: workspace:*
         version: link:../recievr-node
@@ -290,7 +371,7 @@ importers:
     devDependencies:
       hardhat:
         specifier: 2.29.2
-        version: 2.29.2(typescript@5.9.3)
+        version: 2.29.2(supports-color@8.1.1)(typescript@5.9.3)
       viem:
         specifier: 2.38.0
         version: 2.38.0(typescript@5.9.3)(zod@4.6.7)
@@ -300,6 +381,9 @@ importers:
       '@electric-sql/pglite':
         specifier: 0.5.16
         version: 0.5.16
+      '@recievr/cards':
+        specifier: workspace:*
+        version: link:../../packages/recievr-cards
       '@recievr/chain':
         specifier: workspace:*
         version: link:../../packages/recievr-chain
@@ -309,6 +393,9 @@ importers:
       '@recievr/engine':
         specifier: workspace:*
         version: link:../../packages/recievr-engine
+      '@recievr/local':
+        specifier: workspace:*
+        version: link:../../packages/recievr-local
       '@scure/bip32':
         specifier: 2.4.0
         version: 2.4.0
@@ -636,12 +723,6 @@ packages:
 
   '@fontsource-variable/geist@5.3.0':
     resolution: {integrity: sha512-j0m+vLQuG5XAYoHtGCVu0spvlGreR3EzpECUVzkFmI1mTVnAO38l/NEPDCFgZ177JxzYJCLSmTQibIiYPilGrA==}
-
-  '@fontsource-variable/inter@5.3.0':
-    resolution: {integrity: sha512-OupL48va4JNofb97w6NYeF9S7W/kHNKM0Er8Dem5nqi4jeOLrVJDoE8tZEpnMJmtkvNbB1EIPPwHcdkF6b1oUA==}
-
-  '@fontsource-variable/jetbrains-mono@5.3.0':
-    resolution: {integrity: sha512-F32xpS2NsGYoQi2ADSkKTgpJj7ozajsGgDJ8woTnqjmIB+dxDIqImjl4pXZVEExu8UFZ2ndhmX18EBS/hdz3Lw==}
 
   '@hexagon/base64@1.1.28':
     resolution: {integrity: sha512-lhqDEAvWixy3bZ+UOYbPwUbBkwBq5C1LAJ/xPC8Oi+lL54oyakv/npbA0aU2hgCsx/1NUd4IBvV03+aUBWxerw==}
@@ -1145,6 +1226,10 @@ packages:
 
   avvio@9.3.1:
     resolution: {integrity: sha512-QyTKW61/qlba+cUQBm/sT9X8lri4UdomqSDwCnrnj1IvLVDRRiXRkz4CgBRWB+/cmfC7SK5WQc8T1vSdGvaUcQ==}
+
+  axe-core@4.14.1:
+    resolution: {integrity: sha512-FHfa+lmNjQZfJz1q8wKqIDwC6DExcHt/pkjNQb09a3NPjCKg2rhu5qb2S4r76ASyFNNtuFooJpZe37OgudVGtQ==}
+    engines: {node: '>=4'}
 
   balanced-match@1.0.2:
     resolution: {integrity: sha512-3oSeUO0TMV67hN1AmbXsK4yaqU7tjiHlbxRDZOpH0KW9+CeX4bRAaX0Anxt0tx2MrpRpWwQaPwIlISEJhYU5Pw==}
@@ -2542,7 +2627,7 @@ snapshots:
       '@ethereumjs/util': 10.1.3
       eventemitter3: 5.0.4
 
-  '@ethereumjs/evm@10.1.3':
+  '@ethereumjs/evm@10.1.3(supports-color@8.1.1)':
     dependencies:
       '@ethereumjs/common': 10.1.3
       '@ethereumjs/statemanager': 10.1.3
@@ -2601,11 +2686,11 @@ snapshots:
       '@ethereumjs/rlp': 5.0.2
       ethereum-cryptography: 2.2.1
 
-  '@ethereumjs/vm@10.1.3':
+  '@ethereumjs/vm@10.1.3(supports-color@8.1.1)':
     dependencies:
       '@ethereumjs/block': 10.1.3
       '@ethereumjs/common': 10.1.3
-      '@ethereumjs/evm': 10.1.3
+      '@ethereumjs/evm': 10.1.3(supports-color@8.1.1)
       '@ethereumjs/mpt': 10.1.3
       '@ethereumjs/rlp': 10.1.3
       '@ethereumjs/statemanager': 10.1.3
@@ -2769,10 +2854,6 @@ snapshots:
 
   '@fontsource-variable/geist@5.3.0': {}
 
-  '@fontsource-variable/inter@5.3.0': {}
-
-  '@fontsource-variable/jetbrains-mono@5.3.0': {}
-
   '@hexagon/base64@1.1.28': {}
 
   '@hono/node-server@2.1.11(hono@4.13.23)':
@@ -2792,7 +2873,7 @@ snapshots:
 
   '@levischuck/tiny-cbor@0.2.13': {}
 
-  '@modelcontextprotocol/sdk@1.32.2(zod@4.6.7)':
+  '@modelcontextprotocol/sdk@1.32.2(supports-color@8.1.1)(zod@4.6.7)':
     dependencies:
       '@hono/node-server': 2.1.11(hono@4.13.23)
       ajv: 8.20.0
@@ -2802,8 +2883,8 @@ snapshots:
       cross-spawn: 7.1.2
       eventsource: 3.0.7
       eventsource-parser: 3.1.1
-      express: 5.3.0
-      express-rate-limit: 8.7.5(express@5.3.0)
+      express: 5.3.0(supports-color@8.1.1)
+      express-rate-limit: 8.7.5(express@5.3.0(supports-color@8.1.1))(supports-color@8.1.1)
       hono: 4.13.23
       jose: 6.2.19
       json-schema-typed: 8.0.2
@@ -3152,7 +3233,7 @@ snapshots:
       '@sentry/types': 5.30.0
       tslib: 1.14.1
 
-  '@sentry/node@5.30.0':
+  '@sentry/node@5.30.0(supports-color@8.1.1)':
     dependencies:
       '@sentry/core': 5.30.0
       '@sentry/hub': 5.30.0
@@ -3160,7 +3241,7 @@ snapshots:
       '@sentry/types': 5.30.0
       '@sentry/utils': 5.30.0
       cookie: 0.4.2
-      https-proxy-agent: 5.0.1
+      https-proxy-agent: 5.0.1(supports-color@8.1.1)
       lru_map: 0.3.3
       tslib: 1.14.1
     transitivePeerDependencies:
@@ -3244,7 +3325,7 @@ snapshots:
 
   adm-zip@0.6.1: {}
 
-  agent-base@6.0.2:
+  agent-base@6.0.2(supports-color@8.1.1):
     dependencies:
       debug: 4.4.3(supports-color@8.1.1)
     transitivePeerDependencies:
@@ -3301,13 +3382,15 @@ snapshots:
       '@fastify/error': 4.3.0
       fastq: 1.20.3
 
+  axe-core@4.14.1: {}
+
   balanced-match@1.0.2: {}
 
   bn.js@4.12.5: {}
 
   bn.js@5.2.5: {}
 
-  body-parser@2.4.0:
+  body-parser@2.4.0(supports-color@8.1.1):
     dependencies:
       bytes: 3.1.2
       content-type: 2.1.0
@@ -3532,18 +3615,18 @@ snapshots:
     dependencies:
       eventsource-parser: 3.1.1
 
-  express-rate-limit@8.7.5(express@5.3.0):
+  express-rate-limit@8.7.5(express@5.3.0(supports-color@8.1.1))(supports-color@8.1.1):
     dependencies:
       debug: 4.4.3(supports-color@8.1.1)
-      express: 5.3.0
+      express: 5.3.0(supports-color@8.1.1)
       ip-address: 10.7.7
     transitivePeerDependencies:
       - supports-color
 
-  express@5.3.0:
+  express@5.3.0(supports-color@8.1.1):
     dependencies:
       accepts: 2.0.0
-      body-parser: 2.4.0
+      body-parser: 2.4.0(supports-color@8.1.1)
       content-disposition: 2.0.1
       content-type: 2.1.0
       cookie: 0.7.2
@@ -3553,7 +3636,7 @@ snapshots:
       encodeurl: 2.0.3
       escape-html: 1.0.3
       etag: 1.8.1
-      finalhandler: 2.1.1
+      finalhandler: 2.1.1(supports-color@8.1.1)
       fresh: 2.0.0
       http-errors: 2.0.1
       merge-descriptors: 2.0.0
@@ -3564,8 +3647,8 @@ snapshots:
       proxy-addr: 2.0.8
       qs: 6.17.1
       range-parser: 1.3.0
-      router: 2.3.0
-      send: 1.2.1
+      router: 2.3.0(supports-color@8.1.1)
+      send: 1.2.1(supports-color@8.1.1)
       serve-static: 2.2.1
       statuses: 2.0.2
       type-is: 2.1.0
@@ -3620,7 +3703,7 @@ snapshots:
     optionalDependencies:
       picomatch: 4.0.7
 
-  finalhandler@2.1.1:
+  finalhandler@2.1.1(supports-color@8.1.1):
     dependencies:
       debug: 4.4.3(supports-color@8.1.1)
       encodeurl: 2.0.3
@@ -3644,7 +3727,7 @@ snapshots:
 
   flat@5.0.2: {}
 
-  follow-redirects@1.16.3(debug@4.4.3):
+  follow-redirects@1.16.3(debug@4.4.3(supports-color@8.1.1)):
     optionalDependencies:
       debug: 4.4.3(supports-color@8.1.1)
 
@@ -3703,13 +3786,13 @@ snapshots:
 
   graceful-fs@4.2.12: {}
 
-  hardhat@2.29.2(typescript@5.9.3):
+  hardhat@2.29.2(supports-color@8.1.1)(typescript@5.9.3):
     dependencies:
       '@ethereumjs/util': 9.1.0
       '@ethersproject/abi': 5.8.0
       '@nomicfoundation/edr': 0.12.0-next.23
       '@nomicfoundation/solidity-analyzer': 0.1.2
-      '@sentry/node': 5.30.0
+      '@sentry/node': 5.30.0(supports-color@8.1.1)
       adm-zip: 0.6.1
       aggregate-error: 3.1.0
       ansi-escapes: 4.3.2
@@ -3736,7 +3819,7 @@ snapshots:
       raw-body: 2.5.3
       resolve: 1.17.0
       semver: 6.3.2
-      solc: 0.8.26(debug@4.4.3)
+      solc: 0.8.26(debug@4.4.3(supports-color@8.1.1))
       source-map-support: 0.5.21
       stacktrace-parser: 0.1.11
       tinyglobby: 0.2.17
@@ -3781,9 +3864,9 @@ snapshots:
       statuses: 2.0.2
       toidentifier: 1.0.1
 
-  https-proxy-agent@5.0.1:
+  https-proxy-agent@5.0.1(supports-color@8.1.1):
     dependencies:
-      agent-base: 6.0.2
+      agent-base: 6.0.2(supports-color@8.1.1)
       debug: 4.4.3(supports-color@8.1.1)
     transitivePeerDependencies:
       - supports-color
@@ -4253,7 +4336,7 @@ snapshots:
       '@rolldown/binding-win32-arm64-msvc': 1.2.19
       '@rolldown/binding-win32-x64-msvc': 1.2.19
 
-  router@2.3.0:
+  router@2.3.0(supports-color@8.1.1):
     dependencies:
       debug: 4.4.3(supports-color@8.1.1)
       depd: 2.0.0
@@ -4283,7 +4366,7 @@ snapshots:
 
   semver@7.8.6: {}
 
-  send@1.2.1:
+  send@1.2.1(supports-color@8.1.1):
     dependencies:
       debug: 4.4.3(supports-color@8.1.1)
       encodeurl: 2.0.3
@@ -4308,7 +4391,7 @@ snapshots:
       encodeurl: 2.0.3
       escape-html: 1.0.3
       parseurl: 1.3.3
-      send: 1.2.1
+      send: 1.2.1(supports-color@8.1.1)
     transitivePeerDependencies:
       - supports-color
 
@@ -4352,11 +4435,11 @@ snapshots:
 
   signal-exit@4.1.0: {}
 
-  solc@0.8.26(debug@4.4.3):
+  solc@0.8.26(debug@4.4.3(supports-color@8.1.1)):
     dependencies:
       command-exists: 1.2.9
       commander: 8.3.0
-      follow-redirects: 1.16.3(debug@4.4.3)
+      follow-redirects: 1.16.3(debug@4.4.3(supports-color@8.1.1))
       js-sha3: 0.8.0
       memorystream: 0.3.1
       semver: 5.7.3
@@ -4368,7 +4451,7 @@ snapshots:
     dependencies:
       command-exists: 1.2.9
       commander: 8.3.0
-      follow-redirects: 1.16.3(debug@4.4.3)
+      follow-redirects: 1.16.3(debug@4.4.3(supports-color@8.1.1))
       js-sha3: 0.8.0
       memorystream: 0.3.1
       semver: 5.7.3

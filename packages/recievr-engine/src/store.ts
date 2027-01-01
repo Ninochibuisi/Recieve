@@ -15,6 +15,7 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 import type { IdempotencyRecord, WebhookEvent } from "@recievr/core";
 import { needsPerson, type Merchant, type Session } from "./engine.js";
+import type { StoredImage } from "./offers.js";
 
 export type Outbox = {
   id: string;
@@ -43,7 +44,10 @@ export class ConflictError extends Error {
 }
 
 export interface EngineStore {
+  /** Writes the whole record: for a new one. To change one, use updateMerchant, or another change can be lost. */
   putMerchant(m: Merchant): Promise<void>;
+  /** Reads the record as it stands, changes it and saves it, with nothing in between. Returns what was saved. */
+  updateMerchant(id: string, change: (now: Merchant) => Merchant): Promise<Merchant>;
   getMerchant(id: string): Promise<Merchant | null>;
   listMerchants(): Promise<Merchant[]>;
   merchantByKeyId(keyId: string): Promise<Merchant | null>;
@@ -89,6 +93,13 @@ export interface EngineStore {
   logRequest(e: ApiRequestEntry): Promise<void>;
   /** A project's most recent API calls, newest first. */
   requestsFor(merchantId: string, limit: number): Promise<ApiRequestEntry[]>;
+
+  /** Photos and logos on public pages. */
+  putImage(i: StoredImage): Promise<void>;
+  getImage(id: string): Promise<StoredImage | null>;
+  /** A project's pictures, without the pictures themselves. */
+  imagesFor(merchantId: string): Promise<{ id: string; createdAt: Date }[]>;
+  deleteImages(merchantId: string, ids: string[]): Promise<void>;
 }
 
 /** How long the API request log keeps a call. */
@@ -152,6 +163,13 @@ export class MemoryStore implements EngineStore {
     for (const [k, id] of this.keyIndex) if (id === m.id) this.keyIndex.delete(k);
     this.merchants.set(m.id, encode(m));
     this.keyIndex.set(m.apiKey.keyId, m.id);
+  }
+  async updateMerchant(id: string, change: (now: Merchant) => Merchant) {
+    const t = this.merchants.get(id);
+    if (!t) throw new Error("no such merchant");
+    const next = change(decode<Merchant>(t));
+    await this.putMerchant(next);
+    return next;
   }
   async getMerchant(id: string) {
     const t = this.merchants.get(id);
@@ -248,6 +266,20 @@ export class MemoryStore implements EngineStore {
   }
   async requestsFor(merchantId: string, limit: number) {
     return this.requests.filter((x) => x.merchantId === merchantId).reverse().slice(0, limit).map((x) => decode<ApiRequestEntry>(encode(x)));
+  }
+
+  private readonly images = new Map<string, StoredImage>();
+  async putImage(i: StoredImage) {
+    this.images.set(i.id, i);
+  }
+  async getImage(id: string) {
+    return this.images.get(id) ?? null;
+  }
+  async imagesFor(merchantId: string) {
+    return [...this.images.values()].filter((i) => i.merchantId === merchantId).map(({ id, createdAt }) => ({ id, createdAt }));
+  }
+  async deleteImages(merchantId: string, ids: string[]) {
+    for (const id of ids) if (this.images.get(id)?.merchantId === merchantId) this.images.delete(id);
   }
 }
 
@@ -394,6 +426,13 @@ create table if not exists recievr_requests (
 );
 create index if not exists recievr_requests_by_merchant on recievr_requests (merchant_id, at desc, seq desc);
 create index if not exists recievr_requests_at on recievr_requests (at);
+create table if not exists recievr_images (
+  id text primary key,
+  merchant_id text not null references recievr_merchants(id),
+  data bytea not null,
+  created_at timestamptz not null
+);
+create index if not exists recievr_images_by_merchant on recievr_images (merchant_id);
 `;
 
 const affected = (r: { affectedRows?: number; rowCount?: number | null }) => r.affectedRows ?? r.rowCount ?? 0;
@@ -421,6 +460,30 @@ export class SqlStore implements EngineStore {
   async putMerchant(m: Merchant) {
     await this.db.query(`insert into recievr_merchants (id, key_id, data) values ($1, $2, $3::jsonb) on conflict (id) do update set key_id = excluded.key_id, data = excluded.data`, [m.id, m.apiKey.keyId, this.box(m, `merchant:${m.id}:${m.apiKey.keyId}`)]);
   }
+  async updateMerchant(id: string, change: (now: Merchant) => Merchant) {
+    return this.db.transaction(async (tx) => {
+      const row = (await tx.query<{ key_id: string; data: string }>(`select key_id, data::text as data from recievr_merchants where id = $1 for update`, [id])).rows[0];
+      if (!row) throw new Error("no such merchant");
+      const next = change(this.unbox<Merchant>(row.data, `merchant:${id}:${row.key_id}`));
+      await tx.query(`update recievr_merchants set key_id = $2, data = $3::jsonb where id = $1`, [id, next.apiKey.keyId, this.box(next, `merchant:${id}:${next.apiKey.keyId}`)]);
+      return next;
+    });
+  }
+  async putImage(i: StoredImage) {
+    await this.db.query(`insert into recievr_images (id, merchant_id, data, created_at) values ($1, $2, $3, $4)`, [i.id, i.merchantId, Buffer.from(i.data), i.createdAt]);
+  }
+  async getImage(id: string) {
+    const r = (await this.db.query<{ id: string; merchant_id: string; data: Uint8Array; created_at: Date | string }>(`select id, merchant_id, data, created_at from recievr_images where id = $1`, [id])).rows[0];
+    return r ? { id: r.id, merchantId: r.merchant_id, data: r.data, createdAt: new Date(r.created_at) } : null;
+  }
+  async imagesFor(merchantId: string) {
+    const r = await this.db.query<{ id: string; created_at: Date | string }>(`select id, created_at from recievr_images where merchant_id = $1`, [merchantId]);
+    return r.rows.map((x) => ({ id: x.id, createdAt: new Date(x.created_at) }));
+  }
+  async deleteImages(merchantId: string, ids: string[]) {
+    if (ids.length) await this.db.query(`delete from recievr_images where merchant_id = $1 and id = any($2::text[])`, [merchantId, ids]);
+  }
+
   async getMerchant(id: string) {
     const r = await this.db.query<{ key_id: string; data: unknown }>(`select key_id, data::text as data from recievr_merchants where id = $1`, [id]);
     return r.rows[0] ? this.unbox<Merchant>(r.rows[0].data as string, `merchant:${id}:${r.rows[0].key_id}`) : null;

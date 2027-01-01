@@ -6,12 +6,13 @@
   "scripts": {
     "test": "pnpm -r test",
     "typecheck": "pnpm -r --if-present typecheck",
-    "build": "pnpm --filter @recievr/checkout --filter @recievr/admin --filter @recievr/app --filter @recievr/site build",
-    "e2e": "pnpm --filter @recievr/checkout e2e && pnpm --filter @recievr/admin e2e && pnpm --filter @recievr/app e2e && pnpm --filter @recievr/site e2e",
+    "build": "pnpm --filter @recievr/checkout --filter @recievr/admin --filter @recievr/app --filter @recievr/partner --filter @recievr/site build",
+    "e2e": "pnpm --filter @recievr/checkout e2e && pnpm --filter @recievr/admin e2e && pnpm --filter @recievr/app e2e && pnpm --filter @recievr/partner e2e && pnpm --filter @recievr/site e2e",
     "recievr": "pnpm --silent --filter @recievr/api recievr"
   },
   "devDependencies": {
     "@types/node": "^22.19.0",
+    "axe-core": "^4.14.1",
     "tsx": "^4.20.3",
     "typescript": "^5.8.3"
   },

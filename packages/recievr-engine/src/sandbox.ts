@@ -11,6 +11,7 @@ import { randomBytes } from "node:crypto";
 import {
   BoundedMap,
   CHAINS,
+  centsToUnits,
   confirmationsFor,
   findVerified,
   type AddressScreeningPort,
@@ -21,7 +22,7 @@ import {
   type TokenFacts,
   type TokenScreeningPort,
 } from "@recievr/core";
-import { EngineError, type RecievrEngine, type Session } from "./engine.js";
+import { EngineError, payoutAssetOn, type RecievrEngine, type Session } from "./engine.js";
 import { confirmOutgoing } from "./outgoing.js";
 
 /** Deep enough for every network's confirmation rule. */
@@ -33,7 +34,7 @@ export const SANDBOX_FLAGGED_PAYER = "0x976EA74026E726554dB657fA54763abd0C3a0aa9
 /** Where simulated conversions come from: stands in for an exchange pool. */
 const SANDBOX_POOL = "0x14dC79964da2C08b23698B3D3cc7Ca32193d9955";
 
-export const SIMULATED_OUTCOMES = ["paid", "underpaid", "overpaid", "expired", "reorged", "held"] as const;
+export const SIMULATED_OUTCOMES = ["paid", "underpaid", "overpaid", "expired", "reorged", "held", "wrong_network"] as const;
 export type SimulatedOutcome = (typeof SIMULATED_OUTCOMES)[number];
 
 type Leg = Pick<ChainTransfer, "token" | "from" | "to" | "amount">;
@@ -169,6 +170,18 @@ export class SandboxSimulator {
     const q = s.quote;
     if (!q?.depositAddress) throw new EngineError("QUOTE_REFUSED", "this checkout has no address to pay to");
     if (CHAINS[q.token.chain].family !== "evm") throw new EngineError("INVALID_REQUEST", "simulated payments run on EVM networks for now");
+
+    if (outcome === "wrong_network") {
+      // The right address and amount, on another network the project is paid out on.
+      const m = await this.engine.merchant(s.merchantId);
+      const other = (Object.keys(m.networkPayouts ?? {}) as ChainId[]).find((c) => c !== q.token.chain) ?? (m.settlement.chain !== q.token.chain ? m.settlement.chain : undefined);
+      const coin = other && payoutAssetOn(other, q.token.symbol);
+      if (!other || !coin) throw new EngineError("INVALID_REQUEST", "add a payout address on a second network first, then simulate a payment sent there by mistake");
+      const units = centsToUnits(s.amountCents, coin.decimals);
+      const tx = this.chain.record(other, [{ token: coin.address, from: SANDBOX_PAYER, to: q.depositAddress, amount: units }]);
+      await this.engine.ingestDeposit(other, q.depositAddress, { txHash: tx.txHash, logIndex: 0, token: coin.address, amount: units, senders: [SANDBOX_PAYER], succeeded: true, seenAt: this.now(), depth: confirmationsFor(other, s.amountCents), canonical: true });
+      return this.run(apiKey, sessionId);
+    }
 
     const amount = outcome === "underpaid" ? q.payAmount / 2n : outcome === "overpaid" ? (q.payAmount * 11n) / 10n : q.payAmount;
     // A reorg can only happen while a payment is still shallow; at full depth it is final.

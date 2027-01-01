@@ -7,7 +7,8 @@
  * screenshots. Every request sends it in a header; nothing else identifies
  * the session.
  */
-import type { CheckoutApi, Mode, Progress, QuoteView, ReceiptStatus, ReportAnswer, SessionView } from "./api";
+import { currentLang, say, t } from "./i18n";
+import type { CheckoutApi, LocalView, Mode, Progress, QuoteView, ReceiptStatus, ReportAnswer, SessionView } from "./api";
 
 const TOKEN_RE = /^cs_[A-Za-z0-9_-]{43}$/;
 
@@ -32,6 +33,8 @@ export function takeCheckoutToken(): string | null {
 }
 
 class ApiError extends Error {}
+/** Nothing wrong with the checkout: this phone couldn't reach it. Worth trying again. */
+export class NoConnection extends ApiError {}
 
 type WalletTx = { chainId: number; approvals: { token: string; spender: string; amount: string; data: string }[]; to: string; data: string; value: string };
 
@@ -43,9 +46,11 @@ export function httpApi(token: string, base = ""): CheckoutApi {
       credentials: "omit",
       cache: "no-store",
       redirect: "error",
+    }).catch(() => {
+      throw new NoConnection(t("Can't reach us right now. Check your connection and try again."));
     });
     const body = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
-    if (!res.ok) throw new ApiError(body?.error?.message ?? "Something went wrong. Try again.");
+    if (!res.ok) throw new ApiError(body?.error?.message ? say(body.error.message) : t("Something went wrong. Try again."));
     return body as T;
   };
 
@@ -64,15 +69,37 @@ export function httpApi(token: string, base = ""): CheckoutApi {
         }),
       }),
     emailReceipt: async (email, consent) => {
-      const r = await call<{ receipt: ReceiptStatus | null }>("/v1/checkout/receipt", { method: "POST", body: JSON.stringify({ email, consent }) });
-      if (!r.receipt) throw new ApiError("Something went wrong. Try again.");
+      const r = await call<{ receipt: ReceiptStatus | null }>("/v1/checkout/receipt", { method: "POST", body: JSON.stringify({ email, consent, lang: currentLang() }) });
+      if (!r.receipt) throw new ApiError(t("Something went wrong. Try again."));
       return r.receipt;
     },
     setPayer: async (name, country) => {
       await call("/v1/checkout/payer", { method: "POST", body: JSON.stringify({ name, country }) });
     },
+    proof: () => call<{ url: string }>("/v1/checkout/proof", { method: "POST", body: "{}" }),
     feedback: async (rating, comment) => {
       await call("/v1/checkout/feedback", { method: "POST", body: JSON.stringify({ rating, ...(comment ? { comment } : {}) }) });
+    },
+    card: {
+      start: () => call<{ url: string }>("/v1/checkout/card", { method: "POST", body: "{}" }),
+      status: async () => (await call<{ state: "none" | "open" | "paid" }>("/v1/checkout/card")).state,
+      leave: async () => (await call<{ state: "free" | "paid" }>("/v1/checkout/card/leave", { method: "POST", body: "{}" })).state,
+      finished: async () => {
+        const { progress: p } = await call<{ progress: Progress }>("/v1/checkout/status");
+        return p.step === "completed" ? { paidAt: p.paidAt } : null;
+      },
+    },
+    local: {
+      price: async (country) => (await call<{ price: { currency: string; amount: string } | null }>(`/v1/checkout/local/price?country=${country}`)).price,
+      person: async () => (await call<{ person: "needed" | "waiting" | "no" | "yes" }>("/v1/checkout/local/person")).person,
+      prove: () => call<{ url: string }>("/v1/checkout/local/person", { method: "POST", body: "{}" }),
+      start: (country, agreed) => call<LocalView>("/v1/checkout/local", { method: "POST", body: JSON.stringify({ country, agreed }) }),
+      status: () => call<LocalView>("/v1/checkout/local"),
+      sent: () => call<LocalView>("/v1/checkout/local/sent", { method: "POST", body: "{}" }),
+      finished: async () => {
+        const { progress: p } = await call<{ progress: Progress }>("/v1/checkout/status");
+        return p.step === "completed" ? { txHash: p.txHash, paidAt: p.paidAt } : null;
+      },
     },
     quote: (optionId: string, mode: Mode) => call<QuoteView>("/v1/checkout/quote", { method: "POST", body: JSON.stringify({ option_id: optionId, mode }) }),
     async payFromWallet(_quoteId, wallet, onStage) {
@@ -80,7 +107,7 @@ export function httpApi(token: string, base = ""): CheckoutApi {
       const tx = await call<WalletTx>("/v1/checkout/pay-tx", { method: "POST", body: "{}" });
       const hex = (n: string) => "0x" + BigInt(n).toString(16);
       const chainId = (await wallet.provider.request({ method: "eth_chainId" })) as string;
-      if (BigInt(chainId) !== BigInt(tx.chainId)) throw Object.assign(new Error("Switch your wallet to the right network and try again."), { code: -1 });
+      if (BigInt(chainId) !== BigInt(tx.chainId)) throw Object.assign(new Error(t("Switch your wallet to the right network and try again.")), { code: -1 });
       if (tx.approvals.length) onStage("approving");
       for (const a of tx.approvals) {
         // Approve exactly this payment's amount, and only for the payment contract.
@@ -116,7 +143,7 @@ export function httpApi(token: string, base = ""): CheckoutApi {
       };
     },
     async checkToken() {
-      return { ok: false as const, message: "Only listed tokens can be used right now." };
+      return { ok: false as const, message: t("Only listed tokens can be used right now.") };
     },
   };
 }

@@ -31,7 +31,9 @@ That contract is not deployed yet. It must have an external audit first, because
 
 ## Paying on one chain, settling on another
 
-A swap stays on one chain. If a customer pays on Base and you settle on Arbitrum:
+A swap stays on one chain, so today you are paid on the network the customer paid on, at the payout address you set
+there (`docs/recievr-networks.md` 2.1), and a network without one isn't offered. Settling on another network than the one
+paid on is a design, not built. If a customer paid on Base and you settled on Arbitrum:
 
 - the checkout prices it from the oracles with a cross-chain margin (shown to the customer as part of the price);
 - the payment is converted on Base to USDC, then moved to Arbitrum by the signer from treasury: either through a native bridge (slow, cheapest) or by paying from an Arbitrum float and rebalancing in batches (fast).

@@ -11,6 +11,8 @@
  * set by another component. State lives in memory here; the API service
  * swaps in a database behind the same shape.
  */
+import { mergeMerchant } from "./merge.js";
+import { checkDelivery, checkPage, checkProfile, cleanJpeg, IMAGE_ID, IMAGE_LIMITS, type Delivery, type SalePage, type ShopProfile } from "./offers.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   CHAINS,
@@ -49,6 +51,8 @@ import {
   parseApiKey,
   parseRestrictedKey,
   settlementUnlocksAt,
+  RECEIVING_CHAINS,
+  SETTLEMENT_ASSETS,
   SETTLEMENT_LOCK_MS,
   verifyRestrictedKey,
   issueRestrictedKey,
@@ -57,6 +61,7 @@ import {
   paymentUri,
   planForward,
   canForwardTo,
+  needsTestTransfer,
   rejectionMessage,
   requestFingerprint,
   requiredSettlement,
@@ -100,7 +105,7 @@ import {
   isSignerPending,
 } from "@recievr/core";
 import { ConflictError, MemoryStore, encode, type EngineStore, type Outbox, type ApiRequestEntry } from "./store.js";
-import { RECEIPT_CONSENT_VERSION, RECEIPT_LIMITS, maskEmail, type ReceiptMail, type ReceiptPort, type SessionReceipt } from "./receipts.js";
+import { RECEIPT_CONSENT_VERSION, RECEIPT_LIMITS, maskEmail, type ConsentLanguage, type ReceiptMail, type ReceiptPort, type SessionReceipt } from "./receipts.js";
 import { REPORT_LIMITS, cleanText, isEmail, isTxId, normalizeTx, reportAnswer, type Feedback, type LookedUp, type Report, type ReportCategory, type ReportOutcome } from "./reports.js";
 
 /* ------------------------------------------------------------------ */
@@ -179,8 +184,17 @@ export type EnginePorts = {
    * the nodes can't be reached.
    */
   txLookup?: (chain: ChainId, txHash: string) => Promise<LookedUp[] | null>;
+  /**
+   * Is this address a wallet that already exists on `chain`? For networks whose addresses have no typo check
+   * (Solana): without it, or when it says no, nothing is ever paid to the address.
+   */
+  walletExists?: (chain: ChainId, address: string) => Promise<boolean>;
   /** Emailed receipts. Without it the checkout doesn't offer them. See receipts.ts. */
   receipts?: ReceiptPort;
+  /** Is a local payment open, or already paid, for this checkout? While it is, nothing else may be paid and it can't run out. */
+  localHeld?: (sessionId: string) => Promise<boolean>;
+  /** Could a card payment for this checkout still go through? While it could, the same holds. Without it, no cards. */
+  cardHeld?: (sessionId: string) => Promise<boolean>;
 };
 
 export type EngineConfig = {
@@ -203,6 +217,8 @@ export type EngineConfig = {
   checkoutBase: string;
   /** Deployed router contract per chain (wallet mode). */
   routers: Partial<Record<ChainId, string>>;
+  /** The local-payments contract and the one dollar coin it pays in. Unset: paying with local money doesn't exist. */
+  local?: { chain: ChainId; address: string; token: string };
   /** Recievr hot wallet per chain (deposit mode sweeps and forwards). */
   hotWallets: Partial<Record<ChainId, string>>;
   feeBps: number;
@@ -274,9 +290,17 @@ export type EngineConfig = {
    * so a server that forgets to say gives out no addresses rather than ones it can't see.
    */
   depositChains: readonly ChainId[];
+  /**
+   * Whether the signer can move value between networks (a float on each, say). Today's can't: a swap stays on one
+   * chain. So this is off, and a network is offered only where the business has a payout address on it.
+   */
+  crossNetworkPayouts: boolean;
   /** Networks whose native-coin deposits are watched too. Empty (the default): a native coin is never quoted to an address. */
   nativeDepositChains: readonly ChainId[];
 };
+
+/** Only what a deposit record holds, from a transfer our own lookup read. */
+const transferOf = (t: DepositTransfer): DepositTransfer => ({ txHash: t.txHash, logIndex: t.logIndex, token: t.token, amount: t.amount, senders: t.senders, depth: t.depth, canonical: t.canonical, succeeded: t.succeeded, seenAt: t.seenAt });
 
 /** Whole dollars for messages: 500000 cents reads "$5,000". */
 const dollars = (cents: number) => `$${(cents / 100).toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
@@ -288,6 +312,7 @@ export const DEFAULT_CONFIG: Omit<EngineConfig, "pepper" | "checkoutBase" | "rou
   referralMonths: 12,
   depositChains: [],
   nativeDepositChains: [],
+  crossNetworkPayouts: false,
   slippageBps: 50,
   stableSwapToleranceBps: 30,
   payerDetailsCents: 100_000,
@@ -313,7 +338,7 @@ export const DEFAULT_CONFIG: Omit<EngineConfig, "pepper" | "checkoutBase" | "rou
 /* ------------------------------------------------------------------ */
 
 /** What the project is for. It picks the dashboard's setup steps and code samples; it changes no money rule. */
-export const USE_CASES = ["store", "invoices", "subscriptions", "donations", "platform", "custom"] as const;
+export const USE_CASES = ["sales", "store", "invoices", "subscriptions", "donations", "platform", "custom"] as const;
 export type UseCase = (typeof USE_CASES)[number];
 
 /** What one test delivery to a project's webhook address did. */
@@ -322,8 +347,9 @@ export type WebhookTestResult = { delivered: boolean; status: number; error: str
 export type Merchant = {
   id: string;
   name: string;
-  /** Shown to customers on the checkout so they can see who they are paying. */
+  /** Shown to customers on the checkout so they can see who they are paying. Empty for a business without a website. */
   domain: string;
+  /** Empty for a business without a server of its own: nothing is sent. */
   webhookUrl: string;
   /** Newest first. Deliveries are signed with the first, and also with the second for a day after a change. */
   webhookSecrets: string[];
@@ -365,8 +391,17 @@ export type Merchant = {
    * after it's set, like the main payout address, and refused if it looks like one the business already uses.
    */
   coinPayouts?: Partial<Record<ChainId, SettlementAddress>>;
+  /**
+   * Where payments on another EVM network are paid out, on that network, in a dollar coin. Each address has the
+   * same checks and 24-hour hold as the main one. A network without one isn't offered to customers.
+   */
+  networkPayouts?: Partial<Record<ChainId, SettlementAddress>>;
+  /** Read-only income records shared with a lender, landlord or accountant. */
+  incomeShares?: IncomeShare[];
   /** Billing plans: an invoice emailed to one customer every week or month. */
   plans?: BillingPlan[];
+  /** The logo, a few words and social accounts shown on sale pages. */
+  profile?: ShopProfile;
 };
 
 export type PaymentLink = {
@@ -395,9 +430,44 @@ export type PaymentLink = {
   createdAt: Date;
   /** How many checkouts the link has made. */
   opened: number;
+  /** An invoice that reminds its customer by email until it's paid. */
+  bill?: InvoiceBill;
   /** An invoice's current checkout, so a second visit reopens it. Stored sealed with the project, never shown. */
   open?: { sessionId: string; token: string };
+  /** An invoice paid in parts, in order: a deposit, then the rest. Only the last part asked for can be paid. */
+  parts?: InvoicePart[];
+  /** Where later parts are sent. Removed once the last one is asked for. */
+  partsTo?: string;
+  /** Opens on a sale page with photos first, instead of straight on the checkout. */
+  page?: SalePage;
 };
+/** `askedAt` is set when the business asks for it. `state` is worked out from its checkouts each time it's read. */
+export type InvoicePart = { label: string; amountCents: number; askedAt?: Date; /** Its checkouts. Sealed, never shown. */ tried?: string[]; state?: "later" | "due" | "paying" | "paid" };
+/**
+ * Who an invoice reminds, and when it's due. The address is removed as soon as reminding is over: paid, stopped, or
+ * the last reminder sent.
+ */
+export type InvoiceBill = { to?: string; dueAt: Date; sent: number[]; ended?: "paid" | "customer" | "business" | "done" };
+/** Days from the due date that a reminder goes out: before, on the day, then further apart. */
+export const REMINDER_DAYS = [-3, 0, 3, 7, 14] as const;
+/** A link to a business's own income through Recievr: monthly totals, never a customer or an order. */
+export type IncomeShare = { id: string; label: string; months: number; createdAt: Date; expiresAt: Date; secret: string };
+export type IncomeRecord = {
+  merchantName: string;
+  merchantDomain: string;
+  /** Newest first, months without a payment included, so a gap can't be hidden. The first is the month so far. */
+  months: { month: string; payments: number; receivedCents: number; refundedCents: number }[];
+  receivedCents: number;
+  refundedCents: number;
+  payments: number;
+  /** How many different wallets paid, and the largest one's share: a business paying itself shows here. */
+  payers: number;
+  topPayerBps: number;
+  checkedAt: Date;
+  expiresAt: Date;
+  testMode: boolean;
+};
+export const INCOME_LIMITS = { shares: 10, months: [3, 6, 12] as readonly number[], maxDays: 90, payments: 10_000 };
 export type LinkItem = { label: string; quantity: number; unitCents: number };
 
 /** One invoice a plan sent. */
@@ -451,6 +521,32 @@ export type LinkInput = {
   items?: LinkItem[];
   expiresAt?: Date;
   maxPayments?: number;
+  /** An invoice only: remind this customer by email around the due date until it's paid. */
+  bill?: { to: string; dueAt: Date };
+  /** An invoice only: paid in these parts, which add up to its total. The first is due now, the rest when asked for. */
+  parts?: { label: string; amountCents: number }[];
+  /** Where to send the later parts. */
+  partsTo?: string;
+  /** A reusable link only: show this before the checkout. */
+  page?: { description?: string; photos?: string[]; delivery?: boolean };
+};
+/** One reminder to email. `amountCents` and `reference` are of the part that's due, for an invoice in parts. */
+export type Reminder = { merchant: Merchant; link: PaymentLink; to: string; dueAt: Date; day: number; amountCents: number; reference: string };
+/** What anyone holding a proof link may see about a payment, read afresh each time it's opened. */
+export type PaymentProof = {
+  state: "paid" | "refunded" | "part_refunded" | "checking" | "not_paid";
+  merchantName: string;
+  merchantDomain: string;
+  reference: string;
+  amountCents: number;
+  refundedCents: number;
+  paidAt?: Date;
+  paidWith?: ReceiptMail["paidWith"];
+  byCard?: true;
+  txHash?: string;
+  chain?: ChainId;
+  checkedAt: Date;
+  testMode: boolean;
 };
 
 const MIN_CENTS = 100;
@@ -462,7 +558,9 @@ const TILL_LIMIT = { burst: 30, perSecond: 30 / 600 };
 /** Stands in for the sender of a payment the watcher couldn't trace, so screening holds it. */
 const UNKNOWN_SENDER = "sender-unknown";
 
-export const LINK_LIMITS = { perProject: 100, kept: 500, items: 20, maxPayments: 500, perLink: { burst: 30, perSecond: 30 / 3600 }, perVisitor: { burst: 10, perSecond: 10 / 3600 } };
+/** Pictures added: a batch at once, then one every 30 seconds. */
+const IMAGE_LIMIT = { burst: 30, perSecond: 1 / 30 };
+export const LINK_LIMITS = { parts: 6, perProject: 100, kept: 500, items: 20, maxPayments: 500, perLink: { burst: 30, perSecond: 30 / 3600 }, perVisitor: { burst: 10, perSecond: 10 / 3600 } };
 const cleanLabel = (x: unknown) => (typeof x === "string" ? x.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) : "");
 
 /**
@@ -484,10 +582,12 @@ export function withFee(baseCents: number, feeBps: number, minCents: number): nu
 export const CHECKOUT_MINUTES = { min: 15, max: 1440 };
 
 export type BusinessLimits = { perCheckoutCents?: number; monthlyCents?: number; group: string[] };
+/** A dollar or more in a dollar coin, or any other listed coin: enough for a person to look at. */
+const worthLooking = (t: Token, amount: bigint) => t.class !== "usd-stable" || amount >= centsToUnits(MIN_CENTS, t.decimals);
 const MONTH_MS = 30 * 86_400_000;
 
 export type SessionQuote = {
-  mode: PaymentMode;
+  mode: PaymentMode | "local";
   token: Token;
   payAmount: bigint;
   minOut: bigint;
@@ -529,6 +629,15 @@ export type Session = {
   ref: string;
   /** Where this payment settles: the merchant's fixed address, or a fresh one from its xpub. */
   payTo?: string;
+  /**
+   * Set while the customer pays on another network than the business's main one: the payout address there, fixed
+   * when the network was picked, and the main terms to go back to if they pick another.
+   */
+  away?: { payout: SettlementAddress; home: { token: Token; payTo?: string } };
+  /** The secret in this payment's proof link, once someone asked for one. */
+  proof?: string;
+  /** Paid on another network than the one shown, and matched anyway: the network that was asked for. */
+  movedFrom?: ChainId;
   /** The company wallet this payment is converted into and paid out from. */
   vault?: number;
   /** Paid through a one-time forwarder straight to the merchant; Recievr never holds it. */
@@ -538,13 +647,23 @@ export type Session = {
   /** Index of the deposit address under the deposit key, so the signer can derive its key to move the payment. */
   depositIndex?: number;
   quote?: SessionQuote;
+  /**
+   * Paying with local money: the contract and business address fixed when it began, because a disputed payment can
+   * finish days later. `until` covers the moment before an order exists; from then on the order itself is asked.
+   */
+  local?: { contract: string; merchant: string; until: Date };
+  /**
+   * Paying by card, in the business's own account with a card provider: the money never passes through Recievr, so
+   * there is no fee and nothing to send on. `until` covers the moment before the provider's page exists.
+   */
+  card?: { until: Date; paid?: CardPaid };
   deposits: DepositTransfer[];
   routerEvents: RouterPaidEvent[];
   payment?: { txHash: string; chain: ChainId };
   progress?: { have: number; need: number };
   /** Confirmed value received so far, for short payments. */
   receivedCents?: number;
-  conversion?: { hashes: string[]; attempts: number; amountIn: bigint; realizedOut?: bigint; minOut?: bigint };
+  conversion?: { hashes: string[]; attempts: number; amountIn: bigint; realizedOut?: bigint; minOut?: bigint; askedAt?: Date };
   forward?: {
     plan?: ForwardPlan;
     hashes: string[];
@@ -567,12 +686,16 @@ export type Session = {
   receipt?: SessionReceipt;
   /** Who paid, for payments at or above `payerDetailsCents`. Kept with the payment record. */
   payer?: { name: string; country: string; at: string };
+  /** Where the buyer wants it sent, for a sale page that asks. */
+  delivery?: Delivery;
   /** The business's own customer, as it sent it when making the checkout. */
   customer?: SessionCustomer;
   /** Refunds the business sends from its own wallet. Recievr records them and checks each on the network. */
   refunds?: Refund[];
 };
 
+/** A card payment can be refunded by the business or taken back by the buyer's bank, so this changes after the sale. */
+export type CardPaid = { id: string; provider: string; amountCents: number; refundedCents: number; disputed: boolean; paidAt: Date };
 export type SessionCustomer = { id?: string; email?: string; name?: string };
 
 export type Refund = {
@@ -599,13 +722,36 @@ export type Refund = {
 
 /** A refund link: the customer gives their own address, so the business never types it. */
 export const REFUND_ASK = { days: 30, perLink: { burst: 10, perSecond: 10 / 3600 } } as const;
-const REFUND_TOKEN = /^(sess_[A-Za-z0-9_-]{6,58})\.(rfd_[A-Za-z0-9_-]{6,58})\.([A-Za-z0-9_-]{32})$/;
+const REFUND_TOKEN = /^(sess_[A-Za-z0-9_-]{6,58})\.(rfdt?_[A-Za-z0-9_-]{6,58})\.([A-Za-z0-9_-]{32})$/;
 export const refundToken = (sessionId: string, r: Pick<Refund, "id" | "ask">) => (r.ask ? `${sessionId}.${r.id}.${r.ask.secret}` : null);
 
 /** A report a person still has to look at. */
 export const needsPerson = (s: Pick<Session, "reports">) => (s.reports ?? []).some((r) => r.escalated && !r.resolved);
+const PROOF_TOKEN = /^(sess_[A-Za-z0-9_-]{6,58})\.prft?_([A-Za-z0-9_-]{32})$/;
+const INCOME_TOKEN = /^(mer_[A-Za-z0-9_-]{6,58})\.(inct?_[A-Za-z0-9_-]{6,58})\.([A-Za-z0-9_-]{32})$/;
+const INCOME_RATE = { burst: 20, perSecond: 20 / 3600 };
+const PROOF_LIMIT = { burst: 30, perSecond: 30 / 600 };
+const DAY_MS = 86_400_000;
+/** Reminding is over: the address goes with it. */
+const endBill = ({ to: _to, ...bill }: InvoiceBill, ended: NonNullable<InvoiceBill["ended"]>): InvoiceBill => ({ ...bill, ended });
+/** The part of an invoice that's due: the last one asked for. */
+const partDue = (l: Pick<PaymentLink, "parts">) => Math.max(0, (l.parts ?? []).filter((p) => p.askedAt).length - 1);
+/** A part's own reference, so a deposit and a balance are never mistaken for each other. */
+export const partReference = (l: Pick<PaymentLink, "parts" | "reference">, i = partDue(l)) => (l.parts ? `${l.reference} part ${i + 1} of ${l.parts.length}` : l.reference);
+/** How long a direct payout may go unseen before the signer is asked again. A Solana transaction expires in about a minute. */
+const DIRECT_RETRY_MS = 5 * 60_000;
 const DONE_STATES = new Set(["paid", "converting", "forwarding", "settled"]);
 
+
+/** Networks paid out straight from the checkout's own address by the signer (payDirect), in the coin that arrived. */
+export const paysDirect = (chain: ChainId): boolean => CHAINS[chain]?.family === "solana";
+
+/** The dollar coin paid out on an EVM network: the business's own coin where it exists there, or the other one. */
+export function payoutAssetOn(chain: ChainId, symbol: string): Token | null {
+  if (!RECEIVING_CHAINS.includes(chain) && !paysDirect(chain)) return null;
+  const there = SETTLEMENT_ASSETS.filter((t) => t.chain === chain);
+  return there.find((t) => t.symbol === symbol) ?? there[0] ?? null;
+}
 
 /** Short payments within this many cents still count as paid: the smaller of a flat amount and a share of the price. */
 export function toleranceFor(amountCents: number, cfg: Pick<EngineConfig, "toleranceCents" | "toleranceBps">): number {
@@ -626,7 +772,7 @@ export class EngineError extends Error {
 /** What the hosted checkout may see. No merchant secrets, no other sessions. */
 export type CheckoutView = {
   id: string;
-  merchant: { name: string; domain: string; networks?: ChainId[]; color?: string };
+  merchant: { name: string; domain: string; networks?: ChainId[]; /** Networks where only one coin is taken, and which. */ onlyCoin?: Partial<Record<ChainId, string>>; color?: string; logo?: string };
   /** Link to Recievr's site carrying this project's referral code, when the server has a public site. */
   poweredBy?: string;
   /** Show the invitation line on the receipt, after the payment is done. Only with poweredBy. */
@@ -638,9 +784,15 @@ export type CheckoutView = {
   settlement: { symbol: string; chain: ChainId };
   state: SessionState;
   expiresAt: string;
-  quote?: { mode: PaymentMode; chain: ChainId; token: string; symbol: string; decimals: number; payAmount: string; expiresAt: string; depositAddress?: string; uri?: string | null; addressExpiresAt?: string };
+  /** When the payment was confirmed, not when anyone looked. */
+  paidAt?: string;
+  quote?: { mode: PaymentMode | "local"; chain: ChainId; token: string; symbol: string; decimals: number; payAmount: string; expiresAt: string; depositAddress?: string; uri?: string | null; addressExpiresAt?: string };
   progress?: { have: number; need: number; etaSeconds: number };
   payment?: { txHash: string; chain: ChainId };
+  /** Paid by card. */
+  card?: true;
+  /** The customer sent it on another network than the one shown, and it was matched: the network they were asked to use. */
+  movedFrom?: ChainId;
   /** Set while the session is short: what has arrived and what is still missing. */
   short?: { receivedCents: number; missingCents: number };
   /** This server can email a receipt. */
@@ -693,14 +845,17 @@ export class RecievrEngine {
 
   /* ---------- merchants ---------- */
 
-  async registerMerchant(input: { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; settlement: { chain: ChainId; symbol: string; address: string }; settlementXpub?: string; singleAddress?: boolean; referralCode?: string; useCase?: UseCase }): Promise<{
+  async registerMerchant(input: { name: string; /** Leave out, with the webhook and origins, for a business without a website. */ domain?: string; webhookUrl?: string; allowedOrigins: string[]; settlement: { chain: ChainId; symbol: string; address: string }; settlementXpub?: string; singleAddress?: boolean; referralCode?: string; useCase?: UseCase }): Promise<{
     merchant: Merchant;
     apiKey: string;
     webhookSecret: string;
   }> {
     const now = this.ports.clock.now();
-    const hook = checkWebhookUrl(input.webhookUrl, !this.cfg.livemode);
-    if (!hook.ok) throw new EngineError("INVALID_REQUEST", `webhook URL ${hook.reason}`);
+    const domain = (input.domain ?? "").trim().toLowerCase();
+    if (!domain && input.allowedOrigins.length) throw new EngineError("INVALID_REQUEST", "allowed origins need a website");
+    if (domain && !input.webhookUrl) throw new EngineError("INVALID_REQUEST", "give a webhook URL");
+    const hook = input.webhookUrl ? checkWebhookUrl(input.webhookUrl, !this.cfg.livemode) : null;
+    if (hook && !hook.ok) throw new EngineError("INVALID_REQUEST", `webhook URL ${hook.reason}`);
     const origins = input.allowedOrigins.map((o) => normalizeOrigin(o, !this.cfg.livemode));
     if (origins.some((o) => o === null)) throw new EngineError("INVALID_REQUEST", "allowed origins must be exact https origins");
     const asset = settlementAsset(input.settlement.chain, input.settlement.symbol);
@@ -726,11 +881,11 @@ export class RecievrEngine {
     const merchant: Merchant = {
       id: this.ports.random.id("mer"),
       name: input.name.trim().slice(0, 80),
-      domain: input.domain.trim().toLowerCase(),
-      webhookUrl: hook.url.toString(),
+      domain,
+      webhookUrl: hook?.url.toString() ?? "",
       webhookSecrets: [secret],
       allowedOrigins: origins as string[],
-      settlement: { chain: asset.chain, token: asset.address, address: normalizeAddress(asset.chain, input.settlement.address), confirmedAt: this.confirmedAt(now) },
+      settlement: { chain: asset.chain, token: asset.address, address: normalizeAddress(asset.chain, input.settlement.address), confirmedAt: this.confirmedAt(now), ...(await this.seenOnNetwork(asset.chain, input.settlement.address)) },
       apiKey: { keyId: key.keyId, hash: key.hash, revokedAt: null },
       createdAt: now,
     };
@@ -778,7 +933,7 @@ export class RecievrEngine {
       const joined = r.createdAt ?? null;
       const until = joined ? new Date(joined.getTime()) : null;
       until?.setUTCMonth(until.getUTCMonth() + this.cfg.referralMonths);
-      const settled = (await this.store.sessionsFor(r.id, 10_000)).filter((s) => s.state === "settled" && (!until || s.createdAt < until));
+      const settled = (await this.store.sessionsFor(r.id, 10_000)).filter((s) => s.state === "settled" && !s.card?.paid && (!until || s.createdAt < until));
       const settledCents = settled.reduce((a, s) => a + s.amountCents, 0);
       const fees = settled.reduce((a, s) => a + feeCents(s.amountCents, this.cfg.feeBps, this.cfg.feeMinCents), 0);
       projects.push({ id: r.id, name: r.name, joined: joined?.toISOString() ?? null, settledCents, feeCents: fees, earnedCents: Math.floor((fees * this.cfg.referralShareBps) / 10_000) });
@@ -796,7 +951,7 @@ export class RecievrEngine {
     const m = await this.store.getMerchant(merchantId);
     if (!m) throw new EngineError("NOT_FOUND", "no such project");
     const key = issueApiKey("secret", this.cfg.livemode ? "live" : "test", this.cfg.pepper);
-    await this.store.putMerchant({ ...m, apiKey: { keyId: key.keyId, hash: key.hash, revokedAt: null } });
+    await this.save(m, { ...m, apiKey: { keyId: key.keyId, hash: key.hash, revokedAt: null } });
     return key.plaintext;
   }
 
@@ -821,7 +976,7 @@ export class RecievrEngine {
     if (live.length >= 20) throw new EngineError("INVALID_REQUEST", "a project can have at most 20 restricted keys; revoke one first");
     const issued = issueRestrictedKey(m.id, this.cfg.livemode ? "live" : "test", this.cfg.pepper);
     const now = this.ports.clock.now();
-    await this.store.putMerchant({ ...m, restrictedKeys: [...(m.restrictedKeys ?? []), { keyId: issued.keyId, hash: issued.hash, label, scopes, createdAt: now, revokedAt: null }] });
+    await this.save(m, { ...m, restrictedKeys: [...(m.restrictedKeys ?? []), { keyId: issued.keyId, hash: issued.hash, label, scopes, createdAt: now, revokedAt: null }] });
     await this.notify(m, "project.api_key_created", { key_id: issued.keyId, label, scopes });
     return { key: issued.plaintext, key_id: issued.keyId, scopes };
   }
@@ -832,7 +987,7 @@ export class RecievrEngine {
     if (!k) throw new EngineError("NOT_FOUND", "no such key");
     if (k.revokedAt) return;
     const now = this.ports.clock.now();
-    await this.store.putMerchant({ ...m, restrictedKeys: (m.restrictedKeys ?? []).map((x) => (x.keyId === keyId ? { ...x, revokedAt: now } : x)) });
+    await this.save(m, { ...m, restrictedKeys: (m.restrictedKeys ?? []).map((x) => (x.keyId === keyId ? { ...x, revokedAt: now } : x)) });
     await this.notify(m, "project.api_key_revoked", { key_id: keyId, label: k.label });
   }
 
@@ -876,7 +1031,7 @@ export class RecievrEngine {
   async rotateWebhookSecret(merchantId: string): Promise<string> {
     const m = await this.merchant(merchantId);
     const secret = newWebhookSecret();
-    await this.store.putMerchant({ ...m, webhookSecrets: [secret, ...m.webhookSecrets].slice(0, 2), webhookSecretChangedAt: this.ports.clock.now() });
+    await this.save(m, { ...m, webhookSecrets: [secret, ...m.webhookSecrets].slice(0, 2), webhookSecretChangedAt: this.ports.clock.now() });
     return secret;
   }
 
@@ -889,7 +1044,7 @@ export class RecievrEngine {
     const next: Merchant = { ...m };
     if (picked.length === SUBSCRIBABLE_EVENTS.length) delete next.webhookEvents;
     else next.webhookEvents = SUBSCRIBABLE_EVENTS.filter((t) => picked.includes(t));
-    await this.store.putMerchant(next);
+    await this.save(m, next);
     return next;
   }
 
@@ -915,7 +1070,7 @@ export class RecievrEngine {
     const next: Merchant = { ...m };
     if (paused) next.pausedAt = this.ports.clock.now();
     else delete next.pausedAt;
-    await this.store.putMerchant(next);
+    await this.save(m, next);
     return next;
   }
 
@@ -961,7 +1116,7 @@ export class RecievrEngine {
       if (origins.length === 0 || origins.some((o) => o === null)) throw new EngineError("INVALID_REQUEST", "allowed origins must be exact https origins");
       next.allowedOrigins = origins as string[];
     }
-    await this.store.putMerchant(next);
+    await this.save(m, next);
     return next;
   }
 
@@ -974,10 +1129,17 @@ export class RecievrEngine {
     const m = await this.merchant(merchantId);
     const issues = reviewSettlementChange(m.settlement, m.settlement.chain, address, []);
     if (issues.includes("invalid")) throw new EngineError("INVALID_REQUEST", "that address isn't valid on this network");
-    if (issues.includes("same_as_current")) throw new EngineError("INVALID_REQUEST", "that's already the settlement address");
+    // Saving the same Solana address again is how one set before this server could check it gets checked.
+    const unchecked = needsTestTransfer(m.settlement);
+    if (issues.includes("same_as_current") && !unchecked) throw new EngineError("INVALID_REQUEST", "that's already the settlement address");
     if (issues.includes("lookalike_of_known")) throw new EngineError("INVALID_REQUEST", "that address looks like the current one but isn't; this is how address poisoning works, so it's refused");
+    const seen = paysDirect(m.settlement.chain) && this.payoutNetworks().includes(m.settlement.chain);
+    if (seen) await this.mustBeWallet(m.settlement.chain, address);
     const next: Merchant = { ...m, settlement: { ...m.settlement, address: normalizeAddress(m.settlement.chain, address), confirmedAt: this.confirmedAt(this.ports.clock.now()) } };
-    await this.store.putMerchant(next);
+    delete next.settlement.walletSeen;
+    delete next.settlement.testTransferConfirmed;
+    if (seen) next.settlement.walletSeen = true;
+    await this.save(m, next);
     // Told at once, before any money can reach the new address: if this wasn't them, they have a day to act.
     await this.notify(next, "project.payout_address_changed", { chain: next.settlement.chain, previous_address: m.settlement.address, new_address: next.settlement.address, usable_from: settlementUnlocksAt(next.settlement).toISOString() });
     return next;
@@ -995,7 +1157,8 @@ export class RecievrEngine {
   }
 
   /** Recievr's fee on a checkout, the same rule the payout uses. */
-  feeOf(s: Pick<Session, "amountCents">): number {
+  feeOf(s: Pick<Session, "amountCents" | "card">): number {
+    if (s.card?.paid) return 0;
     return feeCents(s.amountCents, this.cfg.feeBps, this.cfg.feeMinCents);
   }
 
@@ -1011,7 +1174,8 @@ export class RecievrEngine {
     let made: Refund | null = null;
     await this.mutate(s0.id, (s) => {
       if (s.state !== "settled") throw new EngineError("INVALID_REQUEST", "only a paid payment can be refunded");
-      const left = s.amountCents - refundedCents(s, true);
+      if (s.card?.paid) throw new EngineError("INVALID_REQUEST", "refund a card payment in your card account; it shows here by itself");
+      const left = refundableCents(s);
       if (!Number.isSafeInteger(input.amountCents) || input.amountCents < 1 || input.amountCents > left) throw new EngineError("INVALID_REQUEST", `refund from $0.01 up to the $${(left / 100).toFixed(2)} not yet refunded`);
       const tok = s.settlementToken;
       // No address: the customer is asked for it through a refund link, so nobody types it for them.
@@ -1019,7 +1183,8 @@ export class RecievrEngine {
       if (to && !isValidAddress(tok.chain, to)) throw new EngineError("INVALID_REQUEST", `that isn't a ${CHAINS[tok.chain].name} address`);
       if ((s.refunds ?? []).filter((r) => r.status === "waiting" || r.status === "asking").length >= 5) throw new EngineError("INVALID_REQUEST", "finish or cancel the refunds already waiting first");
       const now = this.ports.clock.now();
-      const base = { id: this.ports.random.id("rfd"), amountCents: input.amountCents, chain: tok.chain, token: tok.address, symbol: tok.symbol, units: centsToUnits(input.amountCents, tok.decimals), createdAt: now };
+      // A test refund says so in its id, so the gateway sends its link to the sandbox.
+      const base = { id: this.ports.random.id(this.cfg.livemode ? "rfd" : "rfdt"), amountCents: input.amountCents, chain: tok.chain, token: tok.address, symbol: tok.symbol, units: centsToUnits(input.amountCents, tok.decimals), createdAt: now };
       made = to
         ? { ...base, to: normalizeKey(tok.chain, to), status: "waiting" }
         : { ...base, to: "", status: "asking", ask: { secret: randomBytes(24).toString("base64url"), expiresAt: new Date(now.getTime() + REFUND_ASK.days * 86_400_000) } };
@@ -1175,6 +1340,14 @@ export class RecievrEngine {
     if (!r.allowed) throw new EngineError("RATE_LIMITED", "too many requests", r.retryAfterMs);
   }
 
+  /** Saves what changed between `before` and `after`, and nothing else, onto the record as it stands. */
+  private save(before: Merchant, after: Merchant, check?: (now: Merchant) => void): Promise<Merchant> {
+    return this.store.updateMerchant(before.id, (now) => {
+      check?.(now);
+      return mergeMerchant(now, before, after);
+    });
+  }
+
   /* ---------- sessions ---------- */
 
   /** The launch limits (see EngineConfig). Counted from the project's own checkouts, so every server agrees. */
@@ -1253,7 +1426,7 @@ export class RecievrEngine {
       const next: Merchant = { ...m };
       if (limits) next.limits = { ...(limits.perCheckoutCents !== undefined ? { perCheckoutCents: limits.perCheckoutCents } : {}), ...(limits.monthlyCents !== undefined ? { monthlyCents: limits.monthlyCents } : {}), group };
       else delete next.limits;
-      await this.store.putMerchant(next);
+      await this.save(m, next);
     }
   }
 
@@ -1293,8 +1466,7 @@ export class RecievrEngine {
 
     if (this.ports.vaults && m.vault === undefined) {
       // A company from before per-company wallets gets its own now.
-      m = { ...m, vault: await this.ports.vaults.next() };
-      await this.store.putMerchant(m);
+      m = await this.save(m, { ...m, vault: await this.ports.vaults.next() });
     }
     const now = this.ports.clock.now();
     const id = this.ports.random.id("sess");
@@ -1373,11 +1545,18 @@ export class RecievrEngine {
       amountCents = cents(input.amountCents, "the amount");
     }
     const now = this.ports.clock.now();
+    const parts = input.parts && this.checkParts(input, once, amountCents, now);
+    const partsTo = parts && input.partsTo ? this.checkEmail(input.partsTo) : undefined;
+    const bill = input.bill && this.checkBill(input.bill, once, now, input.expiresAt);
     if (input.expiresAt !== undefined && (!(input.expiresAt instanceof Date) || Number.isNaN(input.expiresAt.getTime()) || input.expiresAt <= now || input.expiresAt.getTime() - now.getTime() > 366 * 86_400_000)) throw new EngineError("INVALID_REQUEST", "the end date must be in the next year");
     if (input.maxPayments !== undefined && (once || !Number.isSafeInteger(input.maxPayments) || input.maxPayments < 1 || input.maxPayments > LINK_LIMITS.maxPayments)) throw new EngineError("INVALID_REQUEST", `a payment limit is for a reusable link, from 1 to ${LINK_LIMITS.maxPayments}`);
+    if (input.page && once) throw new EngineError("INVALID_REQUEST", "an invoice has no sale page");
+    const page = input.page && checkPage(input.page);
+    if (page) await this.ownImages(m.id, page.photos);
     // Without one, the name stands in, less any character a reference can't hold.
     const reference = input.reference?.trim() || label.normalize("NFKD").replace(/[^A-Za-z0-9 _.:#/@+=,()-]/g, "").replace(/\s+/g, " ").trim().slice(0, 100) || "Payment link";
     checkReference(reference);
+    if (parts) checkReference(partReference({ reference, parts }));
     const live = (m.links ?? []).filter((l) => l.active);
     if (live.length >= LINK_LIMITS.perProject) throw new EngineError("INVALID_REQUEST", `a project can have up to ${LINK_LIMITS.perProject} active links`);
     const link: PaymentLink = {
@@ -1387,6 +1566,10 @@ export class RecievrEngine {
       ...(items ? { items } : {}),
       ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}),
       ...(input.maxPayments ? { maxPayments: input.maxPayments, paid: 0, tracked: [] } : {}),
+      ...(bill ? { bill } : {}),
+      ...(parts ? { parts } : {}),
+      ...(partsTo ? { partsTo } : {}),
+      ...(page ? { page } : {}),
       label,
       reference,
       once,
@@ -1394,9 +1577,101 @@ export class RecievrEngine {
       createdAt: now,
       opened: 0,
     };
-    await this.store.putMerchant({ ...m, links: [link, ...(m.links ?? [])].slice(0, LINK_LIMITS.kept) });
+    await this.save(m, { ...m, links: [link, ...(m.links ?? [])].slice(0, LINK_LIMITS.kept) });
     await this.store.putIdempotency(`link:${link.id}`, { fingerprint: m.id, response: null });
-    return link;
+    return this.shownLink(link);
+  }
+
+  private checkParts(input: LinkInput, once: boolean, total: number, now: Date): InvoicePart[] {
+    const refuse = (why: string) => new EngineError("INVALID_REQUEST", why);
+    const parts = input.parts ?? [];
+    if (!once) throw refuse("only an invoice can be paid in parts");
+    if (parts.length < 2 || parts.length > LINK_LIMITS.parts) throw refuse(`an invoice can be split into 2 to ${LINK_LIMITS.parts} parts`);
+    if (input.expiresAt) throw refuse("an invoice paid in parts can't have an end date");
+    const out = parts.map((p, i) => {
+      const label = cleanLabel(p.label);
+      if (!label) throw refuse("every part needs a name");
+      if (!Number.isSafeInteger(p.amountCents) || p.amountCents < MIN_CENTS) throw refuse(`every part is at least ${dollars(MIN_CENTS)}`);
+      return { label, amountCents: p.amountCents, ...(i === 0 ? { askedAt: now } : {}) };
+    });
+    if (out.reduce((t, p) => t + p.amountCents, 0) !== total) throw refuse("the parts must add up to the invoice total");
+    return out;
+  }
+
+  /**
+   * Asks for the next part of an invoice. Refused until the part before it has really been paid: read from its
+   * checkout, not from a flag. Asking twice can't send a part twice, because the second ask finds it unpaid.
+   */
+  async askNextPart(merchantId: string, linkId: string, input: { to?: string; dueAt?: Date } = {}): Promise<{ link: PaymentLink; to?: string }> {
+    return this.oneAtATime(`link:${linkId}`, async () => {
+      const refuse = (why: string) => new EngineError("INVALID_REQUEST", why);
+      const m = await this.merchant(merchantId);
+      const link = (m.links ?? []).find((l) => l.id === linkId);
+      if (!link?.parts) throw new EngineError("NOT_FOUND", "no such invoice");
+      if (m.pausedAt) throw refuse("this project is paused");
+      if (!link.active) throw refuse("turn this invoice on first");
+      const i = partDue(link);
+      const next = link.parts[i + 1];
+      if (!next) throw refuse("every part has been asked for");
+      if (!(await this.partDone(m, link.parts[i] as InvoicePart))) throw refuse("the part before this one hasn't been paid yet");
+      const now = this.ports.clock.now();
+      const to = input.to ? this.checkEmail(input.to) : link.partsTo;
+      if (input.dueAt && !to) throw refuse("add an email address to send reminders to");
+      const { bill: old, open: _open, partsTo: _to, ...rest } = link;
+      // A customer who stopped reminders for this invoice stays unbothered.
+      const bill = old?.ended === "customer" ? old : input.dueAt && to ? this.checkBill({ to, dueAt: input.dueAt }, true, now) : undefined;
+      const saved: PaymentLink = {
+        ...rest,
+        parts: link.parts.map((p, j) => (j === i + 1 ? { ...p, askedAt: now } : p)),
+        ...(bill ? { bill } : {}),
+        // Kept only while there's another part to send.
+        ...(to && i + 2 < link.parts.length ? { partsTo: to } : {}),
+      };
+      await this.save(m, { ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? saved : l)) }, (now) => {
+        // Another server may have asked while this one was looking: the customer gets one email, not two.
+        const cur = (now.links ?? []).find((l) => l.id === linkId);
+        if (cur?.parts?.[i + 1]?.askedAt) throw refuse("this part has just been asked for");
+        if (!cur?.active) throw refuse("turn this invoice on first");
+      });
+      return { link: await this.shownLink(saved), ...(to ? { to } : {}) };
+    });
+  }
+
+  /**
+   * A part's checkouts worth remembering. Once there are many, ones that ended unpaid and whose address is no longer
+   * watched go, so a link opened over and over can't grow the business's record without end.
+   */
+  private stillMatters(tried: string[], read: Session[]): string[] {
+    if (tried.length < 50) return tried;
+    const gone = this.ports.clock.now().getTime() - (this.cfg.lateWindowSeconds + 86_400) * 1000;
+    const drop = new Set(read.filter((s) => s.deposits.length === 0 && s.state === "expired" && s.expiresAt.getTime() < gone).map((s) => s.id));
+    return tried.filter((id) => !drop.has(id));
+  }
+  private async partSessions(p: InvoicePart): Promise<Session[]> {
+    return (await Promise.all((p.tried ?? []).map((id) => this.store.getSession(id)))).flatMap((x) => (x ? [x.value] : []));
+  }
+  /** Confirmed, past any review, and not given back. */
+  private async partDone(m: Merchant, p: InvoicePart): Promise<boolean> {
+    return (await this.partSessions(p)).some((s) => s.merchantId === m.id && DONE_STATES.has(s.state) && (s.refunds ?? []).filter((r) => r.status === "confirmed").reduce((t, r) => t + r.amountCents, 0) < s.amountCents);
+  }
+  private static stateOf(all: Session[]): "paid" | "paying" | "unpaid" {
+    if (all.some((s) => PAID_STATES.has(s.state))) return "paid";
+    return all.some((s) => s.deposits.length > 0 && s.state !== "refunded") ? "paying" : "unpaid";
+  }
+
+  /** A link as its business sees it: no checkout tokens, and each part with where it stands. */
+  private async shownLink({ open: _open, tracked: _tracked, ...l }: PaymentLink): Promise<PaymentLink> {
+    if (!l.parts) return l;
+    const parts = await Promise.all(
+      l.parts.map(async ({ tried, ...p }) => {
+        if (!p.askedAt) return { ...p, state: "later" as const };
+        const all = await this.partSessions({ ...p, ...(tried ? { tried } : {}) });
+        const st = RecievrEngine.stateOf(all);
+        // Under review counts as on its way here: the next part can't be asked for yet.
+        return { ...p, state: st === "unpaid" ? ("due" as const) : st === "paid" && all.some((s) => DONE_STATES.has(s.state)) ? ("paid" as const) : ("paying" as const) };
+      }),
+    );
+    return { ...l, parts };
   }
 
   /* ---------- billing plans ---------- */
@@ -1437,7 +1712,7 @@ export class RecievrEngine {
       invoices: [],
       ...(input.maxInvoices ? { maxInvoices: input.maxInvoices } : {}),
     };
-    await this.store.putMerchant({ ...m, plans: [plan, ...(m.plans ?? [])].slice(0, PLAN_LIMITS.perProject * 2) });
+    await this.save(m, { ...m, plans: [plan, ...(m.plans ?? [])].slice(0, PLAN_LIMITS.perProject * 2) });
     return plan;
   }
 
@@ -1454,7 +1729,7 @@ export class RecievrEngine {
     const plan = (m.plans ?? []).find((x) => x.id === planId);
     if (!plan) throw new EngineError("NOT_FOUND", "no such plan");
     const next = { ...plan, active: false };
-    await this.store.putMerchant({ ...m, plans: (m.plans ?? []).map((x) => (x.id === planId ? next : x)) });
+    await this.save(m, { ...m, plans: (m.plans ?? []).map((x) => (x.id === planId ? next : x)) });
     return next;
   }
 
@@ -1490,6 +1765,12 @@ export class RecievrEngine {
         // Paid or overdue: read from the checkouts each invoice's link started, not from any flag.
         const recent = await this.store.sessionsFor(m.id, 500);
         const paidLinks = new Set(recent.filter((s) => s.linkId && PAID_STATES.has(s.state)).map((s) => s.linkId as string));
+        // A busy project's invoice can be older than those: its own checkout is asked too.
+        for (const inv of (m.plans ?? []).flatMap((x) => x.invoices)) {
+          if (inv.state === "paid" || paidLinks.has(inv.linkId)) continue;
+          const l = (m.links ?? []).find((x) => x.id === inv.linkId);
+          if (l && (await this.invoiceState(m, l, [])) === "paid") paidLinks.add(l.id);
+        }
         const events: { type: WebhookEventType; data: Record<string, unknown> }[] = [];
         const plans: BillingPlan[] = [];
         for (const plan of m.plans ?? []) {
@@ -1509,8 +1790,7 @@ export class RecievrEngine {
           plans.push({ ...plan, invoices });
         }
         if (events.length) {
-          m = { ...m, plans };
-          await this.store.putMerchant(m);
+          m = await this.save(m, { ...m, plans });
           for (const e of events) await this.notify(m, e.type, e.data);
         }
 
@@ -1538,6 +1818,7 @@ export class RecievrEngine {
                 ...(plan.items ? { items: plan.items } : { amountCents: plan.amountCents }),
                 // Payable for a while after it's overdue, so a late customer can still pay the same invoice.
                 expiresAt: new Date(dueAt.getTime() + 30 * 86_400_000),
+                bill: { to: plan.customer, dueAt },
               });
             } catch (err) {
               console.error(`[recievr] plan ${plan.id} couldn't make invoice ${number}: ${(err as Error).message}`);
@@ -1555,8 +1836,7 @@ export class RecievrEngine {
           // Read again: the plan may have been stopped while its invoice was made, and that must stick.
           const cur = (fresh.plans ?? []).find((x) => x.id === plan.id) ?? plan;
           const updated: BillingPlan = { ...cur, issued: number, nextAt, invoices: [invoice, ...cur.invoices].slice(0, PLAN_LIMITS.kept), active: cur.active && !done };
-          m = { ...fresh, plans: (fresh.plans ?? []).map((x) => (x.id === plan.id ? updated : x)) };
-          await this.store.putMerchant(m);
+          m = await this.save(fresh, { ...fresh, plans: (fresh.plans ?? []).map((x) => (x.id === plan.id ? updated : x)) });
           await this.notify(m, "billing.invoice_sent", planEvent(updated, invoice));
           run.issued.push({ merchant: m, plan: updated, link, invoice });
         }
@@ -1565,10 +1845,325 @@ export class RecievrEngine {
     return run;
   }
 
+  private checkEmail(x: unknown): string {
+    const to = typeof x === "string" ? x.trim().toLowerCase() : "";
+    if (!EMAIL_RE.test(to) || to.length > 254) throw new EngineError("INVALID_REQUEST", "that isn't an email address");
+    return to;
+  }
+  private checkBill(b: { to: string; dueAt: Date }, once: boolean, now: Date, expiresAt?: Date): InvoiceBill {
+    if (!once) throw new EngineError("INVALID_REQUEST", "only an invoice can send reminders");
+    const to = this.checkEmail(b.to);
+    if (!(b.dueAt instanceof Date) || Number.isNaN(b.dueAt.getTime()) || b.dueAt <= now || b.dueAt.getTime() - now.getTime() > 366 * 86_400_000) throw new EngineError("INVALID_REQUEST", "the due date must be in the next year");
+    if (expiresAt && expiresAt < b.dueAt) throw new EngineError("INVALID_REQUEST", "the invoice can't close before it's due");
+    return { to, dueAt: b.dueAt, sent: [] };
+  }
+
+  /** Where an invoice stands, read from its checkouts: "paying" is money on its way, or part of it here. */
+  private async invoiceState(m: Merchant, link: PaymentLink, recent: Session[]): Promise<"paid" | "paying" | "unpaid"> {
+    // In parts, the invoice stands where its due part stands: a paid deposit doesn't make the balance paid.
+    if (link.parts) return RecievrEngine.stateOf(await this.partSessions(link.parts[partDue(link)] as InvoicePart));
+    const all = recent.filter((s) => s.linkId === link.id);
+    const open = link.open && (await this.store.getSession(link.open.sessionId))?.value;
+    if (open && open.merchantId === m.id) all.push(open);
+    return RecievrEngine.stateOf(all);
+  }
+
+  /**
+   * The reminders due now. Each is recorded before it's returned, so a repeated or crashed run may miss one but
+   * never sends it twice. Never sent for an invoice that's paid, being paid, closed, switched off or in a paused
+   * project. After downtime only the latest is sent, not every one that was missed.
+   */
+  async dueReminders(): Promise<Reminder[]> {
+    const out: Reminder[] = [];
+    for (const listed of await this.store.listMerchants()) {
+      const waiting = (listed.links ?? []).filter((l) => l.bill && !l.bill.ended);
+      if (!waiting.length || listed.pausedAt) continue;
+      const recent = await this.store.sessionsFor(listed.id, 500);
+      for (const { id } of waiting) {
+        const r = await this.changeBill(listed.id, id, async (m, link, bill) => {
+          const now = this.ports.clock.now();
+          const state = await this.invoiceState(m, link, recent);
+          if (state === "paid") return { next: endBill(bill, "paid") };
+          if (state === "paying" || !link.active) return null;
+          if (link.expiresAt && link.expiresAt <= now) return { next: endBill(bill, "done") };
+          const part = link.parts?.[partDue(link)];
+          const asked = part?.askedAt ?? link.createdAt;
+          const at = (d: number) => bill.dueAt.getTime() + d * DAY_MS;
+          // A reminder dated before the invoice was made, or a day after it, would only nag.
+          const due = REMINDER_DAYS.filter((d) => at(d) <= now.getTime() && at(d) > asked.getTime() + DAY_MS && !bill.sent.includes(d));
+          const day = due.at(-1);
+          if (day === undefined) return null;
+          const sent = [...bill.sent, ...due];
+          const next = day === REMINDER_DAYS.at(-1) ? endBill({ ...bill, sent }, "done") : { ...bill, sent };
+          return { next, reminder: { link, to: bill.to as string, dueAt: bill.dueAt, day, amountCents: part?.amountCents ?? link.amountCents, reference: partReference(link) } };
+        });
+        if (r?.reminder) out.push({ merchant: r.merchant, ...r.reminder });
+      }
+    }
+    return out;
+  }
+
+  /** Reads an invoice's reminders afresh, one change at a time, and saves what `fn` decides. */
+  private async changeBill(merchantId: string, linkId: string, fn: (m: Merchant, link: PaymentLink, bill: InvoiceBill) => Promise<{ next: InvoiceBill; reminder?: Omit<Reminder, "merchant"> } | null>) {
+    return this.oneAtATime(`link:${linkId}`, async () => {
+      const m = await this.merchant(merchantId);
+      const link = (m.links ?? []).find((l) => l.id === linkId);
+      if (!link?.bill || link.bill.ended) return null;
+      const r = await fn(m, link, link.bill);
+      if (!r) return null;
+      const merchant: Merchant = { ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? { ...l, bill: r.next } : l)) };
+      await this.save(m, merchant);
+      return { ...r, merchant };
+    });
+  }
+
+  /** The business stops an invoice's reminders. Final, like the customer's own choice. */
+  async stopReminders(merchantId: string, linkId: string): Promise<PaymentLink> {
+    await this.changeBill(merchantId, linkId, async (_m, _l, bill) => ({ next: endBill(bill, "business") }));
+    const link = (await this.links(merchantId)).find((l) => l.id === linkId);
+    if (!link) throw new EngineError("NOT_FOUND", "no such link");
+    return link;
+  }
+
+  /** The customer stops the reminders for one invoice, from the link in the email. The invoice can still be paid. */
+  async customerStopsReminders(linkId: string, visitor: string): Promise<{ merchantName: string }> {
+    this.limit(`link-visitor:${visitor}`, LINK_LIMITS.perVisitor);
+    const { m } = await this.openableLink(linkId);
+    await this.changeBill(m.id, linkId, async (_m, _l, bill) => ({ next: endBill(bill, "customer") }));
+    return { merchantName: m.name };
+  }
+
+  /* ---------- income record ---------- */
+
+  /** Makes a link to this business's monthly income, for someone it wants to show. Ends by itself. */
+  async shareIncome(merchantId: string, input: { label: string; months: number; days: number }): Promise<{ share: Omit<IncomeShare, "secret">; url: string }> {
+    const label = cleanLabel(input.label);
+    if (!label) throw new EngineError("INVALID_REQUEST", "say who it's for");
+    if (!INCOME_LIMITS.months.includes(input.months)) throw new EngineError("INVALID_REQUEST", "choose 3, 6 or 12 months");
+    if (!Number.isSafeInteger(input.days) || input.days < 1 || input.days > INCOME_LIMITS.maxDays) throw new EngineError("INVALID_REQUEST", `it can stay open from 1 to ${INCOME_LIMITS.maxDays} days`);
+    return this.oneAtATime(`income:${merchantId}`, async () => {
+      const m = await this.merchant(merchantId);
+      const now = this.ports.clock.now();
+      const live = (m.incomeShares ?? []).filter((x) => x.expiresAt > now);
+      if (live.length >= INCOME_LIMITS.shares) throw new EngineError("INVALID_REQUEST", `up to ${INCOME_LIMITS.shares} can be shared at once; turn one off first`);
+      const share: IncomeShare = { id: this.ports.random.id(this.cfg.livemode ? "inc" : "inct"), label, months: input.months, createdAt: now, expiresAt: new Date(now.getTime() + input.days * DAY_MS), secret: randomBytes(24).toString("base64url") };
+      await this.save(m, { ...m, incomeShares: [share, ...live] });
+      return this.incomeView(m.id, share);
+    });
+  }
+
+  async incomeShares(merchantId: string): Promise<{ share: Omit<IncomeShare, "secret">; url: string }[]> {
+    const now = this.ports.clock.now();
+    return ((await this.merchant(merchantId)).incomeShares ?? []).filter((x) => x.expiresAt > now).map((x) => this.incomeView(merchantId, x));
+  }
+
+  async unshareIncome(merchantId: string, shareId: string): Promise<void> {
+    await this.oneAtATime(`income:${merchantId}`, async () => {
+      const m = await this.merchant(merchantId);
+      if (!(m.incomeShares ?? []).some((x) => x.id === shareId)) throw new EngineError("NOT_FOUND", "nothing shared under this id");
+      await this.save(m, { ...m, incomeShares: (m.incomeShares ?? []).filter((x) => x.id !== shareId) });
+    });
+  }
+
+  private incomeView(merchantId: string, { secret, ...share }: IncomeShare) {
+    return { share, url: `${this.cfg.checkoutBase.replace(/[/]+$/, "")}/i/${merchantId}.${share.id}.${secret}` };
+  }
+
+  /** What an income link shows, added up afresh from the payments themselves each time. */
+  async incomeRecord(token: string, visitor: string): Promise<IncomeRecord> {
+    this.limit(`income-visitor:${visitor}`, INCOME_RATE);
+    const t = INCOME_TOKEN.exec(token);
+    const m = t && (await this.store.getMerchant(t[1] as string));
+    const share = m?.incomeShares?.find((x) => x.id === t?.[2]);
+    const want = Buffer.from(share?.secret ?? "");
+    const given = Buffer.from(t?.[3] ?? "");
+    const now = this.ports.clock.now();
+    if (!m || !share || !want.length || want.length !== given.length || !timingSafeEqual(want, given) || share.expiresAt <= now) throw new EngineError("NOT_FOUND", "no such record");
+    this.limit(`income:${share.id}`, INCOME_RATE);
+    const all = await this.store.sessionsFor(m.id, INCOME_LIMITS.payments + 1);
+    // A total that leaves payments out would be wrong, and nobody could tell.
+    if (all.length > INCOME_LIMITS.payments) throw new EngineError("SESSION_CLOSED", "too many payments to add up here");
+    const months = Array.from({ length: share.months }, (_, i) => ({ month: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1)).toISOString().slice(0, 7), payments: 0, receivedCents: 0, refundedCents: 0 }));
+    const by = new Map(months.map((x) => [x.month, x]));
+    const payers = new Map<string, number>();
+    for (const s of all) {
+      if (!DONE_STATES.has(s.state)) continue;
+      const at = s.history.find((h) => DONE_STATES.has(h.state))?.at;
+      const row = at && by.get(new Date(at).toISOString().slice(0, 7));
+      if (!row) continue;
+      row.payments++;
+      row.receivedCents += s.amountCents;
+      // Money a bank is taking back isn't income.
+      row.refundedCents += s.card?.paid?.disputed ? s.amountCents : Math.min(s.amountCents, refundedCents(s, false));
+      const who = s.deposits[0]?.senders[0]?.toLowerCase() ?? `unknown:${s.id}`;
+      payers.set(who, (payers.get(who) ?? 0) + s.amountCents);
+    }
+    const sum = (k: "payments" | "receivedCents" | "refundedCents") => months.reduce((a, x) => a + x[k], 0);
+    const receivedCents = sum("receivedCents");
+    return {
+      merchantName: m.name,
+      merchantDomain: m.domain,
+      months,
+      receivedCents,
+      refundedCents: sum("refundedCents"),
+      payments: sum("payments"),
+      payers: payers.size,
+      topPayerBps: receivedCents ? Math.round((Math.max(...payers.values()) / receivedCents) * 10_000) : 0,
+      checkedAt: now,
+      expiresAt: share.expiresAt,
+      testMode: !this.cfg.livemode,
+    };
+  }
+
+  /* ---------- proof of payment ---------- */
+
+  /**
+   * A link that proves a payment. A screenshot can be faked; this page is ours and reads the payment again each
+   * time it's opened, so a refund or a payment that fell through shows there too. Made only once it's paid.
+   */
+  async proofLink(clientToken: string): Promise<{ url: string }> {
+    return this.makeProof(await this.sessionIdByToken(clientToken));
+  }
+  async proofLinkFor(merchantId: string, sessionId: string): Promise<{ url: string }> {
+    const s = await this.sessionFor(merchantId, sessionId);
+    if (!s) throw new EngineError("NOT_FOUND", "payment not found");
+    return this.makeProof(s.id);
+  }
+  private async makeProof(sessionId: string): Promise<{ url: string }> {
+    const s = await this.mutate(sessionId, (x) => {
+      if (x.proof) return false;
+      if (!DONE_STATES.has(x.state)) throw new EngineError("SESSION_CLOSED", "there's proof of a payment once it's confirmed");
+      x.proof = randomBytes(24).toString("base64url");
+    });
+    const secret = s?.proof ?? (await this.store.getSession(sessionId))?.value.proof;
+    if (!secret) throw new EngineError("NOT_FOUND", "payment not found");
+    return { url: `${this.cfg.checkoutBase.replace(/[/]+$/, "")}/p/${sessionId}.${this.cfg.livemode ? "prf" : "prft"}_${secret}` };
+  }
+
+  /** What a proof link shows. The same answer for every wrong link, compared in constant time. */
+  async proof(token: string, visitor: string): Promise<PaymentProof> {
+    this.limit(`proof-visitor:${visitor}`, PROOF_LIMIT);
+    const t = PROOF_TOKEN.exec(token);
+    const s = t && (await this.store.getSession(t[1] as string))?.value;
+    const want = Buffer.from(s?.proof ?? "");
+    const given = Buffer.from(t?.[2] ?? "");
+    const m = s && want.length > 0 && want.length === given.length && timingSafeEqual(want, given) ? await this.store.getMerchant(s.merchantId) : null;
+    if (!s || !m) throw new EngineError("NOT_FOUND", "no such payment");
+    const r = this.receiptMail("", s, m);
+    // Returning what was overpaid isn't a refund of the order.
+    const extra = Math.max(0, (s.receivedCents ?? 0) - s.amountCents);
+    const back = Math.max(0, refundedCents(s, false) - extra);
+    // "failed" is a payout to the business that needs a person: the customer's own payment was still confirmed.
+    const paid = DONE_STATES.has(s.state) || (s.state === "failed" && s.history.some((h) => DONE_STATES.has(h.state)));
+    const state = s.state === "refunded" || (paid && back >= s.amountCents) ? "refunded" : s.state === "held" ? "checking" : !paid ? "not_paid" : back > 0 ? "part_refunded" : "paid";
+    return {
+      state,
+      merchantName: r.merchantName,
+      merchantDomain: r.merchantDomain,
+      reference: r.reference,
+      amountCents: r.amountCents,
+      refundedCents: back,
+      ...(paid ? { paidAt: r.paidAt, ...(r.paidWith ? { paidWith: r.paidWith } : {}), ...(r.byCard ? { byCard: true as const } : {}), ...(r.txHash ? { txHash: r.txHash } : {}), ...(r.chain ? { chain: r.chain } : {}) } : {}),
+      checkedAt: this.ports.clock.now(),
+      testMode: r.testMode,
+    };
+  }
+
   /** What a visitor sees before paying: enough to choose an amount, nothing about the business's other links. */
-  async linkInfo(linkId: string): Promise<{ label: string; merchantName: string; amountCents: number; custom?: { minCents: number; maxCents: number } }> {
+  async linkInfo(linkId: string): Promise<{ label: string; merchantName: string; merchantDomain: string; amountCents: number; custom?: { minCents: number; maxCents: number }; page?: SalePage; profile?: ShopProfile; color?: string; feeAdded: boolean }> {
     const { m, link } = await this.openableLink(linkId);
-    return { label: link.label, merchantName: m.name, amountCents: link.amountCents, ...(link.custom ? { custom: link.custom } : {}) };
+    return { label: link.label, merchantName: m.name, merchantDomain: m.domain, amountCents: link.amountCents, ...(link.custom ? { custom: link.custom } : {}), ...(link.page ? { page: link.page } : {}), ...(m.profile ? { profile: m.profile } : {}), ...(m.settings?.color ? { color: m.settings.color } : {}), feeAdded: !!m.settings?.customerPaysFee };
+  }
+
+  /* ---------- sale pages: pictures and the business's own look ---------- */
+
+  /** Keeps a picture for this project's pages. Ones never used, or no longer used, go a day later. */
+  async addImage(merchantId: string, data: Uint8Array): Promise<{ id: string }> {
+    this.limit(`image:${merchantId}`, IMAGE_LIMIT);
+    const clean = cleanJpeg(data);
+    return this.oneAtATime(`images:${merchantId}`, async () => {
+      const m = await this.merchant(merchantId);
+      const now = this.ports.clock.now();
+      const used = new Set([m.profile?.logo, ...(m.links ?? []).flatMap((l) => l.page?.photos ?? [])]);
+      const have = await this.store.imagesFor(m.id);
+      const old = have.filter((i) => !used.has(i.id) && now.getTime() - i.createdAt.getTime() > IMAGE_LIMITS.orphanMs).map((i) => i.id);
+      await this.store.deleteImages(m.id, old);
+      if (have.length - old.length >= IMAGE_LIMITS.perProject) throw new EngineError("INVALID_REQUEST", `A project can keep up to ${IMAGE_LIMITS.perProject} pictures. Take some off old sale pages first.`);
+      const id = this.ports.random.id(this.cfg.livemode ? "img" : "imgt");
+      await this.store.putImage({ id, merchantId: m.id, data: clean, createdAt: now });
+      return { id };
+    });
+  }
+
+  /** A picture for a public page: only while its project is running and still shows it. */
+  async publicImage(id: string): Promise<Uint8Array | null> {
+    const i = typeof id === "string" && IMAGE_ID.test(id) ? await this.store.getImage(id) : null;
+    const m = i && (await this.store.getMerchant(i.merchantId));
+    if (!i || !m || m.pausedAt) return null;
+    return m.profile?.logo === id || (m.links ?? []).some((l) => l.active && l.page?.photos.includes(id)) ? i.data : null;
+  }
+
+  /** One of the project's own pictures, used yet or not, for its dashboard. */
+  async imageFor(merchantId: string, id: string): Promise<Uint8Array | null> {
+    const i = typeof id === "string" && IMAGE_ID.test(id) ? await this.store.getImage(id) : null;
+    return i?.merchantId === merchantId ? i.data : null;
+  }
+
+  /** Where to send what was bought: only once the payment is confirmed. */
+  /**
+   * Deletes buyers' delivery details DELIVERY_DAYS after they paid. Settled payments are read in the order they
+   * finished, from where the last run stopped, so each is looked at about once.
+   */
+  async forgetDeliveries(batch = 200): Promise<number> {
+    const due = this.ports.clock.now().getTime() - DELIVERY_DAYS * 86_400_000;
+    let gone = 0;
+    const at = await this.store.getCursor("forget:deliveries");
+    let after = at === null ? null : { at, id: "" };
+    for (;;) {
+      const page = await this.store.settledSince(after, batch);
+      for (const id of page.ids) {
+        const s = (await this.store.getSession(id))?.value;
+        if (!s) continue;
+        const paid = s.history.filter((h) => h.event === "payment_confirmed").at(-1)?.at ?? s.createdAt;
+        if (paid.getTime() > due) return gone;
+        if (!s.delivery) continue;
+        await this.mutate(id, (x) => void delete x.delivery);
+        gone++;
+      }
+      if (!page.next || page.ids.length < batch) return gone;
+      await this.store.setCursor("forget:deliveries", page.next.at);
+      after = page.next;
+    }
+  }
+
+  deliveryOf(s: Session): Delivery | null {
+    return s.delivery && s.history.some((h) => DONE_STATES.has(h.state)) ? s.delivery : null;
+  }
+
+  private async ownImages(merchantId: string, ids: string[]): Promise<void> {
+    if (!ids.length) return;
+    const have = new Set((await this.store.imagesFor(merchantId)).map((i) => i.id));
+    if (ids.some((x) => !have.has(x))) throw new EngineError("INVALID_REQUEST", "Add that picture again.");
+  }
+
+  async setProfile(merchantId: string, input: ShopProfile): Promise<Merchant> {
+    const m = await this.merchant(merchantId);
+    const profile = checkProfile(input);
+    await this.ownImages(m.id, profile.logo ? [profile.logo] : []);
+    const { profile: _was, ...rest } = m;
+    return this.save(m, Object.keys(profile).length ? { ...rest, profile } : rest);
+  }
+
+  /** Changes what a sale page says and shows. The price and name stay: a buyer may have the link open. */
+  async setLinkPage(merchantId: string, linkId: string, input: { description?: string; photos?: string[]; delivery?: boolean }): Promise<PaymentLink> {
+    const m = await this.merchant(merchantId);
+    const link = (m.links ?? []).find((l) => l.id === linkId);
+    if (!link?.page) throw new EngineError("NOT_FOUND", "no such sale page");
+    const page = checkPage(input);
+    await this.ownImages(m.id, page.photos);
+    const next = { ...link, page };
+    await this.save(m, { ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? next : l)) });
+    return this.shownLink(next);
   }
 
   private async openableLink(linkId: string): Promise<{ m: Merchant; link: PaymentLink }> {
@@ -1583,7 +2178,7 @@ export class RecievrEngine {
   }
 
   async links(merchantId: string): Promise<PaymentLink[]> {
-    return ((await this.merchant(merchantId)).links ?? []).map(({ open: _open, tracked: _tracked, ...l }) => l);
+    return Promise.all(((await this.merchant(merchantId)).links ?? []).map((l) => this.shownLink(l)));
   }
 
   async setLinkActive(merchantId: string, linkId: string, active: boolean): Promise<PaymentLink> {
@@ -1591,17 +2186,17 @@ export class RecievrEngine {
     const link = (m.links ?? []).find((l) => l.id === linkId);
     if (!link) throw new EngineError("NOT_FOUND", "no such link");
     const next = { ...link, active };
-    await this.store.putMerchant({ ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? next : l)) });
-    const { open: _open, tracked: _tracked, ...shown } = next;
-    return shown;
+    await this.save(m, { ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? next : l)) });
+    return this.shownLink(next);
   }
 
   /**
    * Someone opened a link: the checkout to send them to. `visitor` is the address they came from, for pacing.
    * `chosenCents` is the amount a customer picked on a link that lets them choose.
    */
-  async openLink(linkId: string, visitor: string, chosenCents?: number): Promise<{ checkout_url: string }> {
+  async openLink(linkId: string, visitor: string, chosenCents?: number, sendTo?: Partial<Delivery>): Promise<{ checkout_url: string }> {
     const first = await this.openableLink(linkId);
+    const delivery = first.link.page?.delivery ? checkDelivery(sendTo) : undefined;
     this.limit(`link-visitor:${visitor}`, LINK_LIMITS.perVisitor);
     let amount = first.link.amountCents;
     if (first.link.custom) {
@@ -1612,11 +2207,24 @@ export class RecievrEngine {
     }
     return this.oneAtATime(`link:${linkId}`, async () => {
       const { m, link: cur } = await this.openableLink(linkId);
+      const partNo = partDue(cur);
+      const part = cur.parts?.[partNo];
+      // Any of this part's checkouts, not only the last: one that ran out may have been paid since.
+      const before = part ? await this.partSessions(part) : [];
+      if (part && RecievrEngine.stateOf(before) === "paid") throw new EngineError("SESSION_CLOSED", cur.parts?.[partNo + 1] ? "this part is already paid" : "this invoice is already paid");
       // An invoice reopens the checkout already made for it while that one can still be paid.
       if (cur.once && cur.open) {
         const prev = await this.store.getSession(cur.open.sessionId);
         if (prev && PAID_STATES.has(prev.value.state)) throw new EngineError("SESSION_CLOSED", "this invoice is already paid");
-        if (prev && prev.value.state !== "expired" && prev.value.expiresAt > this.ports.clock.now()) return { checkout_url: this.sessionReply(prev.value, cur.open.token).checkout_url };
+        // Short: the same checkout asks for only what's missing, for as long as its address is watched. A new one
+        // would ask for the whole price again. After that a person has to settle it.
+        const short = [...before, ...(prev ? [prev.value] : [])].find((s) => s.state === "underpaid");
+        if (short) {
+          const topUpEnds = short.expiresAt.getTime() + (this.cfg.lateWindowSeconds - 86_400) * 1000;
+          if (short.id === cur.open.sessionId && this.ports.clock.now().getTime() < topUpEnds) return { checkout_url: this.sessionReply(short, cur.open.token).checkout_url };
+          throw new EngineError("SESSION_CLOSED", "this has been partly paid");
+        }
+        if (prev && (prev.value.state === "confirming" || (prev.value.state !== "expired" && prev.value.expiresAt > this.ports.clock.now()))) return { checkout_url: this.sessionReply(prev.value, cur.open.token).checkout_url };
       }
       // A limited link counts what's paid and what's still being paid, so it can never sell more than it has.
       let tracked = cur.tracked;
@@ -1634,23 +2242,38 @@ export class RecievrEngine {
         paid = done;
         if (done >= cur.maxPayments) {
           // Keep the count the dashboard shows, then say no.
-          if (cur.paid !== done) await this.store.putMerchant({ ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? { ...cur, paid: done, tracked: keep } : l)) });
+          if (cur.paid !== done) await this.save(m, { ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? { ...cur, paid: done, tracked: keep } : l)) });
           throw new EngineError("SESSION_CLOSED", "this link has reached its limit");
         }
         if (keep.length >= cur.maxPayments) throw new EngineError("RATE_LIMITED", "every place is being paid for right now");
         tracked = keep;
       }
       this.limit(`link:${linkId}`, LINK_LIMITS.perLink);
-      const { s, tok } = await this.startSession(m, amount, cur.reference, { linkId });
+      const { s, tok } = await this.startSession(m, part?.amountCents ?? amount, partReference(cur), { linkId, ...(delivery ? { delivery } : {}) });
       const next: PaymentLink = {
         ...cur,
         opened: cur.opened + 1,
         ...(cur.once ? { open: { sessionId: s.id, token: tok.token } } : {}),
+        ...(cur.parts ? { parts: cur.parts.map((p, i) => (i === partNo ? { ...p, tried: [...this.stillMatters(p.tried ?? [], before), s.id] } : p)) } : {}),
         ...(cur.maxPayments ? { tracked: [...(tracked ?? []), s.id], paid } : {}),
       };
-      await this.store.putMerchant({ ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? next : l)) });
+      await this.save(m, { ...m, links: (m.links ?? []).map((l) => (l.id === linkId ? next : l)) });
       return { checkout_url: this.sessionReply(s, tok.token).checkout_url };
     });
+  }
+
+  /**
+   * Someone is back at a link they already used in this browser: where that payment is, so they don't pay twice without
+   * meaning to. Nothing for a payment that ran out or was sent back.
+   */
+  async linkAgain(linkId: string, clientToken: string): Promise<{ state: "open" | "short" | "paying" | "paid"; amountCents: number; checkout_url: string } | null> {
+    const id = await this.sessionIdByToken(clientToken).catch(() => null);
+    const s = id ? (await this.store.getSession(id))?.value : undefined;
+    if (!s || s.linkId !== linkId) return null;
+    const live = s.expiresAt > this.ports.clock.now();
+    const state = PAID_STATES.has(s.state) ? "paid" : s.state === "confirming" ? "paying" : s.state === "underpaid" ? "short" : s.state !== "expired" && live ? "open" : null;
+    if (!state || refundedCents(s, false) >= s.amountCents) return null;
+    return { state, amountCents: s.amountCents, checkout_url: this.sessionReply(s, clientToken).checkout_url };
   }
 
   /**
@@ -1717,10 +2340,11 @@ export class RecievrEngine {
       const p = m.coinPayouts?.[c];
       return !!p && (testMode || canForwardTo(p, now)) && s.amountCents >= SAME_COIN_MIN_CENTS && this.cfg.depositChains.includes(c) && this.cfg.nativeDepositChains.includes(c);
     };
-    const offered = SAME_COIN_CHAINS.some((c) => !coinReady(c)) ? (m.settings?.networks ?? CHECKOUT_CHAINS).filter((c) => !SAME_COIN_CHAINS.includes(c) || coinReady(c)) : m.settings?.networks;
+    const offered = this.networksFor(m, now).filter((c) => !SAME_COIN_CHAINS.includes(c) || coinReady(c));
+    const onlyCoin = offered.filter(paysDirect).map((c) => [c, c === m.settlement.chain ? m.settlement.token : m.networkPayouts?.[c]?.token] as const).filter((x) => x[1]);
     const view: CheckoutView = {
       id: s.id,
-      merchant: { name: m.name, domain: m.domain, ...(offered ? { networks: [...offered] } : {}), ...(m.settings?.color ? { color: m.settings.color } : {}) },
+      merchant: { name: m.name, domain: m.domain, networks: offered, ...(onlyCoin.length ? { onlyCoin: Object.fromEntries(onlyCoin) } : {}), ...(m.settings?.color ? { color: m.settings.color } : {}), ...(m.profile?.logo ? { logo: m.profile.logo } : {}) },
       ...(this.cfg.siteUrl ? { poweredBy: `${this.cfg.siteUrl.replace(/\/+$/, "")}/?ref=${this.referralCode(m)}`, ...(m.receiptInvite !== false ? { receiptInvite: true } : {}) } : {}),
       reference: s.reference,
       amountCents: s.amountCents,
@@ -1744,6 +2368,10 @@ export class RecievrEngine {
     }
     if (s.progress && s.quote) view.progress = { ...s.progress, etaSeconds: etaSeconds(s.quote.token.chain, Math.max(0, s.progress.need - s.progress.have)) };
     if (s.payment) view.payment = s.payment;
+    if (s.card?.paid) view.card = true;
+    const paidAt = s.history.filter((x) => x.event === "payment_confirmed").at(-1)?.at;
+    if (paidAt) view.paidAt = paidAt.toISOString();
+    if (s.movedFrom) view.movedFrom = s.movedFrom;
     if (s.state === "underpaid") {
       const received = s.receivedCents ?? 0;
       view.short = { receivedCents: received, missingCents: Math.max(0, s.amountCents - received) };
@@ -1768,6 +2396,8 @@ export class RecievrEngine {
     if (s.state !== "open" && s.state !== "awaiting_payment") throw new EngineError("SESSION_CLOSED", "this checkout can no longer change token");
     if (now >= s.expiresAt) throw new EngineError("SESSION_CLOSED", "this checkout has expired");
     if (s.deposits.length > 0 || s.routerEvents.length > 0) throw new EngineError("SESSION_CLOSED", "a payment has already been seen for this checkout");
+    if (await this.holds(s, now)) throw new EngineError("SESSION_CLOSED", "You already have a payment open for this. Finish it first, so you don't pay twice.");
+    delete s.local;
     if (this.cfg.payerDetailsCents > 0 && s.amountCents >= this.cfg.payerDetailsCents && !s.payer) throw new EngineError("QUOTE_REFUSED", "For a payment this size, add your name and country first.");
 
     const c = CHAINS[pick.chain];
@@ -1778,13 +2408,18 @@ export class RecievrEngine {
     if (pick.mode === "deposit" && !this.cfg.depositChains.includes(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This network isn't available right now. Try another one.");
     if (pick.mode === "deposit" && pick.token === NATIVE && !this.cfg.nativeDepositChains.includes(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This coin can't be sent to an address on this network yet. Pick a dollar coin such as USDC or USDT instead.");
     const m = (await this.store.getMerchant(s.merchantId)) as Merchant;
-    if (m.settings?.networks && !m.settings.networks.includes(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This shop doesn't take payments on this network. Pick another one.");
+    if (!this.networksFor(m, now).includes(pick.chain)) throw new EngineError("QUOTE_REFUSED", "This shop doesn't take payments on this network. Pick another one.");
+    // Paid out on the network it's paid on: the terms follow the customer's pick, and go back if they change it.
+    this.aim(s, m, pick.chain, now);
+    const payout = s.away?.payout ?? m.settlement;
     if (SAME_COIN_CHAINS.includes(pick.chain)) return this.quoteSameCoin(s, st.version, m, pick, now);
     // A wallet payment goes straight to the payout address in the customer's own transaction, so it waits out
     // a just-changed address exactly like a forwarder does. Paying to an address still works: that money is held.
-    if (pick.mode === "wallet" && !canForwardTo(m.settlement, now)) throw new EngineError("QUOTE_REFUSED", "Paying from a connected wallet isn't available for this checkout right now. Send to an address instead.");
+    if (pick.mode === "wallet" && !canForwardTo(payout, now)) throw new EngineError("QUOTE_REFUSED", "Paying from a connected wallet isn't available for this checkout right now. Send to an address instead.");
     // A forwarder only passes tokens on: a native coin sent to one could never be moved.
-    const tunnel = pick.mode === "deposit" && pick.token !== NATIVE ? this.tunnelIntent(s, m, pick.chain, now) : null;
+    const direct = paysDirect(pick.chain);
+    if (direct) await this.checkDirect(s, pick, payout, now);
+    const tunnel = pick.mode !== "deposit" || pick.token === NATIVE ? null : direct ? { ref: s.ref, merchant: s.payTo ?? payout.address, token: s.settlementToken.address } : this.tunnelIntent(s, m, pick.chain, now);
     if (pick.mode === "deposit" && !tunnel && !this.walletFor(pick.chain, s.vault)) throw new EngineError("QUOTE_REFUSED", "This network isn't available right now. Try another one.");
 
     const facts = await this.ports.tokens.facts(pick.chain, pick.token);
@@ -1830,7 +2465,13 @@ export class RecievrEngine {
       // Through the tunnel the address is the checkout's own forwarder, worked out from the contract.
       let address = existing;
       if (!address) {
-        if (tunnel) {
+        if (tunnel && direct) {
+          // Made and proven by the signer. Everything it will pay is fixed now: this business address, this coin.
+          const fresh = await this.ports.deposits.allocate(pick.chain, s.id);
+          address = fresh.address;
+          s.depositIndex = fresh.derivationIndex;
+          s.tunnel = { chain: pick.chain, intent: tunnel, transfers: [] };
+        } else if (tunnel) {
           address = this.ports.tunnel?.address(pick.chain, tunnel) as string;
           s.tunnel = { chain: pick.chain, intent: tunnel, transfers: [] };
           delete s.depositIndex;
@@ -1921,9 +2562,104 @@ export class RecievrEngine {
     if (issues.includes("lookalike_of_known")) throw new EngineError("INVALID_REQUEST", "that address looks like one you already use but isn't the same. Copy it again from your wallet");
     const now = this.ports.clock.now();
     const set: SettlementAddress = { chain, token: NATIVE, address: normalizeAddress(chain, next), confirmedAt: now };
-    await this.store.putMerchant({ ...m, coinPayouts: { ...(m.coinPayouts ?? {}), [chain]: set } });
+    await this.save(m, { ...m, coinPayouts: { ...(m.coinPayouts ?? {}), [chain]: set } });
     await this.notify(m, "project.payout_address_changed", { chain, ...(current ? { previous_address: current.address } : {}), new_address: set.address, usable_from: settlementUnlocksAt(set).toISOString() });
     return set;
+  }
+
+  /**
+   * Sets where payments on other EVM networks are paid out: one address, on each of these networks. An address in
+   * the business's own wallet works on all of them; one from an exchange works only where the exchange takes the
+   * coin, which is why the business picks the networks. Each gets the main address's checks and 24-hour hold.
+   */
+  async setNetworkPayouts(merchantId: string, chains: readonly ChainId[], address: string): Promise<Merchant> {
+    const m = await this.merchant(merchantId);
+    const list = [...new Set(chains)];
+    if (!list.length) throw new EngineError("INVALID_REQUEST", "pick at least one network");
+    const next = typeof address === "string" ? address.trim() : "";
+    const now = this.ports.clock.now();
+    const known = [m.settlement.address, ...Object.values(m.networkPayouts ?? {}).map((x) => (x as SettlementAddress).address)].filter((a) => /^0x/i.test(a) === /^0x/i.test(next));
+    const payouts = { ...(m.networkPayouts ?? {}) };
+    const changed: { set: SettlementAddress; previous?: string }[] = [];
+    for (const chain of list) {
+      const asset = this.payoutNetworks().includes(chain) ? payoutAssetOn(chain, this.symbolOf(m.settlement)) : null;
+      if (!asset) throw new EngineError("INVALID_REQUEST", "payouts aren't available on this network");
+      if (chain === m.settlement.chain) throw new EngineError("INVALID_REQUEST", `${CHAINS[chain].name} is your main payout network; change its address in the main payout settings`);
+      const current = payouts[chain] ?? null;
+      const issues = reviewSettlementChange(current, chain, next, known);
+      if (issues.includes("invalid")) throw new EngineError("INVALID_REQUEST", `that isn't a ${CHAINS[chain].name} address`);
+      if (issues.includes("lookalike_of_known")) throw new EngineError("INVALID_REQUEST", "that address looks like one you already use but isn't the same. Copy it again from your wallet");
+      // Already set to this address: left alone, so saving again never restarts its wait.
+      if (issues.includes("same_as_current")) continue;
+      if (paysDirect(chain)) await this.mustBeWallet(chain, next);
+      const set: SettlementAddress = { chain, token: asset.address, address: normalizeAddress(chain, next), confirmedAt: this.confirmedAt(now), ...(paysDirect(chain) ? { walletSeen: true } : {}) };
+      payouts[chain] = set;
+      changed.push({ set, ...(current ? { previous: current.address } : {}) });
+    }
+    if (!changed.length) throw new EngineError("INVALID_REQUEST", "that's already your address there");
+    const saved: Merchant = { ...m, networkPayouts: payouts };
+    await this.save(m, saved);
+    for (const { set, previous } of changed) {
+      await this.notify(saved, "project.payout_address_changed", { chain: set.chain, ...(previous ? { previous_address: previous } : {}), new_address: set.address, usable_from: settlementUnlocksAt(set).toISOString() });
+    }
+    return saved;
+  }
+
+  /** Stops offering a network. Payments already under way there are still paid out to the address they were given. */
+  async removeNetworkPayout(merchantId: string, chain: ChainId): Promise<Merchant> {
+    const m = await this.merchant(merchantId);
+    if (!m.networkPayouts?.[chain]) throw new EngineError("NOT_FOUND", "there's no payout address on this network");
+    const { [chain]: _gone, ...rest } = m.networkPayouts;
+    const saved: Merchant = { ...m, networkPayouts: rest };
+    await this.save(m, saved);
+    return saved;
+  }
+
+  private async seenOnNetwork(chain: ChainId, address: string): Promise<{ walletSeen?: true }> {
+    if (!paysDirect(chain) || !this.payoutNetworks().includes(chain)) return {};
+    await this.mustBeWallet(chain, address);
+    return { walletSeen: true };
+  }
+  /** A Solana address has no built-in typo check, so it must be a wallet both providers can see. */
+  private async mustBeWallet(chain: ChainId, address: string): Promise<void> {
+    if (address === this.cfg.hotWallets[chain]) throw new EngineError("INVALID_REQUEST", "That address belongs to Recievr, not to you.");
+    if (!(await this.payableWallet(chain, address)))
+      throw new EngineError("INVALID_REQUEST", `We can't find a wallet at that ${CHAINS[chain].name} address. Copy it again from your wallet. If the wallet is new, send it a little ${CHAINS[chain].nativeSymbol} first.`);
+  }
+
+  /** The business's payout address on another network, once it can be used. */
+  private awayPayout(m: Merchant, chain: ChainId, now: Date): SettlementAddress | null {
+    const p = m.networkPayouts?.[chain];
+    if (!p) return null;
+    return (this.cfg.sandbox && !this.cfg.livemode) || canForwardTo(p, now) ? p : null;
+  }
+
+  /**
+   * The networks a customer may pay this business on. Money is paid out on the network it arrives on, so an EVM
+   * network counts only when it is the main payout network or has a payout address of its own. Same-coin networks
+   * have their own rule (quoteSameCoin). If the business's own choice leaves none, its main network stays.
+   */
+  private networksFor(m: Merchant, now: Date): ChainId[] {
+    const chosen = m.settings?.networks ?? CHECKOUT_CHAINS;
+    if (this.cfg.crossNetworkPayouts) return [...chosen];
+    const payable = chosen.filter((c) => c === m.settlement.chain || SAME_COIN_CHAINS.includes(c) || this.awayPayout(m, c, now) !== null);
+    return payable.length ? payable : [m.settlement.chain];
+  }
+
+  /** Points a checkout's payout at `chain`, or back at the business's main one. */
+  private aim(s: Session, m: Merchant, chain: ChainId, now: Date): void {
+    const home = s.away?.home ?? { token: s.settlementToken, ...(s.payTo !== undefined ? { payTo: s.payTo } : {}) };
+    const payout = chain === home.token.chain ? null : this.awayPayout(m, chain, now);
+    if (payout) {
+      s.away = { payout, home };
+      s.settlementToken = findVerified(chain, payout.token) as Token;
+      s.payTo = payout.address;
+    } else if (s.away) {
+      s.settlementToken = home.token;
+      if (home.payTo !== undefined) s.payTo = home.payTo;
+      else delete s.payTo;
+      delete s.away;
+    }
   }
 
   /** Paid on a same-coin network: one transaction from the deposit address pays the business and Recievr's fee. */
@@ -2009,6 +2745,134 @@ export class RecievrEngine {
     };
   }
 
+  /* ---------- paying with local money ---------- */
+
+  private async localHolds(s: Session, now: Date): Promise<boolean> {
+    if (!s.local) return false;
+    return now < s.local.until || (this.ports.localHeld ? await this.ports.localHeld(s.id) : true);
+  }
+
+  /** Another way of paying is under way, so nothing else may be paid and the checkout can't run out. */
+  private async holds(s: Session, now: Date): Promise<boolean> {
+    return (await this.localHolds(s, now)) || (!!s.card && (now < s.card.until || !!(await this.ports.cardHeld?.(s.id))));
+  }
+
+  /* ---------- paying by card ---------- */
+
+  /** Keeps this checkout for a card payment, so it can't be paid another way as well. Asked again, the same answer. */
+  async beginCard(clientToken: string): Promise<{ sessionId: string; merchantId: string; amountCents: number; label: string }> {
+    const id = await this.sessionIdByToken(clientToken);
+    this.limit(`quote:${id}`, LIMITS.quote);
+    const now = this.ports.clock.now();
+    const s = await this.mutate(id, async (s) => {
+      if (!this.ports.cardHeld) throw new EngineError("NOT_FOUND", "not found");
+      const mine = !!s.card && (await this.ports.cardHeld(id));
+      if (s.state !== "open" && s.state !== "awaiting_payment") throw new EngineError("SESSION_CLOSED", "this checkout can no longer be paid this way");
+      if (mine) return false;
+      if (now >= s.expiresAt) throw new EngineError("SESSION_CLOSED", "this checkout has expired");
+      if (s.deposits.length > 0 || s.routerEvents.length > 0) throw new EngineError("SESSION_CLOSED", "a payment has already been seen for this checkout");
+      if (await this.localHolds(s, now)) throw new EngineError("SESSION_CLOSED", "You already have a payment open for this. Finish it first, so you don't pay twice.");
+      if (this.cfg.payerDetailsCents > 0 && s.amountCents >= this.cfg.payerDetailsCents && !s.payer) throw new EngineError("QUOTE_REFUSED", "For a payment this size, add your name and country first.");
+      s.card = { until: new Date(now.getTime() + 60_000) };
+    });
+    if (!s) throw new EngineError("NOT_FOUND", "checkout not found");
+    const m = (await this.store.getMerchant(s.merchantId)) as Merchant;
+    // Recievr takes nothing from a card payment, so its fee isn't added to one.
+    return { sessionId: s.id, merchantId: s.merchantId, amountCents: s.baseCents ?? s.amountCents, label: `${m.name}: ${s.reference}`.slice(0, 120) };
+  }
+
+  /** The page exists, or never will: from here only a real card payment keeps the checkout. */
+  async cardBegun(sessionId: string): Promise<void> {
+    await this.mutate(sessionId, (s) => (s.card && !s.card.paid ? void (s.card.until = this.ports.clock.now()) : false));
+  }
+
+  /** The provider's own answer: paid, and later any refund or dispute. Telling it twice changes nothing. */
+  async cardPaid(sessionId: string, paid: CardPaid): Promise<void> {
+    await this.mutate(sessionId, (s) => {
+      const was = s.card?.paid;
+      if (was?.id === paid.id) {
+        if (was.refundedCents === paid.refundedCents && was.disputed === paid.disputed) return false;
+        (s.card as { paid?: CardPaid }).paid = { ...paid, paidAt: was.paidAt };
+        if (paid.disputed && !was.disputed) this.emit(s, "checkout.session.disputed", { mode: "card", card_payment: paid.id });
+        if (paid.refundedCents > was.refundedCents) this.emit(s, "checkout.session.refunded", { mode: "card", card_payment: paid.id, refunded_cents: paid.refundedCents });
+        return;
+      }
+      if (s.state === "open") this.apply(s, "quote_issued");
+      if (was || s.deposits.length || s.routerEvents.length || !canTransition(s.state, "payment_confirmed")) {
+        // Paid another way too. The business gives the card payment back in its own account.
+        if (s.duplicates.includes(paid.id)) return false;
+        s.duplicates.push(paid.id);
+        noteOnce(s, `also paid by card (${paid.id}): refund it in the card account`);
+        this.emit(s, "checkout.session.refund_due", { card_payment: paid.id, reason: "duplicate_payment" });
+        return;
+      }
+      s.card = { until: paid.paidAt, paid };
+      // The fee a customer pays on coins was never part of this sale.
+      s.amountCents = paid.amountCents;
+      delete s.baseCents;
+      // A coin picked earlier wasn't what paid.
+      delete s.quote;
+      delete s.progress;
+      this.apply(s, "payment_confirmed");
+      if (this.apply(s, "settled_direct")) this.emit(s, "checkout.session.completed", { mode: "card", card_payment: paid.id });
+    });
+  }
+
+  /** What a payment partner must lock for this checkout. Looking changes nothing. */
+  async localTerms(clientToken: string): Promise<{ sessionId: string; merchant: string; units: bigint }> {
+    const { s, merchant, units } = await this.localReady(await this.sessionIdByToken(clientToken));
+    return { sessionId: s.id, merchant, units };
+  }
+
+  private async localReady(id: string): Promise<{ s: Session; version: number; merchant: string; units: bigint; address: string }> {
+    this.limit(`quote:${id}`, LIMITS.quote);
+    const local = this.cfg.local;
+    const st = await this.store.getSession(id);
+    if (!local || !st) throw new EngineError("NOT_FOUND", "not found");
+    const s = st.value;
+    const now = this.ports.clock.now();
+    if ((s.state !== "open" && s.state !== "awaiting_payment") || now >= s.expiresAt) throw new EngineError("SESSION_CLOSED", "this checkout can no longer be paid this way");
+    if (s.deposits.length > 0 || s.routerEvents.length > 0) throw new EngineError("SESSION_CLOSED", "a payment has already been seen for this checkout");
+    if (await this.holds(s, now)) throw new EngineError("SESSION_CLOSED", "You already have a payment open for this. Finish it first, so you don't pay twice.");
+    if (this.cfg.payerDetailsCents > 0 && s.amountCents >= this.cfg.payerDetailsCents && !s.payer) throw new EngineError("QUOTE_REFUSED", "For a payment this size, add your name and country first.");
+    const m = (await this.store.getMerchant(s.merchantId)) as Merchant;
+    const refused = new EngineError("QUOTE_REFUSED", "This shop can't take local money right now. Pay another way.");
+    if (!this.networksFor(m, now).includes(local.chain)) throw refused;
+    this.aim(s, m, local.chain, now);
+    const payout = s.away?.payout ?? m.settlement;
+    if (!canForwardTo(payout, now) || s.settlementToken.chain !== local.chain || !sameAddress(local.chain, s.settlementToken.address, local.token)) throw refused;
+    const facts = await this.ports.tokens.facts(local.chain, local.token);
+    if (!facts || !assessToken(facts, "wallet", s.amountCents).ok) throw refused;
+    return { s, version: st.version, merchant: s.payTo ?? payout.address, units: requiredSettlement(s.amountCents, s.settlementToken), address: local.address };
+  }
+
+  /** One checkout for the owner dashboard: which shop and order it is. */
+  async sessionForOwner(id: string): Promise<{ merchantId: string; reference: string } | null> {
+    const s = (await this.store.getSession(id))?.value;
+    return s ? { merchantId: s.merchantId, reference: s.reference } : null;
+  }
+
+  /** Keeps this checkout for a local payment while a partner is found, so it can't be paid in crypto as well. */
+  async beginLocal(clientToken: string): Promise<{ sessionId: string; ref: string; merchant: string; units: bigint }> {
+    const { s, version, merchant, units, address } = await this.localReady(await this.sessionIdByToken(clientToken));
+    const now = this.ports.clock.now();
+    s.local = { contract: address, merchant, until: new Date(now.getTime() + 180_000) };
+    s.quote = { mode: "local", token: s.settlementToken, payAmount: units, minOut: units, expiresAt: s.expiresAt };
+    this.apply(s, "quote_issued");
+    try {
+      await this.store.saveSession(s, version, []);
+    } catch (err) {
+      if (err instanceof ConflictError) throw new EngineError("BUSY", "this checkout just changed; try again");
+      throw err;
+    }
+    return { sessionId: s.id, ref: s.ref, merchant, units };
+  }
+
+  /** The search is over: from here only a real order keeps the checkout. */
+  async localSearched(sessionId: string): Promise<void> {
+    await this.mutate(sessionId, (s) => (s.local ? void (s.local.until = this.ports.clock.now()) : false));
+  }
+
   /* ---------- the customer's voice ---------- */
 
   /**
@@ -2091,14 +2955,24 @@ export class RecievrEngine {
       return { outcome: "not_yet_visible" };
     }
     const mine = found.filter((t) => normalizeKey(chain, t.to) === address);
-    if (chain !== q.token.chain) return mine.length ? { outcome: "wrong_network", otherChain: chain } : { outcome: found.length ? "not_to_this_order" : "not_yet_visible" };
+    if (chain !== q.token.chain) {
+      if (!mine.length) return { outcome: found.length ? "not_to_this_order" : "not_yet_visible" };
+      // The right address on the wrong network: matched if it can be, exactly as when the watcher sees it.
+      for (const t of mine) {
+        const r = await this.rescue(chain, t.to, transferOf(t));
+        if (r === "taken") await this.advanceOne(s.id);
+        // "soon": it will be matched once it's confirmed there.
+        if (r !== "no") return { outcome: "found" };
+      }
+      return { outcome: "wrong_network", otherChain: chain };
+    }
     if (!mine.length) return { outcome: found.length ? "not_to_this_order" : "not_yet_visible" };
     const asked = normalizeKey(chain, q.token.address);
     const right = mine.filter((t) => normalizeKey(chain, t.token) === asked);
     if (!right.length) return { outcome: "wrong_coin" };
     const known = right.every((t) => s.deposits.some((d) => d.txHash.toLowerCase() === t.txHash.toLowerCase() && d.logIndex === t.logIndex));
     // Same door as the watcher: the deposit is checked in full when the session is evaluated.
-    for (const t of right) await this.ingestDeposit(chain, t.to, { txHash: t.txHash, logIndex: t.logIndex, token: t.token, amount: t.amount, senders: t.senders, depth: t.depth, canonical: t.canonical, succeeded: t.succeeded, seenAt: t.seenAt });
+    for (const t of right) await this.ingestDeposit(chain, t.to, transferOf(t));
     if (!known) await this.advanceOne(s.id);
     return { outcome: known ? "already_seen" : "found" };
   }
@@ -2141,7 +3015,7 @@ export class RecievrEngine {
     return this.view(s);
   }
 
-  async requestReceipt(clientToken: string, input: { email: string; consent: boolean }): Promise<CheckoutView> {
+  async requestReceipt(clientToken: string, input: { email: string; consent: boolean; lang?: ConsentLanguage }): Promise<CheckoutView> {
     const id = await this.sessionIdByToken(clientToken);
     if (!this.ports.receipts) throw new EngineError("INVALID_REQUEST", "Emailed receipts aren't available for this payment.");
     if (input.consent !== true) throw new EngineError("INVALID_REQUEST", "Please agree to how we use your email first.");
@@ -2151,7 +3025,7 @@ export class RecievrEngine {
     const s = await this.mutate(id, (s) => {
       if (s.receipt?.queuedAt) throw new EngineError("SESSION_CLOSED", "Your receipt is already on its way.");
       if (s.state === "refunded" || s.state === "failed" || s.state === "held") throw new EngineError("SESSION_CLOSED", "A receipt isn't available for this payment.");
-      s.receipt = { email, masked: maskEmail(email), consentAt: this.ports.clock.now(), consentVersion: RECEIPT_CONSENT_VERSION };
+      s.receipt = { email, masked: maskEmail(email), consentAt: this.ports.clock.now(), consentVersion: input.lang && input.lang !== "en" ? `${RECEIPT_CONSENT_VERSION}/${input.lang}` : RECEIPT_CONSENT_VERSION };
       if (DONE_STATES.has(s.state)) this.queueReceipt(s);
     });
     if (!s) throw new EngineError("NOT_FOUND", "checkout not found");
@@ -2222,6 +3096,7 @@ export class RecievrEngine {
       reference: s.reference,
       amountCents: s.amountCents,
       paidAt: new Date(paidAt),
+      ...(s.card?.paid ? { byCard: true as const } : {}),
       ...(s.quote ? { paidWith: { amount: formatUnits(s.quote.payAmount, s.quote.token.decimals, 6), symbol: s.quote.token.symbol, chainName: CHAINS[s.quote.token.chain].name } } : {}),
       ...(s.payment?.txHash ? { txHash: s.payment.txHash } : {}),
       ...(chain ? { chain } : {}),
@@ -2316,7 +3191,7 @@ export class RecievrEngine {
     const min = MIN_COUNTED_COIN[chainId];
     if (min !== undefined && t.token === NATIVE && t.amount < min) return false;
     const id = await this.store.sessionIdBy("deposit", `${chainId}:${normalizeKey(chainId, address)}`);
-    if (!id) return false;
+    if (!id) return (await this.rescue(chainId, address, t, true)) === "taken";
     return (
       (await this.mutate(id, (s) => {
         const known = s.deposits.some((x) => x.txHash.toLowerCase() === t.txHash.toLowerCase() && x.logIndex === t.logIndex);
@@ -2324,6 +3199,103 @@ export class RecievrEngine {
         upsert(s.deposits, t);
       })) !== null
     );
+  }
+
+  /**
+   * Money that reached a checkout's address on another EVM network than the one the customer was shown. The address
+   * comes from one key, so it is the same on every EVM network and belongs to this one checkout on all of them.
+   *
+   * It is taken as if the customer had picked that network, and only where they could have: the network is watched,
+   * the signer's key for this address reaches it, the business has a payout address on it, and nothing has arrived
+   * for this checkout yet. Then it goes through every normal check (coin, peg, amount, depth, screening) there.
+   *
+   * One transfer must cover the whole price and already be final. Otherwise anyone who saw the address could send
+   * a cent on another network and move the checkout away from the customer who is about to pay it.
+   *
+   * Anything else goes to a person, once per transaction.
+   */
+  private async rescue(chainId: ChainId, address: string, t: DepositTransfer, flag = false): Promise<"taken" | "soon" | "no"> {
+    if (CHAINS[chainId]?.family !== "evm" || !t.canonical || !t.succeeded) return "no";
+    const key = normalizeKey(chainId, address);
+    let id: string | null = null;
+    for (const c of this.cfg.depositChains) {
+      if (c === chainId || CHAINS[c].family !== "evm") continue;
+      if ((id = await this.store.sessionIdBy("deposit", `${c}:${key}`))) break;
+    }
+    if (!id) return "no";
+    const token = findVerified(chainId, t.token);
+    if (!token) return "no";
+    const m0 = (await this.store.getSession(id))?.value.merchantId;
+    const m = m0 ? await this.store.getMerchant(m0) : null;
+    if (!m) return "no";
+    let result: "taken" | "soon" | "no" = "no";
+    await this.mutate(id, (s) => {
+      result = "no";
+      const q = s.quote;
+      const now = this.ports.clock.now();
+      const from = q?.token.chain;
+      if (!q || q.mode !== "deposit" || !from || from === chainId) return false;
+      const terms = this.termsOn(s, q, token);
+      const main = s.away?.home.token.chain ?? s.settlementToken.chain;
+      const possible =
+        (s.state === "awaiting_payment" || s.state === "expired") &&
+        s.deposits.length === 0 &&
+        !s.tunnel &&
+        s.depositIndex !== undefined &&
+        this.cfg.depositChains.includes(chainId) &&
+        (token.address !== NATIVE || this.cfg.nativeDepositChains.includes(chainId)) &&
+        this.sameKeyOn(chainId, s.depositIndex, key) &&
+        this.walletFor(chainId, s.vault) !== undefined &&
+        (chainId === main || this.awayPayout(m, chainId, now) !== null) &&
+        terms !== null &&
+        t.amount >= terms - (terms * BigInt(toleranceFor(s.amountCents, this.cfg))) / BigInt(s.amountCents);
+      if (possible && t.depth < confirmationsFor(chainId, s.amountCents)) {
+        result = "soon";
+        return false;
+      }
+      if (!possible) {
+        if (!flag || !worthLooking(token, t.amount)) return false;
+        return this.flagStray(s, chainId, t);
+      }
+      this.aim(s, m, chainId, now);
+      const required = requiredSettlement(s.amountCents, s.settlementToken);
+      const same = isSameToken(token, s.settlementToken);
+      const minOut = same || token.class !== "usd-stable" ? required : (required * BigInt(10_000 - this.cfg.stableSwapToleranceBps)) / 10_000n;
+      s.quote = { mode: "deposit", token, payAmount: terms as bigint, minOut, expiresAt: q.expiresAt, depositAddress: normalizeAddress(chainId, address), uri: null };
+      s.depositKey = `${chainId}:${key}`;
+      s.movedFrom = from;
+      s.notes.push(`sent on ${CHAINS[chainId].name} instead of ${CHAINS[from].name}: matched to this checkout`);
+      upsert(s.deposits, t);
+      result = "taken";
+    });
+    return result;
+  }
+
+  /** What this coin on another network has to amount to, or null when the price shown says nothing about it. */
+  private termsOn(s: Session, q: SessionQuote, token: Token): bigint | null {
+    if (token.class === "usd-stable") return centsToUnits(s.amountCents, token.decimals);
+    // The same coin at the same locked price. Any other coin was never priced for this customer.
+    return token.symbol === q.token.symbol && token.decimals === q.token.decimals && q.token.class === token.class ? q.payAmount : null;
+  }
+
+  /** Does the key the signer would use on this network own this very address? Never assumed. */
+  private sameKeyOn(chain: ChainId, index: number, key: string): boolean {
+    const own = this.ports.deposits.addressAt?.(chain, index);
+    return !!own && normalizeKey(chain, own) === key;
+  }
+
+  /** Puts money that arrived on another network, and can't be matched on its own, in front of a person. */
+  private flagStray(s: Session, chain: ChainId, t: DepositTransfer): boolean {
+    const tx = normalizeTx(chain, t.txHash);
+    const seen = s.reports ?? [];
+    if (seen.some((r) => r.txHash === tx && r.chain === chain && r.outcome === "wrong_network")) return false;
+    if (t.depth < confirmationsFor(chain, s.amountCents)) return false;
+    if (seen.filter((r) => r.escalated).length >= REPORT_LIMITS.escalations) return false;
+    const report: Report = { id: this.ports.random.id("rpt"), at: this.ports.clock.now(), category: "wrong_coin", txHash: tx, chain, outcome: "wrong_network", escalated: true };
+    (s.reports ??= []).push(report);
+    noteOnce(s, `money reached this address on ${CHAINS[chain].name} and needs a person: ${tx}`);
+    this.emit(s, "checkout.session.issue_reported", { report_id: report.id, category: report.category, outcome: report.outcome });
+    return true;
   }
 
   /** A watcher saw a `Paid` log. Matched to a session by its reference; checked in full at evaluation. */
@@ -2421,22 +3393,26 @@ export class RecievrEngine {
 
   private async advance(s: Session): Promise<void> {
     const now = this.ports.clock.now();
+    // Nobody paid, and nothing sent now would count: the buyer's address has no more use.
+    if (s.delivery && s.state === "expired" && now.getTime() > s.expiresAt.getTime() + this.cfg.lateWindowSeconds * 1000) delete s.delivery;
     if (s.state === "open") {
       // Nobody picked a coin. The merchant is told, as for any other checkout that closes empty.
-      if (now >= s.expiresAt && this.apply(s, "window_closed_empty")) this.emit(s, "checkout.session.expired", {});
+      if (now >= s.expiresAt && !(await this.holds(s, now)) && this.apply(s, "window_closed_empty")) this.emit(s, "checkout.session.expired", {});
       return;
     }
     const q = s.quote;
     if (!q) return;
     if (["awaiting_payment", "confirming", "expired", "underpaid", "held", "paid"].includes(s.state)) {
-      if (q.mode === "wallet") this.evaluateWallet(s, q, now, (await this.store.getMerchant(s.merchantId)) as Merchant);
+      if (q.mode === "wallet" || q.mode === "local") this.evaluateWallet(s, q, now, (await this.store.getMerchant(s.merchantId)) as Merchant, await this.holds(s, now));
       else await this.evaluateDeposits(s, q, now);
     }
     if (q.mode === "deposit" && s.sameCoin) {
       if (s.state === "paid") await this.startSweep(s, q);
       if (s.state === "converting") await this.finishSweep(s);
     } else if (q.mode === "deposit" && s.tunnel) {
-      if (s.state === "paid") await this.startTunnel(s, q);
+      if (paysDirect(s.tunnel.chain)) {
+        if (s.state === "paid" || s.state === "converting") await this.startDirect(s, q, now);
+      } else if (s.state === "paid") await this.startTunnel(s, q);
       if (s.state === "converting") this.finishTunnel(s);
     } else if (q.mode === "deposit") {
       if (s.state === "paid") await this.startConversion(s, q);
@@ -2445,15 +3421,18 @@ export class RecievrEngine {
     }
   }
 
-  private evaluateWallet(s: Session, q: SessionQuote, now: Date, m: Merchant): void {
-    const router = this.cfg.routers[q.token.chain] as string;
+  /** `held`: a local payment is still being settled, so the checkout can't run out yet. */
+  private evaluateWallet(s: Session, q: SessionQuote, now: Date, m: Merchant, held: boolean): void {
+    const router = q.mode === "local" ? (s.local?.contract ?? (this.cfg.local?.address as string)) : (this.cfg.routers[q.token.chain] as string);
+    // An address shown earlier for this checkout was paid too: nothing else would ever mention it.
+    if (q.mode === "local" && s.deposits.length) noteOnce(s, "crypto also reached this checkout's address while it was being paid with local money: a person needs to look");
     const split = splitFee(q.minOut, this.cfg.feeBps);
     const r = evaluateWalletPayment(
       {
         chain: s.settlementToken.chain,
         router,
         ref: s.ref,
-        merchant: s.payTo ?? m.settlement.address,
+        merchant: s.local?.merchant ?? s.payTo ?? m.settlement.address,
         token: s.settlementToken.address,
         merchantAmount: split.merchant,
         feeAmount: split.fee,
@@ -2471,16 +3450,16 @@ export class RecievrEngine {
     }
     switch (r.status) {
       case "confirming":
-        if (this.apply(s, "payment_seen")) this.emit(s, "checkout.session.payment_detected", { mode: "wallet", confirmations_needed: CHAINS[s.settlementToken.chain].confirmations });
+        if (this.apply(s, "payment_seen")) this.emit(s, "checkout.session.payment_detected", { mode: q.mode, confirmations_needed: CHAINS[s.settlementToken.chain].confirmations });
         break;
       case "paid":
         s.payment = { txHash: (r.payment as RouterPaidEvent).txHash, chain: s.settlementToken.chain };
         this.apply(s, "payment_confirmed");
         // The router already paid the merchant inside the customer's transaction.
-        if (this.apply(s, "settled_direct")) this.emit(s, "checkout.session.completed", { mode: "wallet", tx_hash: s.payment.txHash });
+        if (this.apply(s, "settled_direct")) this.emit(s, "checkout.session.completed", { mode: q.mode, tx_hash: s.payment.txHash });
         break;
       case "expired":
-        if (s.state === "awaiting_payment" && now >= s.expiresAt && this.apply(s, "window_closed_empty")) this.emit(s, "checkout.session.expired", {});
+        if (!held && s.state === "awaiting_payment" && now >= s.expiresAt && this.apply(s, "window_closed_empty")) this.emit(s, "checkout.session.expired", {});
         break;
       case "reorged":
         this.apply(s, "payment_reorged");
@@ -2492,7 +3471,10 @@ export class RecievrEngine {
     const chainId = q.token.chain;
     // A payment whose sender couldn't be found can't be screened: it stands for a flagged sender, so it is held
     // for a person and never paid on. Its money is still counted and kept.
-    const deposits = s.deposits.map((d) => (d.senders.length ? d : { ...d, senders: [UNKNOWN_SENDER] }));
+    // Paid out directly, nothing is swapped: another coin at this address is kept for a person, never counted as this one.
+    const counted = paysDirect(chainId) ? s.deposits.filter((d) => sameAddress(chainId, d.token, q.token.address)) : s.deposits;
+    for (const d of s.deposits) if (!counted.includes(d)) noteOnce(s, `another coin (${d.token}) arrived in ${d.txHash}: set aside for review`);
+    const deposits = counted.map((d) => (d.senders.length ? d : { ...d, senders: [UNKNOWN_SENDER] }));
     const senders = [...new Set(deposits.flatMap((d) => d.senders))].filter((a) => a !== UNKNOWN_SENDER);
     const flagged = new Set<string>(deposits.some((d) => d.senders[0] === UNKNOWN_SENDER) ? [UNKNOWN_SENDER] : []);
     for (const a of senders) {
@@ -2537,7 +3519,7 @@ export class RecievrEngine {
           const txHash = firstCountedTx(s.deposits) ?? "";
           if (this.apply(s, "payment_confirmed")) {
             s.payment = { txHash, chain: chainId };
-            this.emit(s, "checkout.session.completed", { mode: "deposit", tx_hash: txHash, received_cents: r.valuedCents, overpaid_cents: r.overpaidCents });
+            this.emit(s, "checkout.session.completed", { mode: "deposit", tx_hash: txHash, received_cents: r.valuedCents, overpaid_cents: r.overpaidCents, ...(s.movedFrom ? { paid_on: chainId, asked_on: s.movedFrom } : {}) });
           }
         }
         break;
@@ -2556,7 +3538,7 @@ export class RecievrEngine {
         break;
       case "expired":
         if (s.state === "confirming") this.apply(s, "payment_reorged");
-        if (s.state === "awaiting_payment" && this.apply(s, "window_closed_empty")) this.emit(s, "checkout.session.expired", {});
+        if (s.state === "awaiting_payment" && !(await this.holds(s, now)) && this.apply(s, "window_closed_empty")) this.emit(s, "checkout.session.expired", {});
         break;
       case "reorged":
         this.apply(s, "payment_reorged");
@@ -2571,7 +3553,16 @@ export class RecievrEngine {
   /** Addresses to watch now: open checkouts, plus closed ones still inside the late-payment window. */
   async watchedDepositKeys(): Promise<string[]> {
     const retireBefore = new Date(this.ports.clock.now().getTime() - this.cfg.lateWindowSeconds * 1000);
-    return this.store.watchedDepositKeys(retireBefore);
+    const keys = await this.store.watchedDepositKeys(retireBefore);
+    // An EVM address is the same on every EVM network, so each is watched on all of them: money sent on the wrong
+    // one is seen (see rescue).
+    const evm = this.cfg.depositChains.filter((c) => CHAINS[c].family === "evm");
+    const all = new Set(keys);
+    for (const k of keys) {
+      const at = k.indexOf(":");
+      if (CHAINS[k.slice(0, at) as ChainId]?.family === "evm") for (const c of evm) all.add(`${c}:${k.slice(at + 1)}`);
+    }
+    return [...all];
   }
 
   /**
@@ -2580,10 +3571,70 @@ export class RecievrEngine {
    * forwarder fixes the destination for good, so a just-changed address is
    * never baked into one.
    */
+  /** Everything that must be true before anyone is given an address on a network paid out directly. */
+  private async checkDirect(s: Session, pick: { chain: ChainId; token: string; mode: PaymentMode }, payout: SettlementAddress, now: Date): Promise<void> {
+    const no = (why: string) => new EngineError("QUOTE_REFUSED", why);
+    const tok = s.settlementToken;
+    if (pick.mode !== "deposit") throw no("Paying from a connected wallet isn't available on this network. Send to an address instead.");
+    // Nothing is swapped here, so only the coin the business is paid in.
+    if (pick.token !== tok.address) throw no(`On ${CHAINS[pick.chain].name}, this shop takes ${tok.symbol}. Pick it instead.`);
+    const to = s.payTo ?? payout.address;
+    const ready =
+      !!this.ports.signer.payDirect &&
+      !!this.cfg.hotWallets[pick.chain] &&
+      tok.chain === pick.chain &&
+      to !== this.cfg.hotWallets[pick.chain] &&
+      ((this.cfg.sandbox && !this.cfg.livemode) || canForwardTo(payout, now)) &&
+      (await this.payableWallet(pick.chain, to));
+    if (!ready) throw no("This network isn't available right now. Try another one.");
+  }
+  private async payableWallet(chain: ChainId, address: string): Promise<boolean> {
+    return !!this.ports.walletExists && (await this.ports.walletExists(chain, address).catch(() => false));
+  }
+
+  /** Networks a business can add a payout address for on this server. */
+  payoutNetworks(): ChainId[] {
+    return [...RECEIVING_CHAINS, ...this.cfg.depositChains.filter(paysDirect)];
+  }
+
+  /** What each side gets from `gross`: the same split when it is paid as when it is checked. */
+  private directSplit(s: Session, gross: bigint) {
+    return this.payoutSplit(s, gross);
+  }
+
+  /**
+   * Asks the signer to pay a checkout from its own address. Asked again, with the same key, only when nothing has
+   * been seen for a while: a Solana transaction that doesn't land soon never will, and the signer replaces it.
+   */
+  private async startDirect(s: Session, q: SessionQuote, now: Date): Promise<void> {
+    const conv = s.conversion as NonNullable<Session["conversion"]>;
+    const t = s.tunnel as NonNullable<Session["tunnel"]>;
+    const again = conv.hashes.length > 0;
+    if (again && (now.getTime() - (conv.askedAt?.getTime() ?? 0) < DIRECT_RETRY_MS)) return;
+    const feeTo = this.cfg.hotWallets[t.chain];
+    if (!this.ports.signer.payDirect || !feeTo) return void noteOnce(s, "payout waiting: this signer can't send on this network");
+    if (!q.depositAddress || s.depositIndex === undefined || conv.amountIn <= 0n) return void noteOnce(s, "payout waiting: no deposit address");
+    // Frozen on the first ask, so every ask with this key is for exactly the same payment.
+    conv.minOut ??= conv.amountIn;
+    const split = this.directSplit(s, conv.minOut);
+    if (split.merchant <= 0n) return void noteOnce(s, "payout waiting: less than the fee");
+    conv.askedAt = now;
+    try {
+      const signer = this.ports.signer as SignerPort & { payDirect: NonNullable<SignerPort["payDirect"]> };
+      const { txHash } = await signer.payDirect({ idempotencyKey: `direct:${s.id}`, chain: t.chain, token: s.settlementToken, source: { address: q.depositAddress, index: s.depositIndex }, to: t.intent.merchant, toAmount: split.merchant, feeTo, feeAmount: split.fee });
+      if (!conv.hashes.includes(txHash)) conv.hashes.push(txHash);
+      if (!again) this.apply(s, "conversion_started");
+    } catch (err) {
+      // Already sent once: a failure to ask again says nothing about whether that one landed, so it never fails the payment.
+      if (again) noteOnce(s, `payout not seen yet, and the signer couldn't be asked again: ${(err as Error).message}`);
+      else this.signerFailure(s, conv, err);
+    }
+  }
+
   private tunnelIntent(s: Session, m: Merchant, chain: ChainId, now: Date): TunnelIntent | null {
     if (!this.ports.tunnel || !this.ports.signer.flush) return null;
     if (s.settlementToken.chain !== chain) return null;
-    if (!canForwardTo(m.settlement, now)) return null;
+    if (!canForwardTo(s.away?.payout ?? m.settlement, now)) return null;
     const intent = { ref: s.ref, merchant: s.payTo ?? m.settlement.address, token: s.settlementToken.address };
     return this.ports.tunnel.address(chain, intent) ? intent : null;
   }
@@ -2616,7 +3667,7 @@ export class RecievrEngine {
     const t = s.tunnel as NonNullable<Session["tunnel"]>;
     const forwarder = (s.quote as SessionQuote).depositAddress as string;
     const ours = new Set(conv.hashes.map((h) => h.toLowerCase()));
-    const need = splitFee(conv.minOut ?? 0n, this.cfg.feeBps).merchant;
+    const need = paysDirect(t.chain) ? this.directSplit(s, conv.minOut ?? 0n).merchant : splitFee(conv.minOut ?? 0n, this.cfg.feeBps).merchant;
     const hits = t.transfers.filter(
       (x) => ours.has(x.txHash.toLowerCase()) && x.canonical && x.succeeded && sameAddress(t.chain, x.token, t.intent.token) && sameAddress(t.chain, x.from, forwarder),
     );
@@ -2757,7 +3808,7 @@ export class RecievrEngine {
       const m = merchants.get(s.merchantId);
       if (!m) continue;
       // Fresh addresses: any of them will do. A fixed address: only payments meant for the same one go together.
-      const dest = m.settlementXpub ? "fresh" : (s.payTo ?? m.settlement.address);
+      const dest = m.settlementXpub && !s.away ? "fresh" : (s.payTo ?? m.settlement.address);
       const key = `${s.merchantId}|${s.vault ?? "-"}|${s.settlementToken.chain}|${s.settlementToken.address}|${dest}`;
       fresh.set(key, [...(fresh.get(key) ?? []), s]);
     }
@@ -2793,7 +3844,7 @@ export class RecievrEngine {
     try {
       // Test mode never waits on a new payout address, whichever way the project was added and whenever.
       const unheld = this.cfg.sandbox && !this.cfg.livemode ? { confirmedAt: new Date(0) } : {};
-      plan = planForward(id, { ...m.settlement, address: first.payTo ?? m.settlement.address, ...unheld }, total, this.cfg.feeBps, now);
+      plan = planForward(id, { ...(first.away?.payout ?? m.settlement), address: first.payTo ?? m.settlement.address, ...unheld }, total, this.cfg.feeBps, now);
     } catch (err) {
       const note = err instanceof SettlementError && (err.code === "ADDRESS_LOCKED" || err.code === "TEST_TRANSFER_NEEDED") ? `forward waiting: ${err.code}` : `forward not planned: ${err instanceof Error ? err.message : String(err)}`;
       for (const s of group) await this.mutate(s.id, (x) => noteOnce(x, note));
@@ -2910,7 +3961,8 @@ export class RecievrEngine {
    */
   forwarderOf(s: Session): { chain: ChainId; address: string | null; factory: string | null; ref: string; payout_address: string; token: string } | null {
     const t = s.tunnel;
-    if (!t) return null;
+    // An address the signer pays from is no contract: there is nothing for the merchant to call.
+    if (!t || paysDirect(t.chain)) return null;
     return { chain: t.chain, address: this.ports.tunnel?.address(t.chain, t.intent) ?? null, factory: this.ports.tunnel?.factory?.(t.chain) ?? null, ref: t.intent.ref, payout_address: t.intent.merchant, token: t.intent.token };
   }
 
@@ -2939,6 +3991,12 @@ export class RecievrEngine {
       }
       const m = await this.store.getMerchant(o.merchantId);
       if (!m) continue;
+      // No server to tell: nothing is owed, so nothing is retried and nobody is warned.
+      if (!m.webhookUrl) {
+        o.status = "skipped";
+        await this.store.updateOutbox(o);
+        continue;
+      }
       if (m.webhookEvents && !o.manual && !m.webhookEvents.includes(o.event.type) && o.event.type !== "webhook.test") {
         o.status = "skipped";
         await this.store.updateOutbox(o);
@@ -2998,7 +4056,7 @@ export class RecievrEngine {
     if (isDelivered(r.status)) {
       // Read again so a change made while the test was on its way isn't overwritten, and only mark the address that was tested.
       const fresh = await this.merchant(merchantId);
-      if (fresh.webhookUrl === m.webhookUrl) await this.store.putMerchant({ ...fresh, webhookCheckedAt: now });
+      if (fresh.webhookUrl === m.webhookUrl) await this.save(fresh, { ...fresh, webhookCheckedAt: now });
     }
     return { delivered: isDelivered(r.status), status: r.status, error: r.error, eventId: event.id, ms: Date.now() - started };
   }
@@ -3060,8 +4118,13 @@ function countedAmount(s: Session, q: SessionQuote, r: DepositEvaluation): bigin
 }
 
 /** Cents refunded so far; with `waiting`, refunds not yet sent count too. */
-export function refundedCents(s: Pick<Session, "refunds">, waiting: boolean): number {
-  return (s.refunds ?? []).filter((r) => r.status === "confirmed" || (waiting && (r.status === "waiting" || r.status === "asking"))).reduce((a, r) => a + r.amountCents, 0);
+/** What can still go back: everything the customer really paid, so an overpayment can be returned too. */
+export const refundableCents = (s: Pick<Session, "refunds" | "amountCents" | "receivedCents" | "card">): number => s.card?.paid ? 0 : Math.max(s.amountCents, s.receivedCents ?? 0) - refundedCents(s, true);
+/** How long a buyer's delivery details are kept after they paid. */
+export const DELIVERY_DAYS = 90;
+
+export function refundedCents(s: Pick<Session, "refunds" | "card">, waiting: boolean): number {
+  return (s.card?.paid?.refundedCents ?? 0) + (s.refunds ?? []).filter((r) => r.status === "confirmed" || (waiting && (r.status === "waiting" || r.status === "asking"))).reduce((a, r) => a + r.amountCents, 0);
 }
 
 /** Settlement coins are dollar stablecoins: one cent is 10^(decimals-2) units. */
@@ -3098,6 +4161,7 @@ export const SUBSCRIBABLE_EVENTS: readonly WebhookEventType[] = [
   "checkout.session.expired",
   "checkout.session.held",
   "checkout.session.refund_due",
+  "checkout.session.disputed",
   "checkout.session.issue_reported",
   "payout.settled",
   "payout.sent",
@@ -3142,6 +4206,8 @@ function sampleData(type: WebhookEventType): Record<string, unknown> {
       return { ...session, reason: "screening" };
     case "checkout.session.refund_due":
       return { ...session, tx_hash: tx, reason: "duplicate_payment" };
+    case "checkout.session.disputed":
+      return { ...session, mode: "card", card_payment: "sample_card_0001" };
     case "checkout.session.refunded":
       return { ...session, refund_id: "sample_rfd_0001", refund_cents: 4900, refunded_cents: 4900, chain: "base", symbol: "USDC", to: "0x" + "0".repeat(40), tx_hash: tx };
     case "checkout.session.issue_reported":

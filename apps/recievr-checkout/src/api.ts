@@ -43,7 +43,8 @@ export type SessionView = {
   settlement: { symbol: string; chainName: string };
   networks: Network[];
   options: PayOption[];
-  returnUrl: string;
+  /** The shop's website, when it has one. */
+  returnUrl?: string;
   /** Recievr's site with this shop's referral code; the footer mark links to it. */
   poweredBy?: string;
   /** Show a quiet line on the receipt inviting the customer to take crypto payments too. */
@@ -54,8 +55,18 @@ export type SessionView = {
   receipts?: { consent: string; requested?: ReceiptStatus };
   /** A payment this size asks for the customer's name and country before a token is picked. */
   payerDetails?: "needed" | "given";
+  /** Reference rates for an approximate local price. For reading only: the dollar amount is what is paid. */
+  localRates?: { asOf: string; perUsd: Record<string, number> };
   /** The shop's accent colour, as #rrggbb. */
   brandColor?: string;
+  /** The shop's own logo, on this same server. */
+  merchantLogo?: string;
+  /** This checkout can be paid from a bank account in these countries. `open`: one is already under way. */
+  localMoney?: { countries: { code: string; currency: string; methods: string[] }[]; open: boolean };
+  /** This checkout can be paid by card, on the provider's own page. `amountCents` can be less than the coin price: we take no fee on cards. */
+  card?: { wallets: string[]; amountCents: number; state: "none" | "open" | "paid" };
+  /** Where the customer left off, when they come back to a page they had open. */
+  resume?: { progress: Progress; quote?: QuoteView };
 };
 
 /** Where the customer's receipt goes (masked) and how far it got. */
@@ -80,7 +91,8 @@ export type QuoteView = {
   addressExpiresAt?: number | null;
 };
 
-export type Progress =
+/** `paidOn`: the customer sent it on another network than the one shown, and it was matched there. */
+export type Progress = { paidOn?: { chain: ChainId; chainName: string; symbol: string } } & (
   | { step: "awaiting" }
   | { step: "signing" }
   | { step: "detected"; at: number }
@@ -94,7 +106,7 @@ export type Progress =
       missingCents: number;
       /** Where to send the rest, when the order can still be finished. */
       topUp?: { address: string; symbol: string; chainName: string };
-    };
+    });
 
 export type ReportCategory = "not_showing" | "wrong_amount" | "wrong_coin" | "other";
 export type ReportInput = { category: ReportCategory; txHash?: string; chain?: ChainId; message?: string; contact?: string; askPerson?: boolean };
@@ -103,7 +115,41 @@ export type ReportAnswer = { id: string; outcome: ReportOutcome; escalated: bool
 
 export type TokenCheck = { ok: true; option: PayOption } | { ok: false; message: string };
 
+/** A payment from a bank account. Amounts are in the currency's smallest unit. */
+export type LocalView = {
+  step: "finding" | "pay" | "checking" | "help" | "try_again" | "paid" | "ended";
+  currency: string;
+  amount: string;
+  pay_by: string;
+  /** Only once the shop's money is locked. */
+  pay_to?: { method: string; bank: string; number: string; holder: string; code: string };
+};
+export interface LocalApi {
+  price(country: string): Promise<{ currency: string; amount: string } | null>;
+  /** Whether we know who is paying. Never why not. */
+  person(): Promise<"needed" | "waiting" | "no" | "yes">;
+  prove(): Promise<{ url: string }>;
+  start(country: string, agreed: string): Promise<LocalView>;
+  status(): Promise<LocalView>;
+  sent(): Promise<LocalView>;
+  /** The checkout's own word that the shop has been paid. Null until then. */
+  finished(): Promise<{ txHash: string; paidAt: number } | null>;
+}
+
+export interface CardApi {
+  /** The page to type the card on. Asked again, the same page. */
+  start(): Promise<{ url: string }>;
+  status(): Promise<"none" | "open" | "paid">;
+  /** Closes that page so another way can be used. Rejects while it might still be paid. */
+  leave(): Promise<"free" | "paid">;
+  finished(): Promise<{ paidAt: number } | null>;
+}
+
 export interface CheckoutApi {
+  /** Paying by card, where the session offers it. */
+  card?: CardApi;
+  /** Paying from a bank account, where the session offers it. */
+  local?: LocalApi;
   session(): Promise<SessionView>;
   quote(optionId: string, mode: Mode): Promise<QuoteView>;
   /**
@@ -122,6 +168,8 @@ export interface CheckoutApi {
   setPayer(name: string, country: string): Promise<void>;
   /** One rating, after paying. */
   feedback(rating: number, comment?: string): Promise<void>;
+  /** A link anyone can open to check this payment is real. */
+  proof(): Promise<{ url: string }>;
   /** Wallet mode: any token, by contract address. */
   checkToken(chain: ChainId, address: string): Promise<TokenCheck>;
 }

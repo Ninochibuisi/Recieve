@@ -8,6 +8,7 @@
  *   compare it to what we showed. Clipboard malware swaps the address
  *   between copy and paste; this is where the swap becomes visible.
  */
+import { T, t } from "../i18n";
 import { useState, type ReactNode } from "react";
 import { haptic, useToast } from "./feedback";
 import { CheckIcon, CopyIcon } from "./primitives";
@@ -48,10 +49,10 @@ export function CopyField({
       haptic("tap");
       setState("copied");
       onCopied?.();
-      notify("success", `${label} copied`, kind === "address" ? `${ends(value)}. Check the start and end after you paste.` : `${value}. Paste it as is, without rounding.`);
+      notify("success", t("{label} copied", { label }), kind === "address" ? t("{value}. Check the start and end after you paste.", { value: ends(value) }) : t("{value}. Paste it as is, without rounding.", { value }));
     } else {
       setState("failed");
-      notify("warn", "Couldn't copy", "Press and hold the text to copy it, or scan the QR code instead.");
+      notify("warn", t("Couldn't copy"), t("Press and hold the text to copy it, or scan the QR code instead."));
     }
   };
   return (
@@ -63,9 +64,9 @@ export function CopyField({
       </div>
       <div className="copy-card">
         <div className={`copy-value ${kind === "address" ? "mono" : "num"}`}>{display}</div>
-        <button className="copy-bar" onClick={copy} aria-label={`Copy ${label.toLowerCase()}: ${value}`}>
+        <button className="copy-bar" onClick={copy} aria-label={t("Copy {label}: {value}", { label: label.toLowerCase(), value })}>
           {state === "copied" ? <CheckIcon size={16} /> : <CopyIcon />}
-          <span>{state === "copied" ? "Copied" : `Copy ${label.toLowerCase()}`}</span>
+          <span>{state === "copied" ? t("Copied") : t("Copy {label}", { label: label.toLowerCase() })}</span>
           {state === "copied" && (
             <span className="copy-echo" role="status">
               <span className="mono">{ends(value)}</span>
@@ -101,21 +102,19 @@ export function PasteCheck({ expected, caseInsensitive }: { expected: string; ca
     const next = comparePasted(expected, v, caseInsensitive);
     if (next === "match") {
       haptic("success");
-      notify("success", "Address matches", "It's safe to paste this in your wallet.");
+      notify("success", t("Address matches"), t("It's safe to paste this in your wallet."));
     } else if (next === "mismatch" && v.trim().length >= expected.length - 2) {
       haptic("error");
-      notify("error", "Address doesn't match", "Don't send. Scan the QR code instead.");
+      notify("error", t("Address doesn't match"), t("Don't send. Scan the QR code instead."));
     }
   };
   return (
     <div className={`paste-check ${verdict}`}>
-      <label className="paste-label" htmlFor="paste-check">
-        Double-check before sending <span className="muted">(optional)</span>
-      </label>
+      <label className="paste-label" htmlFor="paste-check"><T k="Double-check before sending {optional}" v={{ optional: <span className="muted">{t("(optional)")}</span> }} /></label>
       <input
         id="paste-check"
         className="paste-input mono"
-        placeholder="Paste the address here"
+        placeholder={t("Paste the address here")}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         spellCheck={false}
@@ -126,16 +125,14 @@ export function PasteCheck({ expected, caseInsensitive }: { expected: string; ca
       <div className="paste-result" aria-live="polite">
         {verdict === "match" && (
           <>
-            <CheckIcon size={14} /> Exact match. Your clipboard is fine.
+            <CheckIcon size={14} /> {t("Exact match. Your clipboard is fine.")}
           </>
         )}
-        {verdict === "partial" && "So far so good. Paste the whole address."}
+        {verdict === "partial" && t("So far so good. Paste the whole address.")}
         {verdict === "mismatch" && (
-          <>
-            This isn't the address shown above. Something on your device may have changed your clipboard. Don't send. Scan the QR code instead.
-          </>
+          <>{t("This isn't the address shown above. Something on your device may have changed your clipboard. Don't send. Scan the QR code instead.")}</>
         )}
-        {verdict === "empty" && "Paste what you copied. We'll confirm it hasn't been swapped."}
+        {verdict === "empty" && t("Paste what you copied. We'll confirm it hasn't been swapped.")}
       </div>
     </div>
   );

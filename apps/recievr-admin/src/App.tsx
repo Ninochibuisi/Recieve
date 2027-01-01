@@ -1,29 +1,62 @@
-import { Logo, LogoIcon } from "./logo";
-import { useEffect, useState } from "react";
+import { Logo } from "./logo";
+import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
+import { flushSync } from "react-dom";
+import { routes } from "../../../brand/move";
 import { api, ApiError, passkeysWork, whenSignedOut, type Me } from "./api";
-import { Activity, Overview } from "./screens/home";
-import { NewProject } from "./screens/new-project";
-import { ProjectDetail } from "./screens/project";
-import { Projects } from "./screens/projects";
-import { Approvals } from "./screens/approvals";
-import { Businesses } from "./screens/businesses";
-import { Reports } from "./screens/reports";
-import { Security } from "./screens/security";
-import { Button, Field, Icon, StepUpHost, Toasts } from "./ui";
+import { Button, Dialog, Field, Icon, Loading, StepUpHost, Toasts } from "./ui";
+
+// Each page loads the first time it's opened. Overview comes with the shell's own request.
+const got: Record<string, unknown> = {};
+const part = <M,>(name: string, get: () => Promise<M>) => () => get().then((m) => ((got[name] = m), m));
+const at = {
+  approvals: part("approvals", () => import("./screens/approvals")),
+  businesses: part("businesses", () => import("./screens/businesses")),
+  disputes: part("disputes", () => import("./screens/disputes")),
+  home: part("home", () => import("./screens/home")),
+  "new-project": part("new-project", () => import("./screens/new-project")),
+  partners: part("partners", () => import("./screens/partners")),
+  project: part("project", () => import("./screens/project")),
+  projects: part("projects", () => import("./screens/projects")),
+  reports: part("reports", () => import("./screens/reports")),
+  security: part("security", () => import("./screens/security")),
+};
+/** A page already here is drawn at once, with no empty moment first. */
+function screen<M, P extends object>(name: string, get: () => Promise<M>, pick: (m: M) => ComponentType<P>): ComponentType<P> {
+  const Later = lazy(() => get().then((m) => ({ default: pick(m) }))) as unknown as ComponentType<P>;
+  return function Screen(props: P) {
+    const [Now] = useState(() => (got[name] ? pick(got[name] as M) : Later));
+    return <Now {...props} />;
+  };
+}
+const Overview = screen("home", at.home, (m) => m.Overview);
+const Activity = screen("home", at.home, (m) => m.Activity);
+const NewProject = screen("new-project", at["new-project"], (m) => m.NewProject);
+const ProjectDetail = screen("project", at.project, (m) => m.ProjectDetail);
+const Projects = screen("projects", at.projects, (m) => m.Projects);
+const Approvals = screen("approvals", at.approvals, (m) => m.Approvals);
+const Businesses = screen("businesses", at.businesses, (m) => m.Businesses);
+const Disputes = screen("disputes", at.disputes, (m) => m.Disputes);
+const Partners = screen("partners", at.partners, (m) => m.Partners);
+const Reports = screen("reports", at.reports, (m) => m.Reports);
+const Security = screen("security", at.security, (m) => m.Security);
 
 /* ---------- tiny hash router ---------- */
 
+/** What a page is about, when it's about one thing. */
+const thing = (path: string) => {
+  const p = (path.split("?")[0] ?? "").split("/").filter(Boolean);
+  return p[1] && p[1] !== "new" && p[0] !== "setup" ? p[1] : null;
+};
+const ready = (path: string) => {
+  const p = (path.split("?")[0] ?? "").split("/").filter(Boolean);
+  const name = p[0] === "projects" ? (p[1] === "new" ? "new-project" : p[1] ? "project" : "projects") : !p[0] || p[0] === "activity" ? "home" : p[0];
+  return name in at ? at[name as keyof typeof at]() : undefined;
+};
+
 export function useRoute(): string {
-  const [r, setR] = useState(location.hash.slice(1) || "/");
-  useEffect(() => {
-    const on = () => {
-      setR(location.hash.slice(1) || "/");
-      window.scrollTo(0, 0);
-    };
-    window.addEventListener("hashchange", on);
-    return () => window.removeEventListener("hashchange", on);
-  }, []);
-  return r;
+  const [path, setPath] = useState(location.hash.slice(1) || "/");
+  useEffect(() => routes({ apply: (p) => flushSync(() => setPath(p)), thing, ready }), []);
+  return path;
 }
 export const go = (path: string) => (location.hash = path);
 
@@ -43,13 +76,16 @@ export function App() {
   else if (setupToken) body = <Setup token={setupToken} onIn={refresh} />;
   else if (!me.signedIn) body = route === "/recover" ? <Recover onIn={refresh} /> : <SignIn onIn={refresh} />;
   else if (me.mode === "recovery") body = <RecoveryAddPasskey email={me.email} onDone={() => setMe({ signedIn: false })} />;
-  else body = <Shell email={me.email} testServer={me.testServer === true} onOut={() => setMe({ signedIn: false })} />;
+  else body = <Shell email={me.email} testServer={me.testServer === true} disputes={me.disputes === true} partners={me.partners === true} onOut={() => setMe({ signedIn: false })} />;
   return (
     <Toasts>
       <StepUpHost>{body}</StepUpHost>
     </Toasts>
   );
 }
+
+/** Nothing at zero: a mark that is always there stops being seen. */
+const Count = ({ n }: { n: number | undefined }) => (n ? <span className="count" aria-label={`${n} waiting`}>{n > 99 ? "99+" : n}</span> : null);
 
 function Brand() {
   return (
@@ -63,7 +99,7 @@ function Brand() {
 function NoPasskeys() {
   return passkeysWork() ? null : (
     <div className="notice tone-warn" role="alert">
-      This browser can't use passkeys. Open the dashboard in an up-to-date Safari, Chrome, Edge or Firefox.
+      This browser can't use passkeys. Update it, or use another.
     </div>
   );
 }
@@ -125,7 +161,7 @@ function SignIn({ onIn }: { onIn: () => void }) {
         <div>
           <h1 className="h1">Sign in</h1>
           <p className="muted" style={{ marginTop: 8 }}>
-            Only the owners of this Recievr can open it, with their passkey. Every sign-in is recorded.
+            Owners only. Every sign-in is recorded.
           </p>
         </div>
         <NoPasskeys />
@@ -203,7 +239,7 @@ function Setup({ token, onIn }: { token: string; onIn: () => void }) {
             </Button>
           </>
         ) : null}
-        <p className="signin-foot">This link works once and expires 30 minutes after it was made.</p>
+        <p className="signin-foot">Works once, for 30 minutes.</p>
       </form>
     </main>
   );
@@ -240,7 +276,7 @@ function Recover({ onIn }: { onIn: () => void }) {
         <div>
           <h1 className="h1">Recover access</h1>
           <p className="muted" style={{ marginTop: 8 }}>
-            You need both the code from your authenticator app and one of the recovery codes you saved. Then you can add a new passkey. Every owner is told.
+            You need your authenticator code and a recovery code. Every owner is told.
           </p>
         </div>
         <Problem error={error} />
@@ -248,7 +284,7 @@ function Recover({ onIn }: { onIn: () => void }) {
         <Field label="Code from your authenticator app">
           {(id) => <input id={id} className="input code-input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} required />}
         </Field>
-        <Field label="Recovery code" hint="One of the ten codes shown when you were added. Each works once.">
+        <Field label="Recovery code" hint="One of your ten. Each works once.">
           {(id, d) => <input id={id} aria-describedby={d} className="input mono" style={{ fontSize: 16 }} autoComplete="off" spellCheck={false} placeholder="xxxx-xxxx-xxxx-xxxx" value={rc} onChange={(e) => setRc(e.target.value)} required />}
         </Field>
         <Button kind="black" className="btn-lg btn-block" busy={busy} disabled={!email.includes("@") || code.length !== 6 || rc.replace(/[^a-z2-7]/gi, "").length !== 16}>
@@ -307,7 +343,7 @@ function RecoveryAddPasskey({ email, onDone }: { email: string; onDone: () => vo
 
 /* ---------- signed in ---------- */
 
-function Shell({ email, testServer, onOut }: { email: string; testServer: boolean; onOut: () => void }) {
+function Shell({ email, testServer, disputes, partners, onOut }: { email: string; testServer: boolean; disputes: boolean; partners: boolean; onOut: () => void }) {
   const route = useRoute();
   const parts = route.split("/").filter(Boolean);
   const section = parts[0] ?? "";
@@ -322,15 +358,34 @@ function Shell({ email, testServer, onOut }: { email: string; testServer: boolea
       document.removeEventListener("focusout", off);
     };
   }, []);
+  // How many of each wait for an owner, beside its name in the menu.
+  const [waits, setWaits] = useState<Record<string, number>>({});
+  useEffect(() => {
+    const look = () => {
+      if (document.visibilityState !== "visible") return;
+      api.overview().then((o) => setWaits({ "/approvals": o.checks.payoutsWaiting, "/reports": o.checks.reports, "/disputes": o.checks.disputes ?? 0, "/businesses": o.people?.reviewsWaiting ?? 0 }), () => {});
+    };
+    look();
+    const t = setInterval(look, 30_000);
+    return () => clearInterval(t);
+  }, [route]);
+  const [more, setMore] = useState(false);
+  useEffect(() => setMore(false), [route]);
   const nav = [
     { path: "/", label: "Overview", icon: Icon.home, on: section === "" },
     { path: "/projects", label: "Projects", icon: Icon.projects, on: section === "projects" || section === "new" },
     { path: "/businesses", label: "Businesses", icon: Icon.business, on: section === "businesses" },
     { path: "/approvals", label: "Approvals", icon: Icon.check, on: section === "approvals" },
     { path: "/reports", label: "Customer reports", icon: Icon.flag, on: section === "reports" },
+    ...(disputes ? [{ path: "/disputes", label: "Disputes", icon: Icon.scales, on: section === "disputes" }] : []),
+    ...(partners ? [{ path: "/partners", label: "Partners", icon: Icon.people, on: section === "partners" }] : []),
     { path: "/activity", label: "Activity", icon: Icon.activity, on: section === "activity" },
     { path: "/security", label: "Security", icon: Icon.shield, on: section === "security" },
   ];
+  const DAILY = ["/", "/projects", "/businesses", "/approvals"];
+  const daily = nav.filter((n) => DAILY.includes(n.path));
+  const rest = nav.filter((n) => !DAILY.includes(n.path));
+  const elsewhere = rest.find((n) => n.on);
   let page;
   if (section === "projects" && parts[1]) page = <ProjectDetail id={parts[1]} tab={parts[2] ?? "payments"} />;
   else if (section === "projects") page = <Projects />;
@@ -340,6 +395,8 @@ function Shell({ email, testServer, onOut }: { email: string; testServer: boolea
   else if (section === "approvals") page = <Approvals />;
   else if (section === "businesses") page = <Businesses />;
   else if (section === "reports") page = <Reports />;
+  else if (section === "partners" && partners) page = <Partners />;
+  else if (section === "disputes" && disputes) page = <Disputes />;
   else page = <Overview />;
   const signOut = async () => {
     await api.logout().catch(() => {});
@@ -347,77 +404,85 @@ function Shell({ email, testServer, onOut }: { email: string; testServer: boolea
   };
   return (
     <div className="app">
-      <aside className="rail" aria-label="Main">
-        <a className="brand" href="#/" aria-label="Recievr overview">
-          <LogoIcon size={40} />
-        </a>
-        <nav>
+      <aside className="side" aria-label="Main">
+        <div className="side-top">
+          <a className="brand" href="#/" aria-label="Recievr overview">
+            <Logo height={20} />
+          </a>
+          <span className="brand-tag">Owner</span>
+        </div>
+        <nav className="side-nav">
           {nav.map((n) => (
-            <a key={n.path} href={`#${n.path}`} className={`rail-item ${n.on ? "on" : ""}`} aria-current={n.on ? "page" : undefined} aria-label={n.label}>
+            <a key={n.path} href={`#${n.path}`} className={`side-item ${n.on ? "on" : ""}`} aria-current={n.on ? "page" : undefined}>
               {n.icon}
-              <span className="rail-tip">{n.label}</span>
+              <span>{n.label}</span>
+              <Count n={waits[n.path]} />
             </a>
           ))}
         </nav>
-        <div className="rail-foot">
-          <a className="rail-item add" href="#/new" aria-label="Add project">
-            {Icon.plus}
-            <span className="rail-tip">Add project</span>
-          </a>
-          <button className="rail-item" onClick={() => void signOut()} aria-label="Sign out">
+        <div className="side-foot">
+          <Button kind="sun" onClick={() => go("/new")}>
+            Add project
+          </Button>
+          <p className="side-me">{email}</p>
+          <button className="side-item" onClick={() => void signOut()}>
             {Icon.out}
-            <span className="rail-tip">Sign out</span>
+            <span>Sign out</span>
           </button>
         </div>
       </aside>
 
       <header className="topbar">
-        <div className="topbar-in">
-          <a className="brand" href="#/">
-            <Logo height={22} />
-          </a>
-          <span />
-          <div className="topbar-tools">
-            <Button kind="black" className="btn-sm add-top" onClick={() => go("/new")}>
-              Add project
-            </Button>
-            <span className="who">
-              <span className="avatar" aria-hidden>
-                {email.charAt(0)}
-              </span>
-              <span>{email}</span>
-            </span>
-            <a className="btn btn-sun btn-sm only-phone" href="#/new" aria-label="Add project">
-              {Icon.plus}
-            </a>
-            <button className="btn btn-soft btn-sm only-phone" onClick={() => void signOut()}>
-              Sign out
-            </button>
-          </div>
-        </div>
+        <a className="brand" href="#/" aria-label="Recievr overview">
+          <Logo height={18} />
+        </a>
+        <span className="brand-tag">Owner</span>
+        <span className="grow" />
+        <a className="round" href="#/new" aria-label="Add project">
+          {Icon.plus}
+        </a>
       </header>
 
       <main className="main" id="main">
         {testServer && (
           <div className="notice tone-warn test-server" role="status">
-            <strong>Test server.</strong> Every project and payment here is test mode. No real money moves.
+            <strong>Test server.</strong> Test mode. No real money moves.
           </div>
         )}
-        {page}
+        <Suspense fallback={<Loading />}>{page}</Suspense>
       </main>
 
-      <nav className={`tabbar-wrap ${typing ? "typing" : ""}`} aria-label="Main">
-        <ul className="tabbar">
-          {nav.map((n) => (
-            <li key={n.path}>
-              <a href={`#${n.path}`} className={n.on ? "on" : undefined} aria-current={n.on ? "page" : undefined}>
+      <nav className={`pill-nav ${typing ? "typing" : ""}`} aria-label="Main">
+        {daily.map((n) => (
+          <a key={n.path} href={`#${n.path}`} className={n.on ? "on" : undefined} aria-label={n.label} aria-current={n.on ? "page" : undefined}>
+            {n.icon}
+            <span>{n.label}</span>
+            {n.on ? null : <Count n={waits[n.path]} />}
+          </a>
+        ))}
+        <button type="button" className={elsewhere ? "on" : undefined} aria-label="More" aria-haspopup="dialog" onClick={() => setMore(true)}>
+          {Icon.more}
+          <span>{elsewhere?.label ?? "More"}</span>
+          {elsewhere ? null : <Count n={rest.reduce((t, n) => t + (waits[n.path] ?? 0), 0)} />}
+        </button>
+      </nav>
+      {more ? (
+        <Dialog title="More" onClose={() => setMore(false)}>
+          <nav className="more" aria-label="More">
+            {rest.map((n) => (
+              <a key={n.path} className="side-item" href={`#${n.path}`} onClick={() => setMore(false)}>
                 {n.icon}
                 <span>{n.label}</span>
+                <Count n={waits[n.path]} />
               </a>
-            </li>
-          ))}
-        </ul>
-      </nav>
+            ))}
+            <button className="side-item" onClick={() => void signOut()}>
+              {Icon.out}
+              <span>Sign out</span>
+            </button>
+          </nav>
+        </Dialog>
+      ) : null}
     </div>
   );
 }

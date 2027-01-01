@@ -58,7 +58,7 @@ export type PeopleStats = {
   reviewsWaiting: number;
   daily: { day: string; people: number; businesses: number }[];
 };
-export type Checks = { held: number; failed: number; unconfirmed: number; payoutsWaiting: number; webhooksFailing: number; reports: number; pausedProjects: number };
+export type Checks = { held: number; failed: number; unconfirmed: number; payoutsWaiting: number; webhooksFailing: number; reports: number; disputes?: number; pausedProjects: number };
 export type Overview = {
   checks: Checks;
   /** Only on the live server, where businesses and people are kept. */
@@ -93,11 +93,43 @@ export type CustomerReport = {
   deposits: { txHash: string; amount: string; depth: number; succeeded: boolean }[];
   earlier: { at: string; outcome: string; resolved: string | null }[];
 };
+export type Dispute = {
+  id: string;
+  /** other_account: paid from someone else's account. unclear: something didn't match. unconfirmed: nothing seen arriving. */
+  kind: "other_account" | "unclear" | "unconfirmed";
+  why: string | null;
+  openedAt: string;
+  shop: { id: string; name: string; reference: string } | null;
+  buyer: string;
+  cents: number;
+  penaltyCents: number;
+  currency: string;
+  amount: string;
+  code: string;
+  account: { method: string; bank: string; number: string; holder: string };
+  claimedAt: string | null;
+  arrived: { amount: string; currency: string; sender: string; text: string; at: string; source: "bank" | "partner" } | null;
+  checks: { amount: boolean; name: "yes" | "no" | "unsure"; code: boolean } | null;
+  partner: { name: string; done: number; missed: number; lost: number; status: string } | null;
+  held: boolean;
+  decideFrom: string | null;
+  canDecide: boolean;
+  returnsAt: string | null;
+  canConfirm: boolean;
+  decision: { at: string; by: string; to: "shop" | "partner"; why: string } | null;
+  call: { chain: string; to: string; data: string } | null;
+  history: { at: string; what: string }[];
+};
 export type Activity = { at: string; action: string; by?: string; project?: string; detail?: string; ip: string };
 export type NewProject = { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: string; symbol: string; address: string };
 
 let onSignedOut: () => void = () => {};
 export const whenSignedOut = (fn: () => void) => (onSignedOut = fn);
+
+/** When someone last touched this page. What it asks for by itself after that mustn't keep them signed in. */
+let touched = Date.now();
+for (const e of ["pointerdown", "keydown", "scroll", "touchstart"]) addEventListener(e, () => (touched = Date.now()), { passive: true, capture: true });
+const away = (): Record<string, string> => (Date.now() - touched > 60_000 ? { "x-recievr-away": "1" } : {});
 
 async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
   let res: Response;
@@ -105,7 +137,7 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Pr
     res = await fetch(`/admin/api${path}`, {
       method,
       credentials: "same-origin",
-      headers: method === "POST" ? { "content-type": "application/json", "x-recievr-admin": "1" } : {},
+      headers: { ...away(), ...(method === "POST" ? { "content-type": "application/json", "x-recievr-admin": "1" } : {}) },
       body: body === undefined ? (method === "POST" ? "{}" : null) : JSON.stringify(body),
     });
   } catch {
@@ -122,7 +154,7 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Pr
 export type Approver = { name: string; credentialId: string; publicKey: string; rpId: string; origin: string };
 export type HeldPayout = { id: string; reason: string; summary: Record<string, string>; createdAt: string; expiresAt: string; challenge: string };
 export type Approvals = { available: boolean; approvals: HeldPayout[]; credentials: string[]; rpId: string | null };
-export type Me = { signedIn: false } | { signedIn: true; mode: "full" | "recovery"; email: string; testServer?: boolean };
+export type Me = { signedIn: false } | { signedIn: true; mode: "full" | "recovery"; email: string; testServer?: boolean; disputes?: boolean; partners?: boolean };
 export type Security = { email: string; recoveryEmail: string | null; passkeys: { id: string; name: string; createdAt: string; lastUsedAt: string | null; synced: boolean; approver: Approver | null }[]; recoveryCodesLeft: number; otherOwners: string[]; alerts: boolean };
 
 /* ---------- passkeys ---------- */
@@ -184,7 +216,17 @@ export type DirectoryEntry = {
   people: { id: string; email: string; role: string; suspended: boolean; passkeys: number; authenticator: boolean }[];
 };
 
+export type Account = { method: string; bank: string; number: string; holder: string };
+export type Partner = { id: string; name: string; country: string; wallet: string; accounts: Account[]; status: "active" | "paused" | "removed"; online: boolean; signedIn: boolean; open: number; done: number; missed: number; lost: number; limitCents?: number; funds: { free: string; held: string } | null };
+export type NewPartner = { name: string; country: string; wallet: string; accounts: Account[]; limitCents?: number };
+
 export const api = {
+  partners: () => call<{ partners: Partner[]; countries: { code: string; currency: string; methods: string[] }[] }>("GET", "/partners"),
+  addPartner: (p: NewPartner, proof: string) => call<{ id: string; key: string }>("POST", "/partners", { ...p, checked: true, proof }),
+  changePartner: (id: string, change: { status?: Partner["status"]; limitCents?: number | null }, proof: string) => call<{ ok: true }>("POST", `/partners/${id}/change`, { ...change, proof }),
+  partnerKey: (id: string, proof: string) => call<{ key: string }>("POST", `/partners/${id}/key`, { proof }),
+  disputes: () => call<Dispute[]>("GET", "/disputes"),
+  decideDispute: (id: string, to: "shop" | "partner" | "confirm", why: string, proof: string) => call<{ ok: true }>("POST", `/disputes/${id}/decide`, { to, why, proof }),
   directory: (q: string) => call<{ results: DirectoryEntry[] }>("GET", `/directory?q=${encodeURIComponent(q)}`),
   suspendPerson: (id: string, suspend: boolean, reason: string | null, proof: string) => call<{ suspended: boolean }>("POST", `/people/${id}/suspend`, { suspend, ...(reason ? { reason } : {}), proof }),
   pauseBusiness: (id: string, paused: boolean, proof: string) => call<{ paused: boolean }>("POST", `/orgs/${id}/pause`, { paused, proof }),

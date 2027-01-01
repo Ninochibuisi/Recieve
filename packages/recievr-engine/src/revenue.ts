@@ -57,7 +57,8 @@ export type Sweep = {
 
 /** The fee a settled session earned, or null if it earned none (or isn't settled). */
 export function earningOf(s: Session, hotWallets: Partial<Record<ChainId, string>>): Omit<Earning, "at"> | null {
-  if (s.state !== "settled") return null;
+  // Card money goes straight to the business; Recievr takes nothing from it.
+  if (s.state !== "settled" || s.card?.paid) return null;
   const tok = s.settlementToken;
   const base = { sessionId: s.id, merchantId: s.merchantId };
   // Wallet payment through the router: the event names the fee the contract sent to the treasury.

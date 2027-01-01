@@ -8,6 +8,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, cancelled, type Project, type TillSale, type TillStatus } from "./api";
+import { Icon } from "./icons";
 import { Button, Problem, Qr } from "./ui";
 
 const usd = (cents: number) => (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
@@ -15,12 +16,12 @@ const errText = (e: unknown, fallback: string) => (cancelled(e) ? null : e insta
 const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "00", "0", "back"] as const;
 
 const WORDS: Record<TillStatus["state"], { title: string; text: string; tone: string }> = {
-  waiting: { title: "Scan to pay", text: "Open the camera on your phone and point it at the code. Any wallet works.", tone: "" },
-  confirming: { title: "Payment on its way", text: "We've seen it. The network is confirming it now; this usually takes under a minute.", tone: "wait" },
-  paid: { title: "Paid", text: "The payment is confirmed. Thank you!", tone: "ok" },
-  short: { title: "Not quite enough", text: "Less than the full amount arrived. The customer can send the rest to the same code.", tone: "warn" },
+  waiting: { title: "Scan to pay", text: "Point your camera at the code.", tone: "" },
+  confirming: { title: "Payment on its way", text: "Confirming. Usually under a minute.", tone: "wait" },
+  paid: { title: "Paid", text: "Thank you!", tone: "ok" },
+  short: { title: "Not quite enough", text: "Not the full amount. Scan again to send the rest.", tone: "warn" },
   expired: { title: "This code has run out", text: "Nothing arrived in time. Start the sale again.", tone: "warn" },
-  review: { title: "Paid, being checked", text: "The money arrived and our team is checking it. You'll see it in Payments once it's cleared.", tone: "wait" },
+  review: { title: "Paid, being checked", text: "It arrived and is being checked.", tone: "wait" },
 };
 
 export function Till({ org, project }: { org: string; project: Project }) {
@@ -97,7 +98,7 @@ export function Till({ org, project }: { org: string; project: Project }) {
         <p className="till-amount num">{usd(status.amountCents)}</p>
         <p className="muted">
           {sale.merchantName}
-          {sale.saleCents < status.amountCents ? ` · ${usd(sale.saleCents)} plus ${usd(status.amountCents - sale.saleCents)} payment fee` : ""}
+          {sale.saleCents < status.amountCents ? `, ${usd(sale.saleCents)} plus ${usd(status.amountCents - sale.saleCents)} payment fee` : ""}
         </p>
         {status.state === "waiting" || status.state === "short" ? (
           <div className="till-code">
@@ -105,7 +106,7 @@ export function Till({ org, project }: { org: string; project: Project }) {
           </div>
         ) : (
           <div className={`till-mark tone-${w.tone || "wait"}`} aria-hidden="true">
-            {status.state === "paid" ? "✓" : status.state === "expired" ? "!" : "…"}
+            {status.state === "paid" ? Icon.tick : status.state === "expired" ? "!" : <span className="blocks-wait"><i /><i /><i /></span>}
           </div>
         )}
         <h2 className="h1" ref={live} aria-live="polite">
@@ -130,26 +131,22 @@ export function Till({ org, project }: { org: string; project: Project }) {
   }
 
   return (
-    <div className="panel till">
-      <p className="till-amount num" aria-live="polite" aria-label={`Amount ${usd(cents)}`}>
+    <div className="tray till">
+      <p className={`till-amount num ${cents ? "" : "zero"}`} aria-live="polite" aria-label={`Amount ${usd(cents)}`}>
         {usd(cents)}
       </p>
       <div className="till-keys" role="group" aria-label="Amount keypad">
         {KEYS.map((k) => (
           <button key={k} type="button" className="till-key" onClick={() => press(k)} aria-label={k === "back" ? "Delete last digit" : k}>
-            {k === "back" ? "⌫" : k}
+            {k === "back" ? Icon.back : k}
           </button>
         ))}
       </div>
-      <label className="till-note">
-        <span className="small muted">Note for your records (optional)</span>
-        <input className="input" maxLength={60} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Table 4, order 1022" />
-      </label>
+      <input className="till-note" aria-label="Note for your records (optional)" maxLength={60} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Add a note" />
       <Problem error={error} />
       <Button kind="ink" className="till-charge" busy={busy} disabled={cents < 100} onClick={() => void charge()}>
         Charge {usd(cents)}
       </Button>
-      <p className="muted small">Customers pay with crypto from any wallet or exchange. The money goes to this project's payout address like any other payment.</p>
     </div>
   );
 }

@@ -14,15 +14,20 @@
  * It runs beside the sandbox: projects made here are test projects with test
  * keys. Projects outside the person's organisation answer "not found".
  */
+import { sendBuilt } from "./built-files.js";
+import { IMAGE_LIMITS, type ShopProfile } from "@recievr/engine";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { safeRequestLog } from "./log-safe.js";
+import { CardError } from "@recievr/cards";
+import type { CardService } from "./cards.js";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { API_SCOPES, BoundedMap, CHAINS, RECEIVING_CHAINS, SAME_COIN_CHAINS, SETTLEMENT_ASSETS, settlementUnlocksAt, TX_EXPLORERS, findVerified, isCheckoutChain, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
+import { API_SCOPES, BoundedMap, CHAINS, SAME_COIN_CHAINS, SETTLEMENT_ASSETS, settlementUnlocksAt, TX_EXPLORERS, findVerified, isCheckoutChain, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
 import { alertsOf, type AlertPrefs } from "./merchant-alerts.js";
-import { EngineError, SUBSCRIBABLE_EVENTS, USE_CASES, refundedCents, refundToken, type Refund, type Merchant, type PaymentLink, type LinkItem, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
+import { EngineError, SUBSCRIBABLE_EVENTS, payoutAssetOn, USE_CASES, refundableCents, refundedCents, refundToken, type Refund, type Session, type Merchant, type PaymentLink, type LinkItem, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
-import { LIMITS, ROLES, VOLUMES, isNo, levelLimits, type Accounts, type Action, type No, type Review } from "./accounts.js";
+import { LIMITS, ROLES, VOLUMES, isNo, levelLimits, nobodyThere, type Accounts, type Action, type No, type Review } from "./accounts.js";
 import { SHIELD, type Shield, type ShieldVerdict } from "./shield.js";
 
 export type AppDeps = {
@@ -33,7 +38,7 @@ export type AppDeps = {
   /** Built dashboard (apps/recievr-app/dist). */
   dist?: string;
   /** The public Recievr API, shown in setup snippets. */
-  publicUrl?: string;
+  publicUrl: string;
   trustProxy?: boolean;
   logger?: boolean;
   /** The abuse shield in front of sign-up, sign-in and recovery. The server always has one. */
@@ -46,6 +51,8 @@ export type AppDeps = {
    * open test mode. On test: the same secret, to accept those requests.
    */
   testLink?: { url?: string; secret: string };
+  /** Card payments, when this server takes them. */
+  cards?: CardService;
 };
 
 /** What a business sees of its own review. Who decided stays with Recievr. */
@@ -69,7 +76,9 @@ export type LinkRequest = { at: number; email: string; live: string; orgName: st
 export const linkSignature = (secret: string, m: LinkRequest) =>
   createHmac("sha256", secret).update(`recievr link v2\n${m.at}\n${m.email}\n${m.live}\n${m.orgName}\n${m.method}\n${m.path}\n${JSON.stringify(m.body ?? null)}`).digest("hex");
 /** What test mode reaches: who you are there, the options, and an organisation's projects. Never team, security or business details. */
-const TEST_PATHS = /^(me|options|orgs\/org_[a-f0-9]{18}\/projects(\/[A-Za-z0-9_-]{1,64}(\/[a-z-]{1,30}(\/([a-z-]{1,30}|plinkt_[A-Za-z0-9_-]{6,64}\/active|sess_[A-Za-z0-9_-]{6,64}))?)?)?)$/;
+const TEST_PATHS = /^(me|options|orgs\/org_[a-f0-9]{18}\/pulse|orgs\/org_[a-f0-9]{18}\/projects(\/[A-Za-z0-9_-]{1,64}(\/[a-z-]{1,30}(\/([a-z-]{1,30}|plinkt_[A-Za-z0-9_-]{6,64}\/(active|stop-reminders|next-part|page)|sess_[A-Za-z0-9_-]{6,64}(\/proof)?|inct_[A-Za-z0-9_-]{6,64}\/off|imgt_[A-Za-z0-9_-]{6,64}))?)?)?)$/;
+/** A picture sent as text is about a third larger, plus the words around it. */
+const PICTURE_BODY = 420_000;
 
 const HEADERS: Record<string, string> = {
   "strict-transport-security": "max-age=63072000; includeSubDomains",
@@ -89,7 +98,7 @@ const STATUS: Record<string, number> = { UNAUTHORIZED: 401, FORBIDDEN: 403, NOT_
 
 const symbolOf = (chain: ChainId, token: string) => SETTLEMENT_ASSETS.find((a) => a.chain === chain && a.address.toLowerCase() === token.toLowerCase())?.symbol ?? "token";
 
-function projectView(m: Merchant) {
+function viewOf(m: Merchant, payoutNetworks: readonly ChainId[]) {
   return {
     id: m.id,
     name: m.name,
@@ -104,6 +113,12 @@ function projectView(m: Merchant) {
       const a = m.coinPayouts?.[c];
       return [c, a ? { address: a.address, usableFrom: settlementUnlocksAt(a).toISOString() } : null];
     })),
+    // Every other EVM network payments can be received on: the payout address there, or null when it isn't offered.
+    networkPayouts: payoutNetworks.filter((c) => c !== m.settlement.chain).flatMap((c) => {
+      const coin = payoutAssetOn(c, symbolOf(m.settlement.chain, m.settlement.token));
+      const a = m.networkPayouts?.[c];
+      return coin ? [{ chain: c, chainName: CHAINS[c].name, symbol: coin.symbol, address: a?.address ?? null, usableFrom: a ? settlementUnlocksAt(a).toISOString() : null }] : [];
+    }),
     paused: !!m.pausedAt,
     useCase: m.useCase ?? null,
     webhookCheckedAt: m.webhookCheckedAt ?? null,
@@ -111,6 +126,7 @@ function projectView(m: Merchant) {
     webhookSecretChangedAt: m.webhookSecretChangedAt ?? null,
     createdAt: m.createdAt ?? null,
     settings: { networks: m.settings?.networks ?? null, checkoutMinutes: m.settings?.checkoutMinutes ?? null, color: m.settings?.color ?? null, customerPaysFee: !!m.settings?.customerPaysFee },
+    profile: m.profile ?? {},
   };
 }
 
@@ -147,10 +163,11 @@ function ok<T>(r: T | No): T {
 }
 
 export function buildAppServer(deps: AppDeps): FastifyInstance {
+  const projectView = (m: Merchant) => viewOf(m, deps.engine.payoutNetworks());
   const app = Fastify({
     bodyLimit: 16_384,
     trustProxy: deps.trustProxy ?? false,
-    logger: deps.logger ? { redact: ["req.headers.cookie", "res.headers['set-cookie']"] } : false,
+    logger: deps.logger ? { ...safeRequestLog, redact: ["req.headers.cookie", "res.headers['set-cookie']"] } : false,
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
   });
   const A = deps.accounts;
@@ -185,6 +202,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     return reply.code(v.status).send({ error: { code: v.code, message: v.message, ...(v.challenge ? { challenge: v.challenge, bits: v.bits } : {}) } });
   };
 
+  app.addHook("onRequest", (req, _reply, next) => (req.headers["x-recievr-away"] === undefined ? next() : nobodyThere.run(true, next)));
   app.addHook("onRequest", async (req, reply) => {
     if (!req.url.startsWith("/app/api/")) return;
     // Changes must come from the dashboard itself: its exact origin, with its header.
@@ -233,6 +251,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
       if (err.no.retryAfterMs) reply.header("retry-after", Math.ceil(err.no.retryAfterMs / 1000));
       return reply.code(err.no.status).send({ error: { code: err.no.code, message: err.no.refused } });
     }
+    if (err instanceof CardError) return reply.code(err.code === "TRY_AGAIN" ? 503 : 400).send({ error: { code: err.code, message: err.message } });
     if (err instanceof EngineError) return reply.code(STATUS[err.code] ?? 400).send({ error: { code: err.code, message: err.message } });
     const e = err as { validation?: unknown; statusCode?: number };
     if (e.validation || (e.statusCode && e.statusCode < 500)) return reply.code(400).send({ error: { code: "INVALID_REQUEST", message: "Check the form and try again." } });
@@ -299,7 +318,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
   const link = deps.testLink;
   if (link && !link.url) {
     // The test side: requests signed with the shared secret, within a minute, for project routes only.
-    app.post("/internal/link/proxy", { schema: { body: obj({ at: { type: "integer" }, email: EMAIL, live: { type: "string", maxLength: 40 }, orgName: { type: "string", maxLength: 120 }, method: { type: "string", enum: ["GET", "POST"] }, path: { type: "string", maxLength: 300 }, body: {} }, ["at", "email", "live", "orgName", "method", "path"]) } }, async (req, reply) => {
+    app.post("/internal/link/proxy", { bodyLimit: PICTURE_BODY + 4096, schema: { body: obj({ at: { type: "integer" }, email: EMAIL, live: { type: "string", maxLength: 40 }, orgName: { type: "string", maxLength: 120 }, method: { type: "string", enum: ["GET", "POST"] }, path: { type: "string", maxLength: 300 }, body: {} }, ["at", "email", "live", "orgName", "method", "path"]) } }, async (req, reply) => {
       const b = req.body as LinkRequest;
       const sig = String(req.headers["x-recievr-link"] ?? "");
       const want = linkSignature(link.secret, b);
@@ -327,7 +346,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
       return reply.code(res.status).header("content-type", "application/json").send(await res.text());
     };
     app.get("/app/api/test/*", forward);
-    app.post("/app/api/test/*", forward);
+    app.post("/app/api/test/*", { bodyLimit: PICTURE_BODY }, forward);
   }
 
   /* ----- sign-in ----- */
@@ -470,7 +489,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
   });
 
   app.get("/app/api/options", async () => ({ mode: A.mode, otherDashboard: deps.otherDashboard ?? null, testMode: !!deps.testLink?.url, volumes: VOLUMES, publicUrl: deps.publicUrl ?? null, settlement: SETTLEMENT_ASSETS.map((a) => ({ chain: a.chain, chainName: CHAINS[a.chain].name, symbol: a.symbol })), // Only networks payments can be received on: a merchant is never offered one no customer could pay on.
-    networks: RECEIVING_CHAINS.map((c) => ({ id: c, name: CHAINS[c].name })) }));
+    networks: deps.engine.payoutNetworks().map((c) => ({ id: c, name: CHAINS[c].name })) }));
 
   /* ----- an organisation ----- */
 
@@ -591,17 +610,17 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
             singleAddress: { type: "boolean" },
             proof: PROOF,
           },
-          ["name", "domain", "webhookUrl", "allowedOrigins", "chain", "symbol", "address", "proof"],
+          ["name", "chain", "symbol", "address", "proof"],
         ),
       },
     },
     async (req, reply) => {
       const g = await allow(req, "projects.create");
-      const b = req.body as { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: ChainId; symbol: string; address: string; referralCode?: string; useCase?: UseCase; settlementXpub?: string; singleAddress?: boolean };
+      const b = req.body as { name: string; domain?: string; webhookUrl?: string; allowedOrigins?: string[]; chain: ChainId; symbol: string; address: string; referralCode?: string; useCase?: UseCase; settlementXpub?: string; singleAddress?: boolean };
       // Locked for the whole step, so many requests at once can't pass the limit or drop each other's project.
       const r = await A.store.updateOrg(g.org.id, async (fresh) => {
         if (fresh.projects.length >= LIMITS.maxProjectsPerOrg) throw new Refusal({ refused: `An organisation can have up to ${LIMITS.maxProjectsPerOrg} projects.`, status: 400, code: "INVALID_REQUEST" });
-        const input = { name: b.name, domain: b.domain, webhookUrl: b.webhookUrl, allowedOrigins: b.allowedOrigins, settlement: { chain: b.chain, symbol: b.symbol, address: b.address }, ...(b.useCase ? { useCase: b.useCase } : {}), ...(b.settlementXpub ? { settlementXpub: b.settlementXpub } : {}), ...(b.singleAddress ? { singleAddress: true } : {}) };
+        const input = { name: b.name, ...(b.domain ? { domain: b.domain } : {}), ...(b.webhookUrl ? { webhookUrl: b.webhookUrl } : {}), allowedOrigins: b.allowedOrigins ?? [], settlement: { chain: b.chain, symbol: b.symbol, address: b.address }, ...(b.useCase ? { useCase: b.useCase } : {}), ...(b.settlementXpub ? { settlementXpub: b.settlementXpub } : {}), ...(b.singleAddress ? { singleAddress: true } : {}) };
         // Referral codes belong to live projects: on the live dashboard the code the business arrived with goes on
         // its first project. A code nobody here knows (a typo, or a test project's) is dropped, never a reason to refuse.
         const code = A.mode === "live" && fresh.projects.length === 0 ? (fresh.referral ?? b.referralCode?.toUpperCase()) : undefined;
@@ -634,8 +653,42 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     });
   });
 
+  // Buyers' names, addresses and contacts are for whoever runs the business or its money. Anyone else on the team sees
+  // the payment, and a customer's name or id, never how to reach them.
+  const seesPeople = (role: string) => role === "owner" || role === "admin" || role === "finance";
+  const customerFor = (role: string, c: Session["customer"]) => {
+    if (!c) return null;
+    if (seesPeople(role)) return c;
+    const { email: _private, ...rest } = c;
+    return Object.keys(rest).length ? rest : { name: "Private" };
+  };
+
+  /** The latest sales across a business, small enough to ask for every few seconds: they pop up as they happen. */
+  app.get("/app/api/orgs/:org/pulse", { schema: orgParams }, async (req) => {
+    const g = await allow(req, "view");
+    const since = Date.now() - 86_400_000;
+    const all = (await Promise.all(g.org.projects.slice(0, 20).map(async (id) => (await deps.engine.recentSessions(id, 20).catch(() => [])).map((s) => ({ s, row: { id: s.id, project: id, reference: s.reference, amountCents: s.amountCents } }))))).flat();
+    return {
+      paid: all
+        .flatMap(({ s, row }) => {
+          const at = s.history.find((h) => h.event === "payment_confirmed")?.at;
+          return at && at.getTime() > since ? [{ ...row, at }] : [];
+        })
+        .sort((a, b) => b.at.getTime() - a.at.getTime())
+        .slice(0, 10),
+      // What the bell counts: paid short, held or stopped. The newest first, and never a flood.
+      look: all
+        .filter(({ s }) => s.state === "underpaid" || s.state === "held" || s.state === "failed")
+        .sort((a, b) => b.s.createdAt.getTime() - a.s.createdAt.getTime())
+        .slice(0, 20)
+        .map(({ s, row }) => ({ ...row, state: s.state })),
+    };
+  });
+
   /* ----- payments: the full list, and everything about one payment for checking it ----- */
   const coinOf = (t: { chain: string; symbol: string; decimals: number } | undefined) => (t ? { symbol: t.symbol, chain: t.chain, chainName: CHAINS[t.chain as keyof typeof CHAINS]?.name ?? t.chain, decimals: t.decimals } : null);
+  /** A card payment: who took it, and whether any of it went back. */
+  const cardOf = (s: Session) => (s.card?.paid ? { provider: deps.cards?.desk.nameOf(s.card.paid.provider) ?? "your card account", amountCents: s.card.paid.amountCents, refundedCents: s.card.paid.refundedCents, disputed: s.card.paid.disputed } : null);
   app.get("/app/api/orgs/:org/projects/:id/payments", { schema: projParams }, async (req) => {
     const g = await project(req, "view");
     return {
@@ -647,14 +700,20 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
         state: s.state,
         createdAt: s.createdAt,
         coin: coinOf(s.quote?.token),
+        card: cardOf(s),
         receivedCents: s.receivedCents ?? null,
         linkId: s.linkId ?? null,
-        customer: s.customer ?? null,
+        customer: customerFor(g.member.role, s.customer),
         refundedCents: refundedCents(s, false),
         feeCents: s.state === "settled" ? deps.engine.feeOf(s) : 0,
         settledAt: s.state === "settled" ? ([...s.history].reverse().find((h) => h.state === "settled")?.at ?? null) : null,
       })),
     };
+  });
+  // A page anyone can open to check this payment is real.
+  app.post("/app/api/orgs/:org/projects/:id/payments/:sid/proof", { schema: { params: obj({ org: ID, id: ID, sid: ID }, ["org", "id", "sid"]) } }, async (req) => {
+    const g = await project(req, "view");
+    return deps.engine.proofLinkFor(g.merchant.id, (req.params as { sid: string }).sid);
   });
   app.get("/app/api/orgs/:org/projects/:id/payments/:sid", { schema: { params: obj({ org: ID, id: ID, sid: ID }, ["org", "id", "sid"]) } }, async (req) => {
     const g = await project(req, "view");
@@ -676,8 +735,9 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
         receivedCents: s.receivedCents ?? null,
         linkId: s.linkId ?? null,
         coin: coinOf(s.quote?.token),
+        card: cardOf(s),
         quotedAmount: s.quote ? s.quote.payAmount.toString() : null,
-        how: s.quote ? (s.quote.mode === "deposit" ? "address" : "wallet") : null,
+        how: s.quote ? (s.quote.mode === "deposit" ? "address" : s.quote.mode) : null,
         depositAddress: s.quote?.depositAddress ?? null,
         payTo: s.payTo ?? g.merchant.settlement?.address ?? null,
         settlesIn: coinOf(s.settlementToken),
@@ -685,11 +745,15 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
         walletPayments: s.routerEvents.map((e) => ({ ...tx(e.txHash, e.chain), from: e.payer, amount: e.merchantAmount.toString(), counted: e.succeeded && e.canonical })),
         sentToYou: [...(s.forward?.transfers ?? []), ...(s.tunnel?.transfers ?? [])].map((t) => ({ ...tx(t.txHash, t.chain), to: t.to, amount: t.amount.toString(), confirmations: t.depth })),
         sentPending: (s.forward?.hashes ?? []).filter((h) => !(s.forward?.transfers ?? []).some((t) => t.txHash === h)).map((h) => tx(h)),
-        duplicates: s.duplicates.map((h) => tx(h)),
-        payer: s.payer ?? null,
-        customer: s.customer ?? null,
+        duplicates: s.duplicates.filter((h) => !h.startsWith("card_")).map((h) => tx(h)),
+        paidTwiceByCard: s.duplicates.some((h) => h.startsWith("card_")),
+        payer: seesPeople(g.member.role) ? (s.payer ?? null) : null,
+        customer: customerFor(g.member.role, s.customer),
+        delivery: seesPeople(g.member.role) ? deps.engine.deliveryOf(s) : null,
+        /** There are buyer details, and this person's role can't see them. */
+        privateDetails: !seesPeople(g.member.role) && !!(s.payer || deps.engine.deliveryOf(s)),
         refundedCents: refundedCents(s, false),
-        refundable: s.state === "settled" ? s.amountCents - refundedCents(s, true) : 0,
+        refundable: s.state === "settled" ? refundableCents(s) : 0,
         refunds: (s.refunds ?? []).map(refundView),
         history: s.history.map((h) => ({ at: h.at, event: h.event, state: h.state })),
         webhooks: deliveries.map((o) => ({ id: o.id, type: o.event.type, createdAt: new Date(o.event.created * 1000).toISOString(), status: o.status, attempts: o.attempts })),
@@ -729,7 +793,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
   // where the refund goes.
   const askUrl = (sessionId: string, r: Refund) => {
     const t = refundToken(sessionId, r);
-    return t ? `${(deps.publicUrl ?? "").replace(/[/]+$/, "")}/r/${t}` : null;
+    return t ? `${deps.publicUrl.replace(/[/]+$/, "")}/r/${t}` : null;
   };
   app.post("/app/api/orgs/:org/projects/:id/refunds", { schema: { ...projParams, body: obj({ sessionId: SID, amountCents: { type: "integer", minimum: 1, maximum: 100_000_000 }, to: { type: "string", minLength: 20, maxLength: 100 }, proof: PROOF }, ["sessionId", "amountCents", "proof"]) } }, async (req) => {
     const g = await project(req, "payouts.create");
@@ -793,13 +857,36 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
   /* ----- payment links and invoices ----- */
   const linkView = (l: PaymentLink) => ({
     ...l,
-    url: `${(deps.publicUrl ?? "").replace(/[/]+$/, "")}/l/${l.id}`,
+    url: `${deps.publicUrl.replace(/[/]+$/, "")}/l/${l.id}`,
   });
+  const invoiceMail = (m: { name: string; domain: string }, l: PaymentLink, to: string) => {
+    const n = (l.parts ?? []).filter((p) => p.askedAt).length;
+    const part = l.parts?.[n - 1];
+    return {
+      to,
+      merchantName: m.name,
+      domain: m.domain,
+      label: l.label,
+      reference: l.reference,
+      totalCents: l.amountCents,
+      ...(l.items ? { items: l.items } : {}),
+      url: linkView(l).url,
+      ...(l.bill && !l.bill.ended ? { dueAt: l.bill.dueAt } : {}),
+      ...(l.expiresAt ? { expiresAt: l.expiresAt } : {}),
+      ...(l.parts && part ? { part: { number: n, of: l.parts.length, label: part.label, amountCents: part.amountCents } } : {}),
+    };
+  };
   app.get("/app/api/orgs/:org/projects/:id/links", { schema: projParams }, async (req) => {
     const g = await project(req, "view");
-    return { links: (await deps.engine.links(g.merchant.id)).map(linkView) };
+    const all = (await deps.engine.links(g.merchant.id)).map(linkView);
+    if (seesPeople(g.member.role)) return { links: all };
+    // Who an invoice went to is a buyer's detail too.
+    return { links: all.map(({ partsTo: _p, ...l }) => (l.bill ? { ...l, bill: { ...l.bill, to: undefined } } : l)) };
   });
   const CENTS = { type: "integer", minimum: 1, maximum: 100_000_000 };
+  const PICTURE = { type: "string", pattern: "^imgt?_[A-Za-z0-9_-]{6,64}$" };
+  const PAGE = obj({ description: { type: "string", maxLength: 2000 }, photos: { type: "array", maxItems: IMAGE_LIMITS.photos, items: PICTURE }, delivery: { type: "boolean" } }, []);
+  type PageInput = { description?: string; photos?: string[]; delivery?: boolean };
   app.post(
     "/app/api/orgs/:org/projects/:id/links",
     {
@@ -816,6 +903,12 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
             expiresAt: { type: "string", format: "date-time", maxLength: 40 },
             maxPayments: { type: "integer", minimum: 1, maximum: 500 },
             sendTo: EMAIL,
+            // An invoice only: paid in these parts, in order. Later parts go out when the business asks for them.
+            parts: { type: "array", minItems: 2, maxItems: 6, items: obj({ label: { type: "string", minLength: 1, maxLength: 120 }, amountCents: CENTS }, ["label", "amountCents"]) },
+            // A reusable link only: a page with photos and a description before the checkout.
+            page: PAGE,
+            // With sendTo: remind them by email around this date until it's paid.
+            dueAt: { type: "string", format: "date-time", maxLength: 40 },
           },
           ["label"],
         ),
@@ -823,7 +916,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     },
     async (req, reply) => {
       const g = await project(req, "projects.develop");
-      const b = req.body as { amountCents?: number; label: string; reference?: string; once?: boolean; custom?: { minCents: number; maxCents: number }; items?: LinkItem[]; expiresAt?: string; maxPayments?: number; sendTo?: string };
+      const b = req.body as { amountCents?: number; label: string; reference?: string; once?: boolean; custom?: { minCents: number; maxCents: number }; items?: LinkItem[]; expiresAt?: string; maxPayments?: number; sendTo?: string; dueAt?: string; parts?: { label: string; amountCents: number }[]; page?: PageInput };
       if (b.sendTo && !b.once) return reply.code(400).send({ error: { code: "INVALID_REQUEST", message: "Only an invoice can be emailed." } });
       const l = await deps.engine.createLink(g.merchant.id, {
         label: b.label,
@@ -834,21 +927,67 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
         ...(b.items?.length ? { items: b.items } : {}),
         ...(b.expiresAt ? { expiresAt: new Date(b.expiresAt) } : {}),
         ...(b.maxPayments ? { maxPayments: b.maxPayments } : {}),
+        ...(b.parts ? { parts: b.parts, ...(b.sendTo ? { partsTo: b.sendTo } : {}) } : {}),
+        ...(b.page ? { page: b.page } : {}),
+        ...(b.sendTo && b.dueAt ? { bill: { to: b.sendTo, dueAt: new Date(b.dueAt) } } : {}),
       });
       await audit(req, g.account.id, g.org.id, b.once ? "invoice made" : "payment link made", `${g.merchant.id} ${l.id}`);
       const view = linkView(l);
       let emailed: { sent: boolean; error?: string } | undefined;
       if (b.sendTo) {
-        emailed = await A.mailInvoice(g.org.id, { to: b.sendTo, merchantName: g.merchant.name, domain: g.merchant.domain, label: l.label, reference: l.reference, totalCents: l.amountCents, ...(l.items ? { items: l.items } : {}), url: view.url, ...(l.expiresAt ? { expiresAt: l.expiresAt } : {}) });
+        emailed = await A.mailInvoice(g.org.id, invoiceMail(g.merchant, l, b.sendTo));
         if (emailed.sent) await audit(req, g.account.id, g.org.id, "invoice emailed", `${g.merchant.id} ${l.id}`);
       }
       return reply.code(201).send({ link: view, ...(emailed ? { emailed } : {}) });
     },
   );
+  app.post("/app/api/orgs/:org/projects/:id/links/:link/stop-reminders", { schema: { params: obj({ org: ID, id: ID, link: ID }, ["org", "id", "link"]) } }, async (req) => {
+    const g = await project(req, "projects.develop");
+    const l = await deps.engine.stopReminders(g.merchant.id, (req.params as { link: string }).link);
+    await audit(req, g.account.id, g.org.id, "invoice reminders stopped", `${g.merchant.id} ${l.id}`);
+    return { link: linkView(l) };
+  });
+  app.post("/app/api/orgs/:org/projects/:id/links/:link/page", { schema: { params: obj({ org: ID, id: ID, link: ID }, ["org", "id", "link"]), body: PAGE } }, async (req) => {
+    const g = await project(req, "projects.develop");
+    const l = await deps.engine.setLinkPage(g.merchant.id, (req.params as { link: string }).link, req.body as PageInput);
+    await audit(req, g.account.id, g.org.id, "sale page changed", `${g.merchant.id} ${l.id}`);
+    return { link: linkView(l) };
+  });
+  // Pictures travel as text inside the request, so test mode's private link carries them like anything else.
+  app.post("/app/api/orgs/:org/projects/:id/images", { bodyLimit: PICTURE_BODY, schema: { ...projParams, body: obj({ data: { type: "string", minLength: 100, maxLength: PICTURE_BODY, pattern: "^[A-Za-z0-9+/]+={0,2}$" } }, ["data"]) } }, async (req, reply) => {
+    const g = await project(req, "projects.develop");
+    return reply.code(201).send(await deps.engine.addImage(g.merchant.id, Buffer.from((req.body as { data: string }).data, "base64")));
+  });
+  app.get("/app/api/orgs/:org/projects/:id/images/:img", { schema: { params: obj({ org: ID, id: ID, img: PICTURE }, ["org", "id", "img"]) } }, async (req) => {
+    const g = await project(req, "view");
+    const data = await deps.engine.imageFor(g.merchant.id, (req.params as { img: string }).img);
+    if (!data) throw new Refusal({ refused: "not found", status: 404, code: "NOT_FOUND" });
+    return { data: Buffer.from(data).toString("base64") };
+  });
+  app.post("/app/api/orgs/:org/projects/:id/profile", { schema: { ...projParams, body: obj({ logo: PICTURE, about: { type: "string", maxLength: 300 }, instagram: { type: "string", maxLength: 40 }, tiktok: { type: "string", maxLength: 40 }, x: { type: "string", maxLength: 40 } }, []) } }, async (req) => {
+    const g = await project(req, "projects.develop");
+    const m = await deps.engine.setProfile(g.merchant.id, req.body as ShopProfile);
+    await audit(req, g.account.id, g.org.id, "shop profile changed", g.merchant.id);
+    return { project: projectView(m) };
+  });
+  // The next part of an invoice: refused until the part before it is paid, so a balance never goes out early.
+  app.post(
+    "/app/api/orgs/:org/projects/:id/links/:link/next-part",
+    { schema: { params: obj({ org: ID, id: ID, link: ID }, ["org", "id", "link"]), body: obj({ sendTo: EMAIL, dueAt: { type: "string", format: "date-time", maxLength: 40 } }, []) } },
+    async (req) => {
+      const g = await project(req, "projects.develop");
+      const b = req.body as { sendTo?: string; dueAt?: string };
+      const { link: l, to } = await deps.engine.askNextPart(g.merchant.id, (req.params as { link: string }).link, { ...(b.sendTo ? { to: b.sendTo } : {}), ...(b.dueAt ? { dueAt: new Date(b.dueAt) } : {}) });
+      await audit(req, g.account.id, g.org.id, "next part of an invoice asked for", `${g.merchant.id} ${l.id}`);
+      const emailed = to ? await A.mailInvoice(g.org.id, invoiceMail(g.merchant, l, to)) : undefined;
+      return { link: linkView(l), ...(emailed ? { emailed } : {}) };
+    },
+  );
   /* ----- billing plans: an invoice emailed every week or month ----- */
   app.get("/app/api/orgs/:org/projects/:id/plans", { schema: projParams }, async (req) => {
     const g = await project(req, "view");
-    return { plans: await deps.engine.plans(g.merchant.id) };
+    const plans = await deps.engine.plans(g.merchant.id);
+    return { plans: seesPeople(g.member.role) ? plans : plans.map((p) => ({ ...p, customer: "Private" })) };
   });
   app.post(
     "/app/api/orgs/:org/projects/:id/plans",
@@ -954,6 +1093,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     const t = take(testSends.get(g.merchant.id), TEST_SEND, Date.now());
     testSends.set(g.merchant.id, t.bucket);
     if (!t.allowed) throw new Refusal({ refused: `Wait ${Math.ceil(t.retryAfterMs / 1000)} seconds before sending another test.`, status: 429, code: "RATE_LIMITED" });
+    if (!g.merchant.webhookUrl) throw new Refusal({ refused: "Add a webhook address first.", status: 400, code: "INVALID_REQUEST" });
     const r = await deps.engine.sendTestWebhook(g.merchant.id);
     return { delivered: r.delivered, status: r.status, problem: r.delivered ? null : testProblem(r.status, r.error), eventId: r.eventId, ms: r.ms };
   });
@@ -1030,6 +1170,65 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     return projectView(await deps.engine.merchant(g.merchant.id));
   });
 
+  // The business's own accounts with card providers. The key decides whose account is paid, so it takes what a payout address takes.
+  const cardSettings = async (id: string) => ({ cards: deps.cards?.on ? await deps.cards.desk.overview(id) : null });
+  const cardsOn = () => {
+    if (!deps.cards?.on) throw new Refusal({ refused: "not found", status: 404, code: "NOT_FOUND" });
+    return deps.cards.desk;
+  };
+  const PROVIDER = { type: "string", pattern: "^[a-z]{2,20}$" };
+  app.get("/app/api/orgs/:org/projects/:id/cards", { schema: projParams }, async (req) => cardSettings((await project(req, "view")).merchant.id));
+  app.post("/app/api/orgs/:org/projects/:id/cards", { schema: { ...projParams, body: obj({ provider: PROVIDER, key: { type: "string", minLength: 10, maxLength: 300 }, proof: PROOF }, ["provider", "key", "proof"]) } }, async (req) => {
+    const g = await project(req, "addresses.manage");
+    const b = req.body as { provider: string; key: string };
+    await cardsOn().connect(g.merchant.id, b.provider, b.key);
+    await audit(req, g.account.id, g.org.id, "card account connected", `${g.merchant.id}: ${b.provider}`);
+    return cardSettings(g.merchant.id);
+  });
+  app.post("/app/api/orgs/:org/projects/:id/cards/remove", { schema: { ...projParams, body: obj({ provider: PROVIDER, proof: PROOF }, ["provider", "proof"]) } }, async (req) => {
+    const g = await project(req, "addresses.manage");
+    const { provider } = req.body as { provider: string };
+    await cardsOn().disconnect(g.merchant.id, provider);
+    await audit(req, g.account.id, g.org.id, "card account removed", `${g.merchant.id}: ${provider}`);
+    return cardSettings(g.merchant.id);
+  });
+
+  // Read-only income records for a lender, landlord or accountant. Making one shows income outside, so it is asked
+  // for with a passkey touch, by those who handle the money.
+  app.get("/app/api/orgs/:org/projects/:id/income-shares", { schema: projParams }, async (req) => {
+    const g = await project(req, "income.view");
+    return { shares: (await deps.engine.incomeShares(g.merchant.id)).map(({ share, url }) => ({ ...share, url })) };
+  });
+  app.post("/app/api/orgs/:org/projects/:id/income-shares", { schema: { ...projParams, body: obj({ label: { type: "string", minLength: 1, maxLength: 120 }, months: { type: "integer", enum: [3, 6, 12] }, days: { type: "integer", minimum: 1, maximum: 90 }, proof: PROOF }, ["label", "months", "days", "proof"]) } }, async (req, reply) => {
+    const g = await project(req, "income.share");
+    const b = req.body as { label: string; months: number; days: number };
+    const { share, url } = await deps.engine.shareIncome(g.merchant.id, b);
+    await audit(req, g.account.id, g.org.id, "income record shared", `${g.merchant.id} ${share.id}: ${share.label}`);
+    return reply.code(201).send({ share: { ...share, url } });
+  });
+  app.post("/app/api/orgs/:org/projects/:id/income-shares/:share/off", { schema: { params: obj({ org: ID, id: ID, share: ID }, ["org", "id", "share"]) } }, async (req) => {
+    const g = await project(req, "income.view");
+    const share = (req.params as { share: string }).share;
+    await deps.engine.unshareIncome(g.merchant.id, share);
+    await audit(req, g.account.id, g.org.id, "income record turned off", `${g.merchant.id} ${share}`);
+    return { ok: true };
+  });
+  // Where payments on other EVM networks are paid out, on those networks. Same checks and hold as the main address.
+  app.post("/app/api/orgs/:org/projects/:id/network-payouts", { schema: { ...projParams, body: obj({ chains: { type: "array", minItems: 1, maxItems: 10, uniqueItems: true, items: { type: "string", enum: deps.engine.payoutNetworks() } }, address: { type: "string", minLength: 32, maxLength: 44 }, proof: PROOF }, ["chains", "address", "proof"]) } }, async (req) => {
+    const g = await project(req, "addresses.manage");
+    const b = req.body as { chains: ChainId[]; address: string };
+    const m = await deps.engine.setNetworkPayouts(g.merchant.id, b.chains, b.address);
+    await audit(req, g.account.id, g.org.id, "network payout address changed", `${g.merchant.id}: ${b.chains.join(", ")} ${b.address}`);
+    return projectView(m);
+  });
+  app.post("/app/api/orgs/:org/projects/:id/network-payouts/remove", { schema: { ...projParams, body: obj({ chain: { type: "string", enum: [...new Set([...deps.engine.payoutNetworks(), "solana"])] }, proof: PROOF }, ["chain", "proof"]) } }, async (req) => {
+    const g = await project(req, "addresses.manage");
+    const b = req.body as { chain: ChainId };
+    const m = await deps.engine.removeNetworkPayout(g.merchant.id, b.chain);
+    await audit(req, g.account.id, g.org.id, "network payout address removed", `${g.merchant.id}: ${b.chain}`);
+    return projectView(m);
+  });
+
   app.post("/app/api/orgs/:org/projects/:id/destinations", { schema: { ...projParams, body: obj({ chain: { type: "string", enum: Object.keys(CHAINS) }, symbol: { type: "string", enum: ["USDC", "USDT"] }, address: { type: "string", maxLength: 100 }, label: { type: "string", maxLength: 60 }, proof: PROOF }, ["chain", "symbol", "address", "proof"]) } }, async (req) => {
     const g = await project(req, "addresses.manage");
     const b = req.body as { chain: ChainId; symbol: string; address: string; label?: string };
@@ -1062,14 +1261,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
       return reply.header("content-security-policy", PAGE_CSP).type("text/html; charset=utf-8").send(html);
     };
     for (const p of PAGES) app.get(p, page);
-    app.get("/assets/:file", async (req, reply) => {
-      const file = (req.params as { file: string }).file;
-      if (!/^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.(js|css|woff2|svg)$/.test(file)) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "not found" } });
-      const body = await readFile(join(dist, "assets", file)).catch(() => null);
-      if (!body) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "not found" } });
-      const type = { js: "text/javascript", css: "text/css", woff2: "font/woff2", svg: "image/svg+xml" }[file.split(".").pop() as string] as string;
-      return reply.header("cache-control", "public, max-age=31536000, immutable").type(type).send(body);
-    });
+    app.get("/assets/:file", (req, reply) => sendBuilt(req, reply, dist, "public, max-age=31536000, immutable"));
   }
 
   return app;

@@ -15,6 +15,16 @@ test("routes by credential and fails closed", () => {
   assert.deepEqual(routeFor("GET", "/v1/checkout", { "x-checkout-token": "cs_" + "b".repeat(43) }), { to: "live" });
   assert.deepEqual(routeFor("GET", "/l/plinkt_abcdefgh", {}), { to: "sandbox" }, "a test payment link");
   assert.deepEqual(routeFor("GET", "/l/plink_abcdefgh", {}), { to: "live" }, "a live payment link never falls back to the sandbox");
+  for (const method of ["GET", "POST"]) {
+    assert.deepEqual(routeFor(method, "/r/sess_abcdefgh.rfdt_abcdefgh.secret", {}), { to: "sandbox" }, "a test refund link");
+    assert.deepEqual(routeFor(method, "/p/sess_abcdefgh.prft_secret", {}), { to: "sandbox" }, "a test proof");
+    assert.deepEqual(routeFor(method, "/img/imgt_abcdefgh", {}), { to: "sandbox" }, "a test picture");
+    assert.deepEqual(routeFor(method, "/img/img_abcdefgh", {}), { to: "live" }, "a live picture");
+    assert.deepEqual(routeFor(method, "/i/mer_abcdefgh.inct_abcdefgh.secret", {}), { to: "sandbox" }, "a test income record");
+    assert.deepEqual(routeFor(method, "/i/mer_abcdefgh.inc_abcdefgh.secret", {}), { to: "live" }, "a live income record");
+    assert.deepEqual(routeFor(method, "/p/sess_abcdefgh.prf_secret", {}), { to: "live" }, "a live proof is only ever answered by live");
+    assert.deepEqual(routeFor(method, "/r/sess_abcdefgh.rfd_abcdefgh.secret", {}), { to: "live" }, "a live refund link never falls back to the sandbox");
+  }
   assert.deepEqual(routeFor("GET", "/pay?session=x", {}), { to: "live", shared: true });
   assert.deepEqual(routeFor("GET", "/assets/index-abc.js", {}), { to: "live", shared: true });
   assert.deepEqual(routeFor("OPTIONS", "/v1/checkout", {}), { to: "live", shared: true });

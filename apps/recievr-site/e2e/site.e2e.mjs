@@ -7,6 +7,7 @@
  * test checkout, the referral code carried into sign-up, keyboard tabs,
  * no looping motion, reduced motion, and the script budget.
  */
+import { usability, usable } from "../../../brand/test/usable.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { readdirSync, statSync } from "node:fs";
@@ -37,14 +38,17 @@ async function waitForServer() {
 }
 
 const results = [];
+let shown = null;
 async function step(name, fn) {
   try {
+    shown = null;
     await fn();
+    if (shown && !shown.isClosed()) await usable(shown, name);
     results.push(["ok", name]);
     console.log(`ok   ${name}`);
   } catch (err) {
     results.push(["FAIL", name]);
-    console.log(`FAIL ${name}\n     ${String(err.message).split("\n").slice(0, 4).join("\n     ")}`);
+    console.log(`FAIL ${name}\n     ${String(err.message).split("\n").slice(0, 400).join("\n     ")}`);
   }
 }
 
@@ -54,6 +58,7 @@ const errors = [];
 const newPage = async (opts = {}) => {
   const ctx = await browser.newContext(opts);
   const p = await ctx.newPage();
+  shown = p;
   await p.addInitScript(() => {
     document.addEventListener("securitypolicyviolation", (e) => console.error(`CSP: ${e.violatedDirective} ${e.blockedURI}`));
   });
@@ -215,6 +220,11 @@ try {
     await p.goto(B, { waitUntil: "networkidle" });
     assert.ok(bytes < 1_200_000, `${bytes} bytes loaded`);
     await p.context().close();
+  });
+
+  await step("every screen above is usable at four widths, light and dark", async () => {
+    const u = usability();
+    assert.equal(u.problems.length, 0, `${u.screens} screens, ${u.problems.length} found:\n  ${u.problems.join("\n  ")}`);
   });
 
   await step("no errors or policy violations anywhere", async () => {

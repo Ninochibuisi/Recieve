@@ -1,22 +1,45 @@
 import { useState } from "react";
 import { api, type Checks, type Outflows, type PeopleStats } from "../api";
-import { Button, Dialog, Empty, Field, ago, money, useLoad, useStepUp, useToast, when } from "../ui";
+import { Loading, Button, Dialog, Empty, Field, ago, money, useLoad, useStepUp, useToast, when } from "../ui";
 
 export function Overview() {
   const { data, error } = useLoad(() => api.overview());
   if (error) return <div className="notice tone-bad">{error}</div>;
-  if (!data) return <div className="loading" aria-busy="true" />;
+  if (!data) return <Loading />;
   const max = Math.max(1, ...data.daily.map((d) => d.cents));
   return (
     <div className="page">
       <header className="page-head">
         <div>
           <h1 className="h1">Overview</h1>
-          <p className="muted">All your projects, live. Refreshes on its own.</p>
         </div>
       </header>
 
       <StopSwitch />
+
+      <section className="panel">
+        <div className="panel-head">
+          <h2 className="h2">Needs your attention</h2>
+        </div>
+        {data.attention.length === 0 ? (
+          <p className="muted">Nothing right now.</p>
+        ) : (
+          <ul className="list">
+            {data.attention.map((a) => (
+              <li key={`${a.kind}-${a.id}`}>
+                <a className="list-row" href={a.kind === "dispute" ? "#/disputes" : a.kind === "report" ? "#/reports" : a.kind === "review" ? "#/businesses" : `#/projects/${a.project}/${a.kind === "payout" ? "payouts" : a.kind === "webhook" ? "webhooks" : "payments"}`}>
+                  <span className={`dot tone-${a.kind === "payout" ? "warn" : "bad"}`} aria-hidden />
+                  <span className="grow">
+                    <span className="strong">{a.note}</span>
+                    <span className="muted small block">{a.projectName}</span>
+                  </span>
+                  <span className="muted small">{ago(a.at)}</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       <section className="stats" aria-label="Totals">
         <div className="stat">
@@ -72,29 +95,6 @@ export function Overview() {
 
       <Fees />
 
-      <section className="panel">
-        <div className="panel-head">
-          <h2 className="h2">Needs your attention</h2>
-        </div>
-        {data.attention.length === 0 ? (
-          <Empty title="Nothing needs you right now." />
-        ) : (
-          <ul className="list">
-            {data.attention.map((a) => (
-              <li key={`${a.kind}-${a.id}`}>
-                <a className="list-row" href={a.kind === "report" ? "#/reports" : a.kind === "review" ? "#/businesses" : `#/projects/${a.project}/${a.kind === "payout" ? "payouts" : a.kind === "webhook" ? "webhooks" : "payments"}`}>
-                  <span className={`dot tone-${a.kind === "payout" ? "warn" : "bad"}`} aria-hidden />
-                  <span className="grow">
-                    <span className="strong">{a.note}</span>
-                    <span className="muted small"> · {a.projectName}</span>
-                  </span>
-                  <span className="muted small">{ago(a.at)}</span>
-                </a>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
     </div>
   );
 }
@@ -108,6 +108,7 @@ function CheckList({ checks, reviews }: { checks: Checks; reviews: number }) {
     { label: "Payouts waiting for approval", n: checks.payoutsWaiting, href: "#/approvals", tone: "warn" },
     { label: "Projects with failing webhooks", n: checks.webhooksFailing, href: "#/projects", tone: "warn" },
     { label: "Customer reports open", n: checks.reports, href: "#/reports", tone: "warn" },
+    ...(checks.disputes === undefined ? [] : [{ label: "Local payments in dispute", n: checks.disputes, href: "#/disputes", tone: "bad" as const }]),
     { label: "Business reviews waiting", n: reviews, href: "#/businesses", tone: "warn" },
     { label: "Projects paused", n: checks.pausedProjects, href: "#/projects", tone: "warn" },
   ];
@@ -201,13 +202,13 @@ function People({ p }: { p: PeopleStats }) {
 export function Activity() {
   const { data, error } = useLoad(() => api.activity());
   if (error) return <div className="notice tone-bad">{error}</div>;
-  if (!data) return <div className="loading" aria-busy="true" />;
+  if (!data) return <Loading />;
   return (
     <div className="page">
       <header className="page-head">
         <div>
           <h1 className="h1">Activity</h1>
-          <p className="muted">Every sign-in and change, newest first. Stored encrypted.</p>
+          <p className="muted">Newest first.</p>
         </div>
       </header>
       <section className="panel flush">
@@ -270,7 +271,7 @@ function StopSwitch() {
             Stop all money going out
           </Button>
         </div>
-        <p className="muted small">Flowing normally. If a key may have leaked or something looks wrong, stop it first and look second. Payments coming in keep being recorded.</p>
+        <p className="muted small">Running. If something looks wrong, stop first, then look.</p>
         {asking ? <PauseDialog onClose={() => setAsking(false)} onDone={() => (setAsking(false), void reload())} /> : null}
       </section>
     );
@@ -281,12 +282,12 @@ function StopSwitch() {
         <strong>All money going out is stopped.</strong> {s.reason}
         <span className="block small">
           {[s.since ? `Since ${when(s.since)}` : "", s.by ? `by ${s.by}` : ""].filter(Boolean).join(" ")}
-          {s.since || s.by ? ". " : ""}Payouts wait in line; payments coming in are still recorded.
+          {s.since || s.by ? ". " : ""}Payouts wait in line. Payments still come in.
         </span>
       </div>
       <div className="row" style={{ marginTop: 12 }}>
         <span className="muted small grow">
-          {s.waitingOn.length ? `${s.waitingOn.join(", ")} asked to start it again. A second owner needs to confirm within the hour.` : "Starting it again needs both owners, each with their own passkey, within an hour."}
+          {s.waitingOn.length ? `${s.waitingOn.join(", ")} asked to start it again. A second owner needs to confirm within the hour.` : "Starting again needs both owners within an hour."}
         </span>
         <Button
           kind="black"
@@ -294,7 +295,7 @@ function StopSwitch() {
           onClick={() =>
             stepUp({
               title: "Start money going out again?",
-              detail: "Only once you know what happened and it is fixed. Waiting payouts go out on the next run.",
+              detail: "Only once it's fixed. Waiting payouts go out next.",
               confirm: "Confirm",
               run: async (proof) => {
                 const r = await api.resumeOutflows(proof);
@@ -323,7 +324,7 @@ function PauseDialog({ onClose, onDone }: { onClose: () => void; onDone: () => v
           e.preventDefault();
           stepUp({
             title: "Stop all money going out?",
-            detail: "Every payout, refund and forward stops at once, on every server. Starting again needs both owners.",
+            detail: "Everything going out stops now. Starting again needs both owners.",
             confirm: "Stop it",
             danger: true,
             run: async (proof) => {
@@ -334,7 +335,7 @@ function PauseDialog({ onClose, onDone }: { onClose: () => void; onDone: () => v
           });
         }}
       >
-        <Field label="Why" hint="A few words for the other owner and the activity log.">
+        <Field label="Why" hint="For the other owner and the log.">
           {(id, d) => <input id={id} aria-describedby={d} className="input" value={reason} minLength={3} maxLength={300} onChange={(e) => setReason(e.target.value)} required autoFocus />}
         </Field>
         <div className="row end">

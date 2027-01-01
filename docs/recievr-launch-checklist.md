@@ -41,6 +41,12 @@ Nothing more to set if the server already took payments before. For each network
 
 **Check:** make a $1 live checkout from your own project and pay it in USDC. It shows confirmed, the webhook arrives, and the payout reaches the project's wallet within 6 hours (payouts wait a random 30 minutes to 6 hours so they can't be matched to orders).
 
+- [ ] Use the same `RECIEVR_XPUB_<CHAIN>` value for every EVM network, so payments sent on the wrong one are matched.
+- [ ] In each project's Payouts, add a payout address on every network customers should be able to pay on.
+- [ ] Before opening to more businesses, look for payments marked failed: any paid on another network than the project's main one before this release is still on its deposit address and needs a person.
+
+**Check:** a checkout lists only those networks, once their 24-hour hold is over.
+
 ## 4. Each network's own coin (ETH, BNB, POL, AVAX)
 
 - [ ] Run your own nodes for those networks (watching a coin names the address to the node, so a public node would learn it).

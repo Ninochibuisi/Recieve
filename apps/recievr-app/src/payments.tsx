@@ -3,11 +3,12 @@
  * network and when, what was sent on to the business, and every update sent to its server.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, ApiError, cancelled, type OrgRef, type PaymentRecord, type PaymentRow, type Project, type RefundRow, type Tx } from "./api";
-import { PAYMENT_STATE, StateTag, tokens, usd } from "./dashboard";
+import { api, ApiError, cancelled, type CardMoney, type OrgRef, type PaymentRecord, type PaymentRow, type Project, type RefundRow, type Tx } from "./api";
+import { peek, useKept } from "./cache";
+import { Blank, Money, PayGhosts, PayList } from "./pay-list";
+import { errText, PAYMENT_STATE, StateTag, tokens, usd } from "./words";
 import { Button, CopyButton, Field, Problem, when } from "./ui";
 
-const errText = (e: unknown, fallback: string) => (cancelled(e) ? null : e instanceof ApiError ? e.message : fallback);
 const DAY = 86_400_000;
 
 const FILTERS = {
@@ -22,30 +23,27 @@ const RANGES = { 7: "Last 7 days", 30: "Last 30 days", 90: "Last 90 days", 0: "A
 
 type Row = PaymentRow & { project: Project };
 
+/** Every payment of every project, newest first. Shared with Customers and Payouts. */
+export function usePayments(org: string) {
+  return useKept<Row[]>(
+    `payments:${org}`,
+    async () => {
+      const list = await api.projects(org);
+      const all = await Promise.all(list.map((p) => api.payments(org, p.id).then((r) => r.payments.map((x) => ({ ...x, project: p })), () => [] as Row[])));
+      return all.flat().sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    },
+    "Couldn't load payments.",
+  );
+}
+
 export function Payments({ org }: { org: OrgRef }) {
-  const [rows, setRows] = useState<Row[] | null>(null);
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const { data: rows, error } = usePayments(org.id);
+  const { data: list } = useKept<Project[]>(`projects:${org.id}`, () => api.projects(org.id), "Couldn't load projects.");
+  const projects = list ?? [];
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [range, setRange] = useState<keyof typeof RANGES>(30);
   const [only, setOnly] = useState("");
-  const load = useCallback(async () => {
-    try {
-      const list = await api.projects(org.id);
-      setProjects(list);
-      const all = await Promise.all(list.map((p) => api.payments(org.id, p.id).then((r) => r.payments.map((x) => ({ ...x, project: p })), () => [] as Row[])));
-      setRows(all.flat().sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
-      setError(null);
-    } catch (e) {
-      setError(errText(e, "Couldn't load payments."));
-    }
-  }, [org.id]);
-  useEffect(() => {
-    void load();
-    const t = setInterval(() => void load(), 30_000);
-    return () => clearInterval(t);
-  }, [load]);
 
   const shown = useMemo(() => {
     const since = range ? Date.now() - range * DAY : 0;
@@ -67,7 +65,7 @@ export function Payments({ org }: { org: OrgRef }) {
       return `"${(/^[=+\-@\t\r]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"`;
     };
     const head = ["Payment ID", "Order", "Project", "Price (USD)", "Charged (USD)", "Status", "Coin", "Network", "Created"];
-    const lines = shown.map((r) => [r.id, r.reference, r.project.name, (r.priceCents / 100).toFixed(2), (r.amountCents / 100).toFixed(2), PAYMENT_STATE[r.state]?.label ?? r.state, r.coin?.symbol ?? "", r.coin?.chainName ?? "", r.createdAt].map(cell).join(","));
+    const lines = shown.map((r) => [r.id, r.reference, r.project.name, (r.priceCents / 100).toFixed(2), (r.amountCents / 100).toFixed(2), PAYMENT_STATE[r.state]?.label ?? r.state, r.card ? "Card" : (r.coin?.symbol ?? ""), r.coin?.chainName ?? "", r.createdAt].map(cell).join(","));
     const blob = new Blob([[head.map(cell).join(","), ...lines].join("\r\n")], { type: "text/csv" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
@@ -84,15 +82,15 @@ export function Payments({ org }: { org: OrgRef }) {
         <div>
           <h1 className="h1">Payments</h1>
           <p className="muted">
-            {rows ? `${shown.length} shown · ${usd(paidTotal)} paid` : "Every checkout, from every project."}
+            {rows ? `${usd(paidTotal)} paid, ${shown.length} shown` : " "}
           </p>
         </div>
         <button type="button" className="btn btn-soft" onClick={exportCsv} disabled={!shown.length}>
-          Export CSV
+          Export
         </button>
       </div>
       <div className="filters">
-        <input className="input search" type="search" placeholder="Search by order or payment ID" aria-label="Search payments" value={q} onChange={(e) => setQ(e.target.value)} />
+        <input className="input search" type="search" placeholder="Search" aria-label="Search payments" value={q} onChange={(e) => setQ(e.target.value)} />
         <select className="input" aria-label="Period" value={range} onChange={(e) => setRange(Number(e.target.value) as keyof typeof RANGES)}>
           {Object.entries(RANGES).map(([k, v]) => (
             <option key={k} value={k}>
@@ -119,54 +117,20 @@ export function Payments({ org }: { org: OrgRef }) {
         ))}
       </div>
       <Problem error={error} />
-      {rows === null && !error ? <div className="panel skeleton" aria-busy="true" /> : null}
-      {rows ? (
+      {rows || !error ? (
         <div className="panel">
-          {shown.length === 0 ? (
-            <p className="empty-line">{rows.length ? "No payments match." : "No payments yet."}</p>
+          {!rows ? (
+            <PayGhosts n={7} />
+          ) : shown.length ? (
+            <PayList rows={shown} side={(r) => (projects.length > 1 ? r.project.name : r.card ? (r.card.disputed ? "Card, disputed" : "Card") : r.coin ? `${r.coin.symbol} on ${r.coin.chainName}` : null)} />
+          ) : rows.length ? (
+            <Blank title="No payments match" text="Try a longer period or another word." />
           ) : (
-            <PaymentTable rows={shown} showProject={projects.length > 1} />
+            <Blank title="No payments yet" text="They show up here the moment they're paid." />
           )}
         </div>
       ) : null}
     </section>
-  );
-}
-
-export function PaymentTable({ rows, showProject }: { rows: (PaymentRow & { project: Project })[]; showProject: boolean }) {
-  return (
-    <table className="table rows-link">
-      <thead>
-        <tr>
-          <th scope="col">Order</th>
-          <th scope="col" className="num">
-            Amount
-          </th>
-          <th scope="col">Status</th>
-          <th scope="col">{showProject ? "Project" : "Paid with"}</th>
-          <th scope="col">When</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((r) => {
-          const href = `#/payments/${r.project.id}/${r.id}`;
-          return (
-            <tr key={r.id} onClick={() => (location.hash = href.slice(1))}>
-              <td className="mono ref">
-                <a href={href}>{r.reference}</a>
-              </td>
-              <td className="num">{usd(r.amountCents)}</td>
-              <td>
-                <StateTag map={PAYMENT_STATE} state={r.state} />
-                {r.refundedCents ? <span className="badge tone-wait">{r.refundedCents >= r.amountCents ? "Refunded" : "Part refunded"}</span> : null}
-              </td>
-              <td className="muted">{showProject ? r.project.name : r.coin ? `${r.coin.symbol} on ${r.coin.chainName}` : "Not chosen yet"}</td>
-              <td className="muted">{when(r.createdAt)}</td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
   );
 }
 
@@ -216,6 +180,8 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
     const t = setInterval(load, 15_000);
     return () => clearInterval(t);
   }, [load, org.id, project]);
+  // The list already knows the amount, so the page opens with it instead of an outline.
+  const top = p ?? peek<Row[]>(`payments:${org.id}`)?.find((r) => r.id === id) ?? null;
   const d = p?.coin?.decimals ?? null;
   const sym = p?.coin ? ` ${p.coin.symbol}` : "";
   return (
@@ -224,21 +190,33 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
         <a className="link back" href="#/payments">
           ‹ Payments
         </a>
-        <div className="title-row">
-          <h1 className="h1">{p ? usd(p.amountCents) : " "}</h1>
-          {p ? <StateTag map={PAYMENT_STATE} state={p.state} /> : null}
+        <div className="slip" data-thing={id}>
+          <div className="slip-card pay-top">
+          <h1 className="h1 big num">{top ? <Money cents={top.amountCents} /> : <span className="ghost" style={{ width: 150, height: 38 }} />}</h1>
+            {top ? <p className="muted">For {top.reference}</p> : <span className="ghost" style={{ width: 120, height: 16 }} />}
+          </div>
+          <div className="slip-foot">
+            {top ? <StateTag map={PAYMENT_STATE} state={top.state} /> : <span className="ghost" style={{ width: 70, height: 14 }} />}
+            <span>{name}</span>
+          </div>
         </div>
-        {p ? (
-          <p className="muted">
-            Order <span className="mono">{p.reference}</span>
-            {name ? ` · ${name}` : ""}
-          </p>
-        ) : null}
       </div>
       <Problem error={error} />
-      {!p && !error ? <div className="panel skeleton" aria-busy="true" /> : null}
+      {!p && !error ? <div className="panel"><PayGhosts n={4} /></div> : null}
       {p ? (
         <>
+          {p.delivery ? (
+            <div className="panel stack-sm">
+              <div className="row between">
+                <h2 className="h2">Deliver to</h2>
+                <CopyButton value={`${p.delivery.name}\n${p.delivery.contact}\n${p.delivery.address}`} />
+              </div>
+              <p className="strong">{p.delivery.name}</p>
+              <p>{p.delivery.contact}</p>
+              <p className="pre-line">{p.delivery.address}</p>
+            </div>
+          ) : null}
+          {p.privateDetails ? <p className="muted small">Buyer details are private to owners, admins and finance.</p> : null}
           <div className="panel">
             <h2 className="h2">Details</h2>
             <dl className="details">
@@ -266,12 +244,15 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
               {p.receivedCents !== null ? (
                 <div>
                   <dt>Received</dt>
-                  <dd>{usd(p.receivedCents)}</dd>
+                  <dd>
+                    {usd(p.receivedCents)}
+                    {p.receivedCents - p.amountCents >= 1 ? <span className="muted"> ({usd(p.receivedCents - p.amountCents)} extra)</span> : null}
+                  </dd>
                 </div>
               ) : null}
               <div>
                 <dt>Paid with</dt>
-                <dd>{p.coin ? `${p.coin.symbol} on ${p.coin.chainName}` : "Not chosen yet"}</dd>
+                <dd>{p.card ? `Card, through ${p.card.provider}` : p.coin ? `${p.coin.symbol} on ${p.coin.chainName}` : "Not chosen yet"}</dd>
               </div>
               {p.quotedAmount ? (
                 <div>
@@ -285,7 +266,7 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
               {p.how ? (
                 <div>
                   <dt>How</dt>
-                  <dd>{p.how === "address" ? "Sent to a payment address" : "Paid from a connected wallet"}</dd>
+                  <dd>{p.how === "address" ? "Sent to a payment address" : p.how === "local" ? "Paid with local money" : "Paid from a connected wallet"}</dd>
                 </div>
               ) : null}
               {p.depositAddress ? (
@@ -294,7 +275,7 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
                   <dd className="mono break">{p.depositAddress}</dd>
                 </div>
               ) : null}
-              {p.payTo ? (
+              {p.payTo && !p.card ? (
                 <div>
                   <dt>Pays out to</dt>
                   <dd>
@@ -339,7 +320,12 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
             </dl>
           </div>
 
-          <div className="panel">
+          {["paid", "converting", "forwarding", "settled"].includes(p.state) ? <Proof org={org.id} project={project} sid={p.id} /> : null}
+
+          {p.card ? <CardMoneyPanel card={p.card} /> : null}
+          {p.paidTwiceByCard ? <p className="notice tone-warn">The customer also paid this by card. Refund that one in your card account.</p> : null}
+
+          {p.card ? null : <div className="panel">
             <h2 className="h2">On the network</h2>
             {p.deposits.length + p.walletPayments.length + p.sentToYou.length + p.sentPending.length === 0 ? (
               <p className="empty-line">Nothing on the network yet.</p>
@@ -410,15 +396,15 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
                 The customer paid more than once. Refund {p.duplicates.length === 1 ? "this extra payment" : "these extra payments"}: {p.duplicates.map((t) => short(t.hash)).join(", ")}.
               </p>
             ) : null}
-          </div>
+          </div>}
 
-          {p.state === "settled" || p.refunds.length ? <Refunds org={org} project={project} p={p} onChange={load} /> : null}
+          {p.card ? null : p.state === "settled" || p.refunds.length ? <Refunds org={org} project={project} p={p} onChange={load} /> : null}
 
           <div className="grid2">
             <div className="panel">
               <h2 className="h2">Timeline</h2>
               <ol className="timeline">
-                {[...p.history].reverse().map((h, i) => (
+                {[...p.history].reverse().filter((h) => !p.card || (h.event !== "quote_issued" && h.event !== "settled_direct")).map((h, i) => (
                   <li key={i}>
                     <span>{EVENT_WORDS[h.event] ?? PAYMENT_STATE[h.state]?.label ?? "Updated"}</span>
                     <span className="muted small">{when(h.at)}</span>
@@ -426,6 +412,7 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
                 ))}
               </ol>
             </div>
+            {p.webhooks.length && p.webhooks.every((w) => w.status === "skipped") ? null : (
             <div className="panel">
               <h2 className="h2">Updates sent to your server</h2>
               {p.webhooks.length === 0 ? (
@@ -447,10 +434,27 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
                 </ul>
               )}
             </div>
+            )}
           </div>
         </>
       ) : null}
     </section>
+  );
+}
+
+/** Card money can go back long after the sale, so this says plainly where it stands. */
+function CardMoneyPanel({ card }: { card: CardMoney }) {
+  return (
+    <div className="panel">
+      <h2 className="h2">{card.disputed ? "Disputed" : card.refundedCents ? "Refunds" : "Paid into your card account"}</h2>
+      {card.disputed ? (
+        <p className="notice tone-warn">The buyer asked their bank for the money back. Answer in {card.provider} before its deadline, or the bank decides without you.</p>
+      ) : (
+        <p className="muted">
+          {card.refundedCents ? `${usd(card.refundedCents)} of ${usd(card.amountCents)} refunded. ` : ""}Refund it in {card.provider}, and it shows here by itself. A buyer can dispute a card payment for about 120 days.
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -497,7 +501,7 @@ function Refunds({ org, project, p, onChange }: { org: OrgRef; project: string; 
       <div>
         <h2 className="h2">Refunds</h2>
         <p className="muted small">
-          The money is in your wallet, so you send a refund from there. We tell you exactly what to send, then check the transfer on the network before it counts.
+          You send it from your wallet. We check it arrived.
           {p.refundedCents ? ` Refunded so far: ${usd(p.refundedCents)}.` : ""}
         </p>
       </div>
@@ -511,7 +515,7 @@ function Refunds({ org, project, p, onChange }: { org: OrgRef; project: string; 
               </div>
               {r.status === "asking" ? (
                 <>
-                  <p className="small">Send the customer this link. They paste their {r.symbol} address on {r.chainName}, then you send the refund from your wallet. Anyone with the link chooses where the refund goes, so send it only to the customer.</p>
+                  <p className="small">Send this only to the customer. Whoever opens it chooses where the refund goes.</p>
                   <div className="row">
                     {links[r.id] ? (
                       <>
@@ -625,8 +629,9 @@ function Refunds({ org, project, p, onChange }: { org: OrgRef; project: string; 
           </label>
           <p className="muted small">
             Up to {usd(p.refundable)}.{" "}
-            {ask ? "The customer pastes their own address, so nothing is typed by hand." : `Ask the customer for an address on this network that can take ${coin?.symbol ?? "this coin"}, or the money is lost.`}
+            {ask ? "They enter their own address." : `Ask the customer for an address on this network that can take ${coin?.symbol ?? "this coin"}, or the money is lost.`}
           </p>
+          <Problem error={cents > p.refundable ? `That's more than the ${usd(p.refundable)} left to refund.` : null} />
           <div>
             <Button kind="soft" className="btn-sm" type="submit" busy={busy === "new"} disabled={!(cents > 0) || cents > p.refundable || (!ask && !to.trim())}>
               {ask ? "Make a refund link" : "Start a refund"}
@@ -640,6 +645,38 @@ function Refunds({ org, project, p, onChange }: { org: OrgRef; project: string; 
         </p>
       ) : null}
       <Problem error={error} />
+    </div>
+  );
+}
+
+/** A link to send to anyone who needs to know the payment is real: a courier, a branch, the customer. */
+function Proof({ org, project, sid }: { org: string; project: string; sid: string }) {
+  const [url, setUrl] = useState("");
+  const [state, setState] = useState<"" | "busy" | "copied">("");
+  const [error, setError] = useState<string | null>(null);
+  const get = async () => {
+    setState("busy");
+    setError(null);
+    try {
+      const r = await api.proofLink(org, project, sid);
+      setUrl(r.url);
+      await navigator.clipboard?.writeText(r.url).then(() => setState("copied"), () => setState(""));
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Couldn't make the link.");
+      setState("");
+    }
+  };
+  return (
+    <div className="panel stack-sm">
+      <h2 className="h2">Proof of payment</h2>
+      <p className="muted">For a courier or colleague. Checked live, and never shows your wallet.</p>
+      <Problem error={error} />
+      {url ? <p className="mono break small">{url}</p> : null}
+      <div>
+        <Button kind="soft" busy={state === "busy"} onClick={() => void get()}>
+          {state === "copied" ? "Copied" : url ? "Copy proof link" : "Get proof link"}
+        </Button>
+      </div>
     </div>
   );
 }

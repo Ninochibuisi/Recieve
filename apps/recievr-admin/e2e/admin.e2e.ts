@@ -3,6 +3,7 @@
  * (in-process Postgres, fake chain), signing in with Chrome's virtual
  * passkey device. Run: pnpm --filter @recievr/admin e2e
  */
+import { usability, usable } from "../../../brand/test/usable.mjs";
 import assert from "node:assert/strict";
 import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
 import { mkdir } from "node:fs/promises";
@@ -13,6 +14,8 @@ import { buildAdminServer } from "../../../services/recievr-api/src/admin-server
 import { addOwner, OwnerAuth, OwnerStore, totp, unbase32 } from "../../../services/recievr-api/src/owner.ts";
 import { Accounts, AccountStore } from "../../../services/recievr-api/src/accounts.ts";
 import { pgliteClient } from "../../../services/recievr-api/src/runtime.ts";
+import { LocalPartners } from "../../../packages/recievr-local/src/index.ts";
+import { town } from "../../../packages/recievr-local/test/town.ts";
 import { harness } from "../../../services/recievr-api/test/harness.ts";
 
 const PORT = 5391;
@@ -75,7 +78,16 @@ await accountStore.putOrg({
   projects: [],
   createdAt: new Date().toISOString(),
 });
-const admin = buildAdminServer({ accounts, revenue, outflows, signer, approverSite: { origin: ORIGIN, rpId: "localhost" }, engine: h.engine, payouts: h.payouts, auth, owner, publicUrl: "https://pay.example.com", dist: new URL("../dist", import.meta.url).pathname, alertsOn: true });
+// Local payments waiting for a person, on a real contract: an unclear name, a stranger's account, and nothing seen.
+const local = await town();
+for (const i of [1, 2, 3]) await local.addPartner(i, { rate: 5_490_000 + i * 1000, name: ["Lucia Prado", "Bruno Reis", "Rafael Nunes"][i - 1]! });
+const unclear = await local.start({ buyer: local.buyer("Maria da Silva Souza") });
+await local.desk.arrived("p1", local.notice(unclear, { sender: "M SOUZA", text: `PIX ${unclear.payTo!.code} <b>paid</b>` }));
+const silent = await local.start({ buyer: local.buyer("Pedro Alves Costa"), units: 42_500_000n });
+await local.desk.iPaid(silent.id, silent.who.id);
+await local.wait(40 * 60);
+await local.desk.tick();
+const admin = buildAdminServer({ local: local.desk, partners: new LocalPartners({ store: local.store, countries: { BR: local.here }, funds: local.fundsOf, pepper: "p".repeat(40), now: local.now }), accounts, revenue, outflows, signer, approverSite: { origin: ORIGIN, rpId: "localhost" }, engine: h.engine, payouts: h.payouts, auth, owner, publicUrl: "https://pay.example.com", dist: new URL("../dist", import.meta.url).pathname, alertsOn: true });
 await admin.listen({ port: PORT, host: "127.0.0.1" });
 
 // some history: one existing project with checkouts
@@ -85,6 +97,7 @@ for (const [i, amt] of [12_900, 4_500, 89_000].entries()) await h.engine.createS
 const problems: string[] = [];
 const browser = await chromium.launch();
 const shot = async (page: Page, name: string) => {
+  await usable(page, name);
   if (!SHOTS) return;
   await mkdir(SHOTS, { recursive: true });
   await page.waitForTimeout(450); // let entrance animations finish
@@ -208,7 +221,7 @@ try {
     await page.getByRole("button", { name: "Done" }).click();
     await page.getByRole("button", { name: "Pause project" }).click();
     await confirm("Pause");
-    await page.getByText(/This project is paused/).waitFor();
+    await page.getByText(/Open payments still finish/).waitFor();
     const r = await h.app.inject({ method: "POST", url: "/v1/sessions", headers: { authorization: `Bearer ${shop.apiKey}`, "idempotency-key": "paused-check-1" }, payload: { amount_cents: 500, reference: "x" } });
     assert.equal(r.statusCode, 401);
   });
@@ -293,6 +306,36 @@ try {
     await page.getByText("Nothing to look at").waitFor();
   });
 
+  await step("disputes: agreed beside arrived, a decision by passkey, and the exact call the group wallet approves", async () => {
+    await page.getByRole("link", { name: "Overview" }).first().click();
+    await page.getByText("2 local payments need a decision").click();
+    await page.getByRole("heading", { name: "Disputes" }).waitFor();
+    const first = page.getByRole("region", { name: /doesn't clearly match/ });
+    await first.getByText("M SOUZA").waitFor();
+    await first.getByText("Name unclear").waitFor();
+    assert.equal(await first.locator(".side b").count(), 0, "bank messages are never markup");
+    await shot(page, "10f-disputes");
+    const second = page.getByRole("region", { name: /hasn't confirmed/ });
+    await second.getByRole("button", { name: "Decide" }).click();
+    const box = page.getByRole("dialog");
+    assert.equal(await box.getByText("Ask the partner to confirm").count(), 0, "not offered when nothing arrived");
+    assert.ok(await box.getByRole("button", { name: "Continue" }).isDisabled());
+    await box.getByText("The customer paid. Pay the shop").click();
+    await box.getByLabel("Why").fill("The customer's bank letter shows it arrived");
+    await shot(page, "10g-decide");
+    await box.getByRole("button", { name: "Continue" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Confirm" }).click();
+    await second.getByText(/Nothing has moved yet/).waitFor();
+    await shot(page, "10h-decided");
+    await first.getByRole("button", { name: "Decide" }).click();
+    await box.getByText("It's fine. Ask the partner to confirm").click();
+    await box.getByLabel("Why").fill("Checked with her bank: same person");
+    await box.getByRole("button", { name: "Continue" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Confirm" }).click();
+    await first.waitFor({ state: "detached" });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, "nothing runs off the side");
+  });
+
   await step("overview: how many businesses and people, sign-ups per day, and the checks, each linking to where it's handled", async () => {
     await page.getByRole("link", { name: "Overview" }).first().click();
     const people = page.getByRole("region", { name: "Businesses and people" });
@@ -359,6 +402,40 @@ try {
     }
   });
 
+  await step("partners: add one, see the key once, limit, pause and resume them, each with a passkey", async () => {
+    await page.getByRole("link", { name: "Partners" }).first().click();
+    await page.getByRole("heading", { name: "Partners" }).waitFor();
+    await page.getByRole("button", { name: "Add partner" }).click();
+    for (const [l, v] of [["Full name", "Carla Mendes Rocha"], ["Bank", "Banco Dois"], ["Account number or ID", "carla@example.com"], ["Name on the account", "Carla Mendes Rocha"], ["Their wallet", "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65"]] as const) await page.getByLabel(l, { exact: true }).fill(v);
+    assert.ok(await page.getByRole("button", { name: "Continue" }).isDisabled(), "not before their ID is checked");
+    await page.getByLabel("I've checked their ID").check();
+    await shot(page, "15-partner-add");
+    await page.getByRole("button", { name: "Continue" }).click();
+    await page.getByRole("button", { name: "Add partner" }).last().click();
+    await page.getByText(/^rclp_/).waitFor();
+    await shot(page, "16-partner-key");
+    await page.getByText(/I've saved this/).click();
+    await page.getByRole("button", { name: "Done" }).click();
+    const card = page.getByRole("region", { name: "Carla Mendes Rocha" });
+    await card.getByRole("button", { name: "Limit" }).click();
+    await page.getByLabel("Dollars").fill("250");
+    await page.getByRole("button", { name: "Save" }).click();
+    await page.getByRole("button", { name: "Save" }).click();
+    await card.getByText("$250.00 an order").waitFor();
+    await card.getByRole("button", { name: "Pause" }).click();
+    await page.getByRole("button", { name: "Pause" }).last().click();
+    await card.getByText("Paused").waitFor();
+    await card.getByRole("button", { name: "Resume" }).click();
+    await page.getByRole("button", { name: "Resume" }).last().click();
+    await card.getByText("Offline").waitFor();
+    await shot(page, "17-partners");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await shot(page, "18-partners-phone");
+    const w = await page.evaluate(() => document.documentElement.scrollWidth);
+    assert.ok(w <= 390, `${w}px wide on a phone`);
+    await page.setViewportSize({ width: 1360, height: 900 });
+  });
+
   await step("lost device: recovery codes let a new passkey in, then nothing else until signing in with it", async () => {
     await page.getByRole("button", { name: "Sign out" }).first().click();
     await device.wipe();
@@ -387,6 +464,9 @@ try {
   });
 
   assert.deepEqual(problems, []);
+  const u = usability();
+  assert.equal(u.problems.length, 0, `usability, ${u.problems.length} found:\n  ${u.problems.join("\n  ")}`);
+  console.log(`ok   ${u.screens} screens usable at four widths, light and dark`);
   console.log(`ok   no console errors, page errors or dialogs`);
   console.log(`${passed} passed, 0 failed`);
 } catch (err) {

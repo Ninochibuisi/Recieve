@@ -1,3 +1,4 @@
+import { currentLang, t } from "../i18n";
 import { useMemo, useState } from "react";
 import type { CheckoutApi } from "../api";
 import { PayButton } from "../ui/primitives";
@@ -12,7 +13,7 @@ export function PayerDetails({ api, onDone }: { api: CheckoutApi; onDone: () => 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const countries = useMemo(() => {
-    const names = new Intl.DisplayNames(undefined, { type: "region" });
+    const names = new Intl.DisplayNames([currentLang()], { type: "region" });
     const codes: string[] = [];
     for (let a = 65; a <= 90; a++) for (let b = 65; b <= 90; b++) codes.push(String.fromCharCode(a, b));
     return codes
@@ -40,22 +41,22 @@ export function PayerDetails({ api, onDone }: { api: CheckoutApi; onDone: () => 
           await api.setPayer(name.trim(), country);
           onDone();
         } catch (err) {
-          setError(err instanceof Error ? err.message : "Couldn't save that. Try again.");
+          setError(err instanceof Error ? err.message : t("Couldn't save that. Try again."));
         } finally {
           setBusy(false);
         }
       }}
     >
-      <h2 className="card-label">Before you pay</h2>
-      <p className="payer-note">For payments of $1,000 or more we ask who is paying. It stays with the payment record and is never shown to anyone else.</p>
+      <h2 className="card-label">{t("Before you pay")}</h2>
+      <p className="payer-note">{t("Needed from $1,000. Kept private.")}</p>
       <label className="field">
-        <span className="field-label">Full name</span>
+        <span className="field-label">{t("Full name")}</span>
         <input className="field-input" autoComplete="name" maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />
       </label>
       <label className="field">
-        <span className="field-label">Country</span>
+        <span className="field-label">{t("Country")}</span>
         <select className="field-input" autoComplete="country" value={country} onChange={(e) => setCountry(e.target.value)}>
-          <option value="">Choose</option>
+          <option value="">{t("Choose")}</option>
           {countries.map((c) => (
             <option key={c.code} value={c.code}>
               {c.name}
@@ -68,9 +69,7 @@ export function PayerDetails({ api, onDone }: { api: CheckoutApi; onDone: () => 
           {error}
         </p>
       )}
-      <PayButton type="submit" state={busy ? "busy" : "idle"} busyLabel="Saving" disabled={!ok}>
-        Continue
-      </PayButton>
+      <PayButton type="submit" state={busy ? "busy" : "idle"} busyLabel={t("Saving")} disabled={!ok}>{t("Continue")}</PayButton>
     </form>
   );
 }

@@ -6,11 +6,13 @@ This is the model for receiving on every network, and for letting a business lin
 
 | Network | Status |
 | --- | --- |
-| Tokens on the 7 EVM networks | Built and live |
+| Tokens on the 7 EVM networks | Built. Paid out on the network they arrive on, once the business has an address there (2.1) |
+| Payments sent on the wrong EVM network | Built: matched on their own (2.2) |
 | ETH, BNB, POL, AVAX | Built (5.1). On where a server runs its own nodes (`RECIEVR_PRIVATE_WATCH=0`) |
 | Bitcoin | Built (5.3). On where a server has two Bitcoin data services and the signer's `bitcoin` block |
 | USDT, USDC and TRX on Tron | Design. Next |
-| USDC, USDT and SOL on Solana | Design |
+| USDC and USDT on Solana | Recievr's side built and tested, off. Waits for the signer (`docs/recievr-solana-signer.md`) |
+| SOL | Design |
 | Litecoin | Design |
 | Linking a wallet (3) | Design |
 
@@ -49,6 +51,38 @@ route for USDC on Solana).
 
 A business sees one line per network in Getting paid: "Bitcoin: paid to bc1q…7k2". A network with no payout target
 is simply not offered at its checkout, so no customer can pay where the business can't receive.
+
+### 2.1 A payout address on each EVM network
+
+The signer's swaps stay on one network, so money can't be moved from the network a customer paid on to another one.
+Every EVM network therefore needs its own payout address (`Merchant.networkPayouts`, Payouts in the dashboard). Each has
+the main address's checks and 24-hour hold. Until it has one, a network isn't listed at checkout and a price on it is
+refused. Before this rule, a checkout listed every network, and a payment on any but the main one was confirmed,
+reported to the business as completed, and then could not be paid out.
+
+An address in the business's own wallet is the same on every EVM network. One from an exchange may not be credited on
+all of them, so the dashboard fills the address in but never picks the networks.
+
+`crossNetworkPayouts` (engine setting, off) lifts the rule for a future signer that can pay from a float on each network.
+
+### 2.2 Sent on the wrong network
+
+EVM deposit addresses come from one key (`RECIEVR_XPUB_<CHAIN>`, the same value for each EVM network), so an address
+belongs to one checkout on all of them. Every open address is watched on every EVM network the server receives on. A
+payment on another one than the customer was shown is taken as if they had picked it, when all of this is true:
+
+- the server receives on that network, and its key there owns this exact address (checked, never assumed);
+- the business has a payout address on it, past its hold;
+- nothing has arrived for the checkout yet, and it isn't a one-time forwarder;
+- the coin is a dollar coin, or the same coin that was priced;
+- one transfer covers the whole price and is already final. Without this, anyone who saw the address could send a
+  cent on another network and move the checkout away from the customer about to pay it.
+
+It then goes through every normal check on that network. `checkout.session.completed` carries `paid_on` and `asked_on`,
+and the checkout tells the customer. Anything else worth a dollar or more goes to Customer reports, once per transaction.
+
+If a server's EVM networks use different keys, nothing is matched and a person looks. Tron, Solana and Bitcoin addresses
+differ from EVM ones, so this doesn't apply to them.
 
 ## 3. Linking a wallet
 
@@ -184,6 +218,12 @@ agree, the engine's rules for what a payment means, and the signer to send. Only
   private transfer is reported to a person, never credited silently.
 
 ### 5.5 Solana (USDC, USDT, SOL)
+
+**Built for USDC and USDT, and off until the signer can send** (`SolanaWatcher` and `SignerAddresses` in `recievr-chain`,
+`startDirect` in the engine). What was built differs from the first design below in three ways: the customer's wallet makes
+the token account, so nobody can drain Recievr's SOL by opening checkouts; the signer proves each address with a pinned key;
+and the business is paid straight from the deposit address, so customer money is never pooled. The signer's part is in
+[recievr-solana-signer.md](recievr-solana-signer.md).
 
 - **Address:** Solana keys can't be derived from a public key.
   - The signer makes each deposit key from its own seed and gives the API only the address. This still keeps the

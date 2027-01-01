@@ -53,6 +53,8 @@ export type WebhookEventType =
   | "checkout.session.held"
   | "checkout.session.issue_reported"
   | "checkout.session.refund_due"
+  | "checkout.session.refunded"
+  | "checkout.session.disputed"
   | "payout.settled"
   | "payout.sent"
   | "payout.failed"
@@ -83,7 +85,7 @@ export type RecievrOptions = {
 };
 
 /** What `test.simulate` can play out. */
-export const SIMULATED_OUTCOMES = ["paid", "underpaid", "overpaid", "expired", "reorged", "held"] as const;
+export const SIMULATED_OUTCOMES = ["paid", "underpaid", "overpaid", "expired", "reorged", "held", "wrong_network"] as const;
 export type SimulatedOutcome = (typeof SIMULATED_OUTCOMES)[number];
 
 function toSession(r: Record<string, unknown>): Session {

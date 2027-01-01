@@ -36,6 +36,8 @@ export interface VaultPort {
 export interface DepositAddressPort {
   /** Next unused deposit address, derived from an xpub. Never reused. */
   allocate(chain: ChainId, sessionId: string): Promise<{ address: string; derivationIndex: number }>;
+  /** The address at this index on `chain`, or null when the server has no key for it. */
+  addressAt?(chain: ChainId, index: number): string | null;
 }
 
 /**
@@ -96,6 +98,14 @@ export interface SignerPort {
    * and Recievr's fixed fee.
    */
   flush?(request: { idempotencyKey: string; chain: ChainId; intent: TunnelIntent; tokenIn: Token; amountIn: bigint; minOut: bigint }): Promise<{ txHash: string }>;
+  /**
+   * Solana: pays a checkout straight from its own deposit address, in one transaction that sends `toAmount` to the
+   * business and `feeAmount` to Recievr's fee address, or does nothing. The signer derives the source from `index`
+   * and refuses if it isn't `address`, pays only its own configured fee address, and never signs a second
+   * transaction for the same key while the first could still land. Asked again with the same key, it answers with
+   * the transaction that stands, so asking twice can never pay twice.
+   */
+  payDirect?(request: { idempotencyKey: string; chain: ChainId; token: Token; source: { address: string; index: number }; to: string; toAmount: bigint; feeTo: string; feeAmount: bigint }): Promise<{ txHash: string }>;
 }
 
 /** What a one-time forwarder address is for: this checkout, this merchant, this token. */

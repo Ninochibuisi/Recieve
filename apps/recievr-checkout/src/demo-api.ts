@@ -8,7 +8,7 @@ import { CHAINS, CHAIN_IDS, FEE_LEVEL, NATIVE, RECEIVING_CHAINS, SAME_COIN_CHAIN
 import { rejectionMessage } from "@recievr/core/policy";
 import { buildQuote, requiredSettlement } from "@recievr/core/quote";
 import { paymentUri } from "@recievr/core/uri";
-import type { CheckoutApi, Mode, PayOption, Progress, QuoteView, SessionView } from "./api";
+import type { CardApi, CheckoutApi, LocalApi, LocalView, Mode, PayOption, Progress, QuoteView, SessionView } from "./api";
 
 /** Demo prices in dollars. Real prices come from several sources, combined on the server. */
 const DEMO_USD: Record<string, number> = {
@@ -67,9 +67,76 @@ const depositAddressFor = (t: Token) => {
   return fam === "utxo" ? (DEMO_DEPOSIT[t.chain] as string) : (DEMO_DEPOSIT[fam] as string);
 };
 
+/** How the made-up bank payment goes: well, to someone we couldn't check, to a person on our team, or with no one free. */
+export type DemoLocal = "well" | "no" | "help" | "nobody";
+const DEMO_COUNTRIES = [
+  { code: "BR", currency: "BRL", methods: ["pix"], per: 5.49 },
+  { code: "DE", currency: "EUR", methods: ["sepa_instant"], per: 0.93 },
+  { code: "IN", currency: "INR", methods: ["upi", "imps"], per: 84.1 },
+  { code: "MX", currency: "MXN", methods: ["spei"], per: 18.4 },
+  { code: "NG", currency: "NGN", methods: ["nip"], per: 1_480 },
+];
+function demoLocal(cents: number, how: DemoLocal, onPaid: () => void): LocalApi {
+  let person: "needed" | "waiting" | "no" | "yes" = "needed";
+  let order: LocalView | null = null;
+  let since = 0;
+  const priced = (code: string) => {
+    const c = DEMO_COUNTRIES.find((x) => x.code === code);
+    return how === "nobody" || !c ? null : { currency: c.currency, amount: String(Math.ceil(cents * c.per)) };
+  };
+  const now = (): LocalView => {
+    if (!order) throw new Error("payment not found");
+    const passed = Date.now() - since;
+    if (order.step === "finding" && passed > 2_500) order = { ...order, step: "pay", pay_to: { method: "pix", bank: "Demo Bank", number: "00012345678", holder: "Lucia Prado Lima", code: "K7Q2RM" } };
+    if (order.step === "checking" && passed > 3_500) order = { ...order, step: how === "help" ? "help" : "paid" };
+    return order;
+  };
+  return {
+    price: async (c) => (await sleep(300), priced(c)),
+    person: async () => person,
+    // The demo has no identity service to send anyone to, so the answer simply comes.
+    prove: async () => {
+      person = "waiting";
+      setTimeout(() => (person = how === "no" ? "no" : "yes"), 1_500);
+      return { url: "#" };
+    },
+    start: async (country) => {
+      const p = priced(country);
+      if (!p) throw new Error("Nobody can take this payment right now. Try again in a few minutes, or pay another way.");
+      since = Date.now();
+      return (order = { step: "finding", ...p, pay_by: new Date(since + 15 * 60_000).toISOString() });
+    },
+    status: async () => now(),
+    sent: async () => {
+      since = Date.now();
+      return (order = { ...now(), step: "checking" });
+    },
+    finished: async () => (order?.step === "paid" ? (onPaid(), { txHash: "0x7d3f9a1c4be2058e6a1f0c9d2b7e4a8f3c5d1e9b0a2f4c6e8d0b1a3c5e7f9a1b", paidAt: Date.now() }) : null),
+  };
+}
+
+/** How the made-up card payment goes: paid after a moment, or never finished. */
+export type DemoCard = "well" | "stay";
+function demoCard(how: DemoCard, onPaid: () => void): CardApi {
+  let since = 0;
+  const state = () => (!since ? "none" : how === "well" && Date.now() - since > 4_000 ? "paid" : "open");
+  return {
+    // The demo has no provider's page to go to, so it stays here and the answer simply comes.
+    start: async () => (await sleep(500), (since ||= Date.now()), { url: "#" }),
+    status: async () => state(),
+    leave: async () => {
+      await sleep(400);
+      if (state() === "paid") return "paid";
+      since = 0;
+      return "free";
+    },
+    finished: async () => (state() === "paid" ? (onPaid(), { paidAt: Date.now() }) : null),
+  };
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export function demoApi(sessionId: string, opts: { testMode?: boolean } = {}): CheckoutApi {
+export function demoApi(sessionId: string, opts: { testMode?: boolean; /** Paying from a bank account, and how it goes. */ local?: DemoLocal; card?: DemoCard } = {}): CheckoutApi {
   const session: SessionView = {
     id: sessionId,
     merchantName: "Northwind Audio",
@@ -86,7 +153,10 @@ export function demoApi(sessionId: string, opts: { testMode?: boolean } = {}): C
     poweredBy: "https://recievr.example/?ref=DEMO2345",
     receiptInvite: true,
     receipts: { consent: "Recievr uses this email only to send you the receipt for this payment. No marketing and no newsletters. It is deleted once the receipt is sent." },
+    localRates: { asOf: new Date().toISOString().slice(0, 10), perUsd: { EUR: 0.93659268, BRL: 5.6777185, MXN: 19.957760 } },
     ...(opts.testMode ? { testMode: true } : {}),
+    ...(opts.card ? { card: { wallets: ["Apple Pay", "Google Pay"], amountCents: 12_900, state: "none" as const } } : {}),
+    ...(opts.local ? { localMoney: { countries: DEMO_COUNTRIES.map(({ per: _per, ...c }) => c), open: false } } : {}),
   };
   const quotes = new Map<string, QuoteView>();
   let paid = false;
@@ -189,9 +259,13 @@ export function demoApi(sessionId: string, opts: { testMode?: boolean } = {}): C
       if (paid) return { id, outcome: "complete", escalated: false, title: "This payment is complete", body: `${session.merchantName} has it. Your receipt is on this page.` };
       if (r.askPerson || r.category === "other" || r.category === "wrong_amount")
         return { id, outcome: "needs_person", escalated: true, title: "A person will look at this", body: `We've passed it to our team. They check it against the network and work it out with ${session.merchantName}.` };
-      if (r.txHash) return { id, outcome: "not_yet_visible", escalated: false, title: "We can't see that transaction yet", body: "If you just sent it, give it a minute and check again. Make sure it was sent on the network you chose." };
+      if (r.txHash) return { id, outcome: "not_yet_visible", escalated: false, title: "We can't see that transaction yet", body: "If you just sent it, give it a minute and check again. Make sure it was sent." };
       return { id, outcome: "status", escalated: false, title: "We're still waiting for your payment", body: "Nothing has arrived at this checkout's address yet. If you've sent it, add the transaction ID so we can check it now." };
     },
+
+    ...(opts.local ? { local: demoLocal(session.amountCents, opts.local, () => void (paid = true)) } : {}),
+
+    ...(opts.card ? { card: demoCard(opts.card, () => void (paid = true)) } : {}),
 
     async emailReceipt(email) {
       await sleep(500);
@@ -200,6 +274,9 @@ export function demoApi(sessionId: string, opts: { testMode?: boolean } = {}): C
     },
 
     async setPayer() {},
+    async proof() {
+      return { url: `${location.origin}/p/demo` };
+    },
     async feedback() {
       await sleep(500);
     },

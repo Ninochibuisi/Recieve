@@ -119,7 +119,7 @@ async function server() {
       },
     },
   );
-  const app = buildAppServer({ engine: h.engine, payouts: h.payouts, accounts, shield: new Shield(Date.now, worker ? Buffer.from(process.env.LOAD_SHIELD_KEY!, "hex") : randomBytes(32)), trustProxy: true });
+  const app = buildAppServer({ publicUrl: "https://pay.example", engine: h.engine, payouts: h.payouts, accounts, shield: new Shield(Date.now, worker ? Buffer.from(process.env.LOAD_SHIELD_KEY!, "hex") : randomBytes(32)), trustProxy: true });
   // How long the people's own requests spend inside the server, to tell server time from waiting to be read.
   const inside: number[] = [];
   const began = new WeakMap<object, number>();

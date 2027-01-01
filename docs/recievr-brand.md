@@ -5,6 +5,26 @@ customer meets Recievr, on and off chain. No logo yet: everything below uses
 the word mark and the domain, and a logo slots in later without changing any
 contract.
 
+## The look
+
+Every app takes its colours, type, menu, status marks, notes, empty and loading states from one file, `brand/look.css`.
+Change it there, never in one app.
+
+- **Ink holds the money, paper holds the list.** One dark panel a screen, with the amount.
+- **Lime means here, or go.** The page you're on, the action on ink, money just in. Never decoration.
+- **The block.** The small rounded square the logo is drawn in makes the charts, status marks and empty states.
+- **A status is a block and a word.** Only what needs someone is filled in. A count shows only above zero.
+- **Layers, not shadows.** A white card on a grey tray on the page.
+- **Every shop has a card.** Its finish and its pattern of blocks come from the shop itself (`brand/pass.ts`), or from the
+  colour it picked. The wallet on Home holds them; a slip (white on a tray, status on the edge) is one payment.
+- **Buttons keep their own design in each app.** The shared file doesn't style them.
+- **Things move as themselves.** What was tapped grows into its page and goes back to its place, the mark slides along
+  the menu, a sheet leaves the way it came (`brand/move.ts`). None of it runs for people who ask for less motion, and a
+  sheet that showed a secret is gone at once.
+- **Every screen is checked for use.** The browser suites run `brand/test/usable.mjs` on each screen they reach: four
+  widths, light and dark, thumb-sized controls, nothing cut or off the side, names, labels and contrast.
+- Text meets WCAG AA in light and dark. `apps/recievr-checkout/test/contrast.test.ts` reads the file and checks.
+
 ## Domain layout
 
 | Host | What it is | Notes |

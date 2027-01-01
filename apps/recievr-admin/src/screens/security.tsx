@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api, ApiError } from "../api";
-import { ago, Button, CopyButton, Dialog, Field, Icon, useLoad, useStepUp, useToast, when } from "../ui";
+import { Loading, ago, Button, CopyButton, Dialog, Field, Icon, useLoad, useStepUp, useToast, when } from "../ui";
 
 /** Your sign-in: passkeys, the recovery address, recovery codes. */
 export function Security() {
@@ -11,7 +11,7 @@ export function Security() {
   const [emailOpen, setEmailOpen] = useState(false);
   const [codes, setCodes] = useState<string[] | null>(null);
   if (error) return <div className="notice tone-bad">{error}</div>;
-  if (!data) return <div className="loading" aria-busy="true" />;
+  if (!data) return <Loading />;
   return (
     <div className="page narrow">
       <header className="page-head">

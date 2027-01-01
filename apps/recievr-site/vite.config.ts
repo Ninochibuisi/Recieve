@@ -1,3 +1,4 @@
+import { firstFont } from "../../brand/first-font.mjs";
 import { defineConfig } from "vite";
 
 /**
@@ -19,6 +20,7 @@ for (const k of ["VITE_SIGNUP_ORIGIN", "VITE_CHECKOUT_ORIGIN"]) {
 }
 
 export default defineConfig({
+  plugins: [firstFont()],
   build: {
     sourcemap: false,
     rollupOptions: {

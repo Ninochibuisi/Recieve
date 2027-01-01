@@ -39,6 +39,7 @@ export type Project = {
   keyId: string;
   restrictedKeys: { keyId: string; label: string; scopes: string[]; revoked: boolean }[];
   settlement: { chain: string; chainName: string; symbol: string; address: string };
+  networkPayouts?: { chain: string; chainName: string; symbol: string; address: string | null; usableFrom: string | null }[];
   coinPayouts?: Record<string, { address: string; usableFrom: string } | null>;
   paused: boolean;
   useCase: UseCase | null;
@@ -47,7 +48,9 @@ export type Project = {
   webhookSecretChangedAt: string | null;
   createdAt: string | null;
   settings: { networks: string[] | null; checkoutMinutes: number | null; color: string | null; customerPaysFee: boolean };
+  profile: { logo?: string; about?: string; instagram?: string; tiktok?: string; x?: string };
 };
+export type SalePage = { description?: string; photos: string[]; delivery?: boolean };
 export type AlertPrefs = { paid: boolean; attention: boolean; webhooks: boolean };
 export type ApiRequest = { id: string; at: string; method: string; path: string; status: number; ms: number; key: { kind: "secret" | "restricted"; keyId: string }; requestId: string };
 export type Delivery = { id: string; type: string; sessionId: string | null; createdAt: string; status: "pending" | "delivered" | "dead" | "skipped"; attempts: number; sample: boolean; nextAt: string | null; problem: string | null };
@@ -66,6 +69,14 @@ export type PayLink = {
   active: boolean;
   createdAt: string;
   opened: number;
+  /** An invoice that reminds its customer until it's paid. The address is gone once reminding is over. */
+  bill?: { to?: string; dueAt: string; sent: number[]; ended?: "paid" | "customer" | "business" | "done" };
+  /** An invoice paid in parts, in order. */
+  parts?: { label: string; amountCents: number; askedAt?: string; state: "later" | "due" | "paying" | "paid" }[];
+  /** Where the next part will be emailed. */
+  partsTo?: string;
+  /** Opens on a page with photos and a description first. */
+  page?: SalePage;
 };
 export type Plan = {
   id: string;
@@ -83,8 +94,11 @@ export type Plan = {
 export type NewPlan = { label: string; amountCents: number; every: "week" | "month"; customer: string; dueDays?: number; startAt?: string; maxInvoices?: number };
 export type TillSale = { id: string; checkout_url: string; amountCents: number; saleCents: number; expiresAt: string; merchantName: string };
 export type TillStatus = { state: "waiting" | "confirming" | "paid" | "short" | "expired" | "review"; amountCents: number; receivedCents?: number };
+export type IncomeShare = { id: string; label: string; months: number; createdAt: string; expiresAt: string; url: string };
 export type NewLink = {
+  parts?: { label: string; amountCents: number }[];
   label: string;
+  dueAt?: string;
   once?: boolean;
   amountCents?: number;
   reference?: string;
@@ -93,8 +107,9 @@ export type NewLink = {
   expiresAt?: string;
   maxPayments?: number;
   sendTo?: string;
+  page?: SalePage;
 };
-export type UseCase = "store" | "invoices" | "subscriptions" | "donations" | "platform" | "custom";
+export type UseCase = "sales" | "store" | "invoices" | "subscriptions" | "donations" | "platform" | "custom";
 export type ProjectDetail = {
   project: Project;
   sessions: { id: string; reference: string; amountCents: number; state: string; createdAt: string }[];
@@ -103,7 +118,12 @@ export type ProjectDetail = {
 };
 export type Coin = { symbol: string; chain: string; chainName: string; decimals: number };
 export type Customer = { id?: string; email?: string; name?: string };
-export type PaymentRow = { id: string; reference: string; amountCents: number; priceCents: number; state: string; createdAt: string; coin: Coin | null; receivedCents: number | null; linkId: string | null; customer: Customer | null; refundedCents: number; feeCents: number; settledAt: string | null };
+/** A sale just now, for the pop-up. */
+export type Sale = { id: string; project: string; reference: string; amountCents: number; at: string };
+/** Taken by card: whose page, and whether any of it went back. */
+export type CardMoney = { provider: string; amountCents: number; refundedCents: number; disputed: boolean };
+export type CardSettings = { providers: { id: string; name: string; help: string; state: "off" | "on" | "broken"; since: string | null }[]; disputes: { paid: number; disputed: number; warn: boolean } };
+export type PaymentRow = { id: string; reference: string; amountCents: number; priceCents: number; state: string; createdAt: string; coin: Coin | null; card: CardMoney | null; receivedCents: number | null; linkId: string | null; customer: Customer | null; refundedCents: number; feeCents: number; settledAt: string | null };
 export type RefundRow = { id: string; amountCents: number; to: string; chain: string; chainName: string; symbol: string; amount: string; decimals: number | null; status: "asking" | "waiting" | "confirmed" | "cancelled"; tx: Tx | null; createdAt: string; confirmedAt: string | null };
 export type Tx = { hash: string; url: string | null };
 export type PaymentRecord = {
@@ -118,8 +138,9 @@ export type PaymentRecord = {
   receivedCents: number | null;
   linkId: string | null;
   coin: Coin | null;
+  card: CardMoney | null;
   quotedAmount: string | null;
-  how: "address" | "wallet" | null;
+  how: "address" | "wallet" | "local" | null;
   depositAddress: string | null;
   payTo: string | null;
   settlesIn: Coin | null;
@@ -128,8 +149,12 @@ export type PaymentRecord = {
   sentToYou: (Tx & { to: string; amount: string; confirmations: number })[];
   sentPending: Tx[];
   duplicates: Tx[];
+  paidTwiceByCard: boolean;
   payer: { name: string; country: string; at: string } | null;
   customer: Customer | null;
+  /** There are buyer details this person's role can't see. */
+  privateDetails?: boolean;
+  delivery: { name: string; contact: string; address: string } | null;
   refundedCents: number;
   refundable: number;
   refunds: RefundRow[];
@@ -137,7 +162,7 @@ export type PaymentRecord = {
   webhooks: { id: string; type: string; createdAt: string; status: "pending" | "delivered" | "dead" | "skipped"; attempts: number }[];
 };
 export type Member = { id: string; email: string; role: Role; addedAt: string };
-export type NewProject = { name: string; domain: string; webhookUrl: string; allowedOrigins: string[]; chain: string; symbol: string; address: string; referralCode?: string; useCase?: UseCase };
+export type NewProject = { name: string; domain?: string; webhookUrl?: string; allowedOrigins?: string[]; chain: string; symbol: string; address: string; referralCode?: string; useCase?: UseCase };
 
 export type SignInStep = { flow: string; next: "email" | "authenticator" | "passkey"; sent?: string; options?: PublicKeyCredentialRequestOptionsJSON };
 export type StepUpMethod = "passkey" | "authenticator" | "email";
@@ -150,10 +175,15 @@ export const whenCodeNeeded = (fn: typeof askCode) => (askCode = fn);
 let testing = false;
 export const setTesting = (on: boolean) => (testing = on);
 export const isTesting = () => testing;
-const TEST_ROUTE = /^\/(me|options|orgs\/[^/]+\/projects)(\/|$)/;
+const TEST_ROUTE = /^\/(me|options|orgs\/[^/]+\/(projects|pulse))(\/|$)/;
 
 let onSignedOut: () => void = () => {};
 export const whenSignedOut = (fn: () => void) => (onSignedOut = fn);
+
+/** When someone last touched this page. What it asks for by itself after that mustn't keep them signed in. */
+let touched = Date.now();
+for (const e of ["pointerdown", "keydown", "scroll", "touchstart"]) addEventListener(e, () => (touched = Date.now()), { passive: true, capture: true });
+const away = (): Record<string, string> => (Date.now() - touched > 60_000 ? { "x-recievr-away": "1" } : {});
 
 async function call<T>(method: "GET" | "POST", path: string, body?: unknown, work?: string): Promise<T> {
   let res: Response;
@@ -161,7 +191,7 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown, wor
     res = await fetch(`/app/api${testing && TEST_ROUTE.test(path) ? `/test${path}` : path}`, {
       method,
       credentials: "same-origin",
-      headers: method === "POST" ? { "content-type": "application/json", "x-recievr-app": "1", ...(work ? { "x-recievr-work": work } : {}) } : {},
+      headers: { ...away(), ...(method === "POST" ? { "content-type": "application/json", "x-recievr-app": "1", ...(work ? { "x-recievr-work": work } : {}) } : {}) },
       body: body === undefined ? (method === "POST" ? "{}" : null) : JSON.stringify(body),
     });
   } catch {
@@ -276,6 +306,16 @@ export const api = {
   resendWebhook: (org: string, id: string, event: string) => call<{ ok: true }>("POST", `/orgs/${org}/projects/${id}/webhooks/${event}/resend`),
   links: (org: string, id: string) => call<{ links: PayLink[] }>("GET", `/orgs/${org}/projects/${id}/links`),
   makeLink: (org: string, id: string, l: NewLink) => call<{ link: PayLink; emailed?: { sent: boolean; error?: string } }>("POST", `/orgs/${org}/projects/${id}/links`, l),
+  setLinkPage: (org: string, id: string, link: string, page: SalePage) => call<{ link: PayLink }>("POST", `/orgs/${org}/projects/${id}/links/${link}/page`, page),
+  addImage: (org: string, id: string, data: string) => call<{ id: string }>("POST", `/orgs/${org}/projects/${id}/images`, { data }),
+  image: (org: string, id: string, img: string) => call<{ data: string }>("GET", `/orgs/${org}/projects/${id}/images/${img}`),
+  setProfile: (org: string, id: string, p: Project["profile"]) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/profile`, p),
+  incomeShares: (org: string, id: string) => call<{ shares: IncomeShare[] }>("GET", `/orgs/${org}/projects/${id}/income-shares`),
+  shareIncome: (org: string, id: string, b: { label: string; months: number; days: number }, proof: string) => call<{ share: IncomeShare }>("POST", `/orgs/${org}/projects/${id}/income-shares`, { ...b, proof }),
+  unshareIncome: (org: string, id: string, share: string) => call<{ ok: true }>("POST", `/orgs/${org}/projects/${id}/income-shares/${share}/off`, {}),
+  askNextPart: (org: string, id: string, link: string, b: { sendTo?: string; dueAt?: string }) => call<{ link: PayLink; emailed?: { sent: boolean; error?: string } }>("POST", `/orgs/${org}/projects/${id}/links/${link}/next-part`, b),
+  stopReminders: (org: string, id: string, link: string) => call<{ link: PayLink }>("POST", `/orgs/${org}/projects/${id}/links/${link}/stop-reminders`, {}),
+  proofLink: (org: string, id: string, sid: string) => call<{ url: string }>("POST", `/orgs/${org}/projects/${id}/payments/${sid}/proof`, {}),
   plans: (org: string, id: string) => call<{ plans: Plan[] }>("GET", `/orgs/${org}/projects/${id}/plans`),
   makePlan: (org: string, id: string, b: NewPlan) => call<{ plan: Plan }>("POST", `/orgs/${org}/projects/${id}/plans`, b),
   cancelPlan: (org: string, id: string, plan: string) => call<{ plan: Plan }>("POST", `/orgs/${org}/projects/${id}/plans/${plan}/cancel`, {}),
@@ -294,6 +334,7 @@ export const api = {
   limits: (org: string) => call<Limits>("GET", `/orgs/${org}/limits`),
   raiseLimits: (org: string, monthlyCents: number, note: string, proof: string) => call<{ raise: { at: string; monthlyCents: number } }>("POST", `/orgs/${org}/limits/raise`, { monthlyCents, note, proof }),
   saveReview: (org: string, business: Business, submit: boolean, proof: string) => call<{ review: Review }>("POST", `/orgs/${org}/review`, { business, submit, proof }),
+  pulse: (org: string) => call<{ paid: Sale[]; look: (Omit<Sale, "at"> & { state: string })[] }>("GET", `/orgs/${org}/pulse`),
   projects: (org: string) => call<Project[]>("GET", `/orgs/${org}/projects`),
   payments: (org: string, id: string) => call<{ payments: PaymentRow[] }>("GET", `/orgs/${org}/projects/${id}/payments`),
   payment: (org: string, id: string, sid: string) => call<{ payment: PaymentRecord }>("GET", `/orgs/${org}/projects/${id}/payments/${sid}`),
@@ -302,6 +343,11 @@ export const api = {
   setUseCase: (org: string, id: string, useCase: UseCase) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/use-case`, { useCase }),
   setWebhook: (org: string, id: string, webhookUrl: string, proof: string) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/webhook`, { webhookUrl, proof }),
   testWebhook: (org: string, id: string) => call<{ delivered: boolean; status: number; problem: string | null; eventId: string; ms: number }>("POST", `/orgs/${org}/projects/${id}/webhook/test`),
+  setNetworkPayouts: (org: string, id: string, chains: string[], address: string, proof: string) => call<Project>("POST", `/orgs/${org}/projects/${id}/network-payouts`, { chains, address, proof }),
+  removeNetworkPayout: (org: string, id: string, chain: string, proof: string) => call<Project>("POST", `/orgs/${org}/projects/${id}/network-payouts/remove`, { chain, proof }),
+  cards: (org: string, id: string) => call<{ cards: CardSettings | null }>("GET", `/orgs/${org}/projects/${id}/cards`),
+  connectCards: (org: string, id: string, provider: string, key: string, proof: string) => call<{ cards: CardSettings | null }>("POST", `/orgs/${org}/projects/${id}/cards`, { provider, key, proof }),
+  removeCards: (org: string, id: string, provider: string, proof: string) => call<{ cards: CardSettings | null }>("POST", `/orgs/${org}/projects/${id}/cards/remove`, { provider, proof }),
   setCoinPayout: (org: string, id: string, chain: string, address: string, proof: string) => call<Project>("POST", `/orgs/${org}/projects/${id}/coin-payout`, { chain, address, proof }),
   rotateKey: (org: string, id: string, proof: string) => call<{ apiKey: string }>("POST", `/orgs/${org}/projects/${id}/rotate-key`, { proof }),
   newRestrictedKey: (org: string, id: string, label: string, scopes: string[], proof: string) => call<{ key: string; key_id: string; scopes: string[] }>("POST", `/orgs/${org}/projects/${id}/restricted-keys`, { label, scopes, proof }),

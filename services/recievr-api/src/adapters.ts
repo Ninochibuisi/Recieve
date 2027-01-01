@@ -4,6 +4,7 @@ import { lookup } from "node:dns/promises";
 import { readFileSync, statSync } from "node:fs";
 import { request } from "node:https";
 import { SignerPending, type AddressScreeningPort, type ChainId, type ForwardPlan, type SignerPort, type Token, type TunnelIntent } from "@recievr/core";
+import { isSolanaTxId, type AttestedAddress } from "@recievr/chain";
 import type { Resolver, SqlClient, WebhookTransport } from "@recievr/engine";
 
 /* ---------- signer ---------- */
@@ -136,6 +137,22 @@ export class HttpSigner implements SignerPort {
     if (typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash)) throw new Error("signer returned no valid transaction id");
     if (typeof merchant !== "string" || typeof fee !== "string" || !/^\d{1,16}$/.test(merchant) || !/^\d{1,16}$/.test(fee)) throw new Error("signer returned malformed amounts");
     return { txHash: hash, merchantAmount: BigInt(merchant), networkFee: BigInt(fee) };
+  }
+  /** The signer's deposit address at this index, with its two proofs. Checked by SignerAddresses before anyone sees it. */
+  async solanaAddress(index: number): Promise<AttestedAddress> {
+    const { status, json } = await this.request("POST", "/v1/solana/address", { index });
+    if (status < 200 || status >= 300 || !json) throw new Error(`signer refused: ${String(json?.error ?? status).slice(0, 200)}`);
+    return { address: String(json.address ?? ""), attestation: String(json.attestation ?? ""), possession: String(json.possession ?? "") };
+  }
+  /** Pays a checkout from its own Solana address: business and fee in one transaction. See SignerPort.payDirect. */
+  async payDirect(r: Parameters<NonNullable<SignerPort["payDirect"]>>[0]) {
+    if (r.chain !== "solana") throw new Error("only Solana is paid this way");
+    const body = { idempotencyKey: r.idempotencyKey, chain: r.chain, token: r.token.address, source: r.source, to: r.to, toAmount: r.toAmount, feeTo: r.feeTo, feeAmount: r.feeAmount };
+    const { status, json } = await this.request("POST", "/v1/solana/pay", body);
+    if (status === 202) throw new SignerPending(String(json?.reason ?? "waiting").slice(0, 200), String(json?.pending ?? "working"), typeof json?.approvalId === "string" ? json.approvalId : undefined);
+    if (status < 200 || status >= 300) throw new Error(`signer refused: ${String(json?.error ?? status).slice(0, 200)}`);
+    if (!isSolanaTxId(json?.txHash)) throw new Error("signer returned no valid transaction id");
+    return { txHash: json.txHash };
   }
   /** Payouts the signer is holding for a person's passkey approval. */
   async approvals(): Promise<SignerApprovals> {

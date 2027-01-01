@@ -31,6 +31,7 @@
  *    can do nothing with money. The server-wide launch limits
  *    (RECIEVR_LIMIT_CHECKOUT_CENTS, RECIEVR_LIMIT_DAILY_CENTS) still apply.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   generateAuthenticationOptions,
@@ -82,7 +83,7 @@ const COMMON = ["password", "123456", "qwerty", "letmein", "welcome", "abc123", 
 export const ROLES = ["owner", "admin", "developer", "finance", "viewer", "cashier"] as const;
 export type Role = (typeof ROLES)[number];
 
-export type Action = "view" | "payments.take" | "business.manage" | "projects.develop" | "projects.create" | "keys.manage" | "addresses.manage" | "payouts.create" | "payouts.approve" | "members.manage";
+export type Action = "view" | "payments.take" | "business.manage" | "projects.develop" | "projects.create" | "keys.manage" | "addresses.manage" | "payouts.create" | "payouts.approve" | "members.manage" | "income.view" | "income.share";
 
 const CAN: Record<Action, readonly Role[]> = {
   view: ROLES,
@@ -95,13 +96,16 @@ const CAN: Record<Action, readonly Role[]> = {
   "projects.create": ["owner", "admin", "developer"],
   "keys.manage": ["owner", "admin", "developer"],
   "addresses.manage": ["owner", "admin"],
+  /** Seeing and switching off shared income records. Making one is separate: it shows income outside, so it's confirmed. */
+  "income.view": ["owner", "admin", "finance"],
+  "income.share": ["owner", "admin", "finance"],
   "payouts.create": ["owner", "admin", "finance"],
   "payouts.approve": ["owner", "admin", "finance"],
   "members.manage": ["owner", "admin"],
 };
 
 /** Actions that touch keys, money, where money goes, or who has access: a fresh passkey touch, and never during a recovery. */
-const SENSITIVE = new Set<Action>(["business.manage", "projects.create", "keys.manage", "addresses.manage", "payouts.create", "payouts.approve", "members.manage"]);
+const SENSITIVE = new Set<Action>(["business.manage", "projects.create", "keys.manage", "addresses.manage", "payouts.create", "payouts.approve", "members.manage", "income.share"]);
 
 export const can = (role: Role, action: Action) => CAN[action].includes(role);
 
@@ -482,6 +486,8 @@ export function cleanOrgName(raw: unknown): string | null {
 
 const IF_NOT_YOU = "If this wasn't you, sign in with your passkey, remove anything you don't recognise and sign out everywhere.";
 
+/** Set while answering a page that says nobody has touched it lately. */
+export const nobodyThere = new AsyncLocalStorage<true>();
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 export const LIMITS = Object.freeze({
@@ -550,6 +556,9 @@ const SENT = "If that address can sign up, a code is on its way. It works for 10
 
 /* ---------- the service ---------- */
 
+/** "Northwind (northwind.example)", or just the name for a business without a website. */
+const withSite = (name: string, domain: string) => (domain ? `${name} (${domain})` : name);
+
 export class Accounts {
   private readonly decoyKey = randomBytes(32);
 
@@ -580,22 +589,23 @@ export class Accounts {
    * website, so it can't be dressed up as a message from anyone else. 30 a day per business and 3 a day to one
    * address, so it can't be used to send mail in bulk.
    */
-  async mailInvoice(orgId: string, input: { to: string; merchantName: string; domain: string; label: string; reference: string; totalCents: number; items?: { label: string; quantity: number; unitCents: number }[]; url: string; expiresAt?: Date }): Promise<{ sent: boolean; error?: string }> {
+  async mailInvoice(orgId: string, input: { to: string; merchantName: string; domain: string; label: string; reference: string; totalCents: number; items?: { label: string; quantity: number; unitCents: number }[]; url: string; dueAt?: Date; expiresAt?: Date; part?: { number: number; of: number; label: string; amountCents: number } }): Promise<{ sent: boolean; error?: string }> {
     const to = normalizeEmail(input.to);
     if (!validEmail(to)) return { sent: false, error: "That isn't an email address." };
     const now = this.now();
     if ((await this.store.count(`n:invoice:${orgId}`, 24 * HOUR, now)) > 30) return { sent: false, error: "You've sent 30 invoices today. Share the link instead, or send more tomorrow." };
     if ((await this.store.count(`n:invoice-to:${this.store.tag(to)}`, 24 * HOUR, now)) > 3) return { sent: false, error: "This address has had 3 invoices today. Share the link instead." };
     const money = (c: number) => `$${(c / 100).toFixed(2)}`;
+    const part = input.part;
     const lines = input.items?.length ? input.items.map((it) => `  ${it.label}${it.quantity > 1 ? ` x ${it.quantity}` : ""}: ${money(it.quantity * it.unitCents)}`).join("\n") + "\n" : "";
     const text =
-      `${input.merchantName} (${input.domain}) sent you an invoice.\n\n` +
-      `${input.label}\nInvoice: ${input.reference}\n${lines}Total: ${money(input.totalCents)}\n\n` +
+      `${withSite(input.merchantName, input.domain)} sent you an invoice.\n\n` +
+      `${input.label}\nInvoice: ${input.reference}\n${lines}Total: ${money(input.totalCents)}\n${part ? `\nTo pay now, part ${part.number} of ${part.of}: ${part.label}, ${money(part.amountCents)}\n${part.number < part.of ? `${input.merchantName} will ask for the next part when it's due. This link stays the same.\n` : "This is the last part.\n"}` : ""}${input.dueAt ? `Due by: ${input.dueAt.toUTCString()}\n` : ""}\n` +
       `Pay it here: ${input.url}\n` +
       (input.expiresAt ? `It can be paid until ${input.expiresAt.toUTCString()}.\n` : "") +
       `\nYou pay in crypto, from any wallet or exchange. Recievr handles the payment for ${input.merchantName} and never asks for your password or recovery words.\n` +
       `If you weren't expecting this, you can ignore it.`;
-    this.send([to], `Invoice from ${input.merchantName}: ${money(input.totalCents)}`, text);
+    this.send([to], `Invoice from ${input.merchantName}: ${part ? `${part.label}, ${money(part.amountCents)}` : money(input.totalCents)}`, text);
     return { sent: true };
   }
 
@@ -610,13 +620,34 @@ export class Accounts {
     const money = (c: number) => `$${(c / 100).toFixed(2)}`;
     const lines = input.items?.length ? input.items.map((it) => `  ${it.label}${it.quantity > 1 ? ` x ${it.quantity}` : ""}: ${money(it.quantity * it.unitCents)}`).join("\n") + "\n" : "";
     const text =
-      `${input.merchantName} (${input.domain}) sent you invoice ${input.number} of your ${input.every === "week" ? "weekly" : "monthly"} plan.\n\n` +
+      `${withSite(input.merchantName, input.domain)} sent you invoice ${input.number} of your ${input.every === "week" ? "weekly" : "monthly"} plan.\n\n` +
       `${input.label}\nInvoice: ${input.reference}\n${lines}Total: ${money(input.totalCents)}\n` +
       `Due by: ${input.dueAt.toUTCString()}\n\n` +
       `Pay it here: ${input.url}\n\n` +
       `You pay in crypto, from any wallet or exchange. Recievr handles the payment for ${input.merchantName} and never asks for your password or recovery words.\n` +
       `To change or stop this plan, contact ${input.merchantName}. If you weren't expecting this, you can ignore it.`;
     this.send([to], `Invoice ${input.number} from ${input.merchantName}: ${money(input.totalCents)}`, text);
+    return { sent: true };
+  }
+
+  /** A reminder about an unpaid invoice. States the date plainly, says how to stop them, and never threatens. */
+  async mailReminder(input: { to: string; merchantName: string; domain: string; label: string; reference: string; totalCents: number; url: string; stopUrl: string; dueAt: Date; day: number }): Promise<{ sent: boolean; error?: string }> {
+    const to = normalizeEmail(input.to);
+    if (!validEmail(to)) return { sent: false, error: "not an email address" };
+    if ((await this.store.count(`n:remind-to:${this.store.tag(to)}`, 24 * HOUR, this.now())) > 3) return { sent: false, error: "3 reminders today to this address" };
+    const total = `$${(input.totalCents / 100).toFixed(2)}`;
+    const date = input.dueAt.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+    const when = input.day < 0 ? `is due on ${date}` : input.day === 0 ? "is due today" : `was due on ${date}`;
+    this.send(
+      [to],
+      `Invoice from ${input.merchantName}: ${total} ${when}`,
+      `Your invoice from ${withSite(input.merchantName, input.domain)} ${when}.\n\n` +
+        `${input.label}\nInvoice: ${input.reference}\nTotal: ${total}\n\n` +
+        `Pay it here: ${input.url}\n\n` +
+        `Already paid another way? Tell ${input.merchantName}, so they can stop these.\n\n` +
+        `Stop reminders for this invoice: ${input.stopUrl}\n\n` +
+        `You pay in crypto, from any wallet or exchange. Recievr handles the payment for ${input.merchantName} and never asks for your password or recovery words.`,
+    );
     return { sent: true };
   }
 
@@ -1166,7 +1197,8 @@ export class Accounts {
       return null;
     }
     // Write the time seen at most once a minute, to keep every request from being a write.
-    if (now - s.seen > MIN) await this.store.putSession(k, { ...s, seen: now });
+    // What an open page asks for by itself isn't someone being there.
+    if (now - s.seen > MIN && !nobodyThere.getStore()) await this.store.putSession(k, { ...s, seen: now });
     return s;
   }
 
