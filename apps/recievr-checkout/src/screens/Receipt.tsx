@@ -24,7 +24,7 @@ export function Receipt({ session, quote, txHash, paidAt, paidOn, embedded, onDo
             <CheckIcon size={30} />
           </span>
           <h1 className="title">{t("Payment complete")}</h1>
-          <p className="hero-sub wide"><T k="Thank you. {merchantName} has your payment and has been told it's done. Keep this receipt for your records." v={{ merchantName: session.merchantName }} /></p>
+          <p className="hero-sub wide"><T k="{merchantName} has your payment." v={{ merchantName: session.merchantName }} /></p>
         </div>
 
         <div className="ticket-cut" aria-hidden="true" />
@@ -139,7 +139,7 @@ function Rate({ api }: { api: CheckoutApi }) {
     return (
       <div className="rate rate-thanks" role="status">
         <b>{t("Thanks for telling us")}</b>
-        <span>{t("It helps us make paying with crypto simpler for everyone.")}</span>
+        <span>{t("It helps us improve.")}</span>
       </div>
     );
   return (

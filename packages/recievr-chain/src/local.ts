@@ -4,38 +4,15 @@
  */
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { keccak_256 } from "@noble/hashes/sha3";
-import { CHAINS, toChecksumAddress, type ChainId } from "@recievr/core";
+import { toChecksumAddress } from "@recievr/core";
 import { encAddress, encUint, selector } from "./abi.js";
+import { encTerms, TUPLE, word, type LocalContract, type LocalTerms } from "./local-sign.js";
 import type { JsonRpc } from "./rpc.js";
+
+export * from "./local-sign.js";
 
 const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
 const bytes = (h: string) => Uint8Array.from(Buffer.from(h.replace(/^0x/, ""), "hex"));
-const text = (s: string) => hex(keccak_256(new TextEncoder().encode(s)));
-const word = (x: string, what: string) => {
-  if (!/^0x[0-9a-fA-F]{64}$/.test(x)) throw new RangeError(`${what} must be 32 bytes`);
-  return x.slice(2).toLowerCase();
-};
-
-export type LocalTerms = { ref: string; partner: string; merchant: string; amount: bigint; payBy: number; terms: string };
-export type LocalContract = { chain: ChainId; address: string };
-
-const ORDER = text("Order(bytes32 ref,address partner,address merchant,uint256 amount,uint256 payBy,bytes32 terms)");
-const RECEIVED = text("Received(bytes32 order)");
-const DOMAIN = text("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
-const TUPLE = "(bytes32,address,address,uint256,uint256,bytes32)";
-
-const encTerms = (o: LocalTerms) => `${word(o.ref, "reference")}${encAddress(o.partner)}${encAddress(o.merchant)}${encUint(o.amount)}${encUint(BigInt(o.payBy))}${word(o.terms, "terms")}`;
-
-function typed(c: LocalContract, struct: string): string {
-  const id = CHAINS[c.chain].evmChainId;
-  if (!id) throw new RangeError(`${c.chain} has no contracts`);
-  const domain = hex(keccak_256(bytes(`${DOMAIN}${text("Recievr Local")}${text("1")}${encUint(BigInt(id))}${encAddress(c.address)}`)));
-  return `0x${hex(keccak_256(bytes(`1901${domain}${hex(keccak_256(bytes(struct)))}`)))}`;
-}
-/** What the partner signs to set dollars aside, and the order's name from then on. */
-export const localOrderKey = (c: LocalContract, o: LocalTerms) => typed(c, `${ORDER}${encTerms(o)}`);
-/** What the partner signs to say the customer's transfer arrived. */
-export const localReceivedDigest = (c: LocalContract, key: string) => typed(c, `${RECEIVED}${word(key, "order")}`);
 
 /** Who signed, or null for anything the contract would also refuse. */
 export function recoverSigner(digest: string, sig: string): string | null {

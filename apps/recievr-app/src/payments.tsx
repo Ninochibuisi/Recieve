@@ -2,6 +2,7 @@
  * Payments across every project, and one payment's full record: what was asked, what arrived on the
  * network and when, what was sent on to the business, and every update sent to its server.
  */
+import { useSales } from "./live";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, ApiError, cancelled, type OrgRef, type PaymentRecord, type PaymentRow, type Project, type RefundRow, type Tx } from "./api";
 import { PAYMENT_STATE, StateTag, tokens, usd } from "./dashboard";
@@ -41,6 +42,7 @@ export function Payments({ org }: { org: OrgRef }) {
       setError(errText(e, "Couldn't load payments."));
     }
   }, [org.id]);
+  useSales(() => void load());
   useEffect(() => {
     void load();
     const t = setInterval(() => void load(), 30_000);
@@ -250,6 +252,7 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
               <p className="pre-line">{p.delivery.address}</p>
             </div>
           ) : null}
+          {p.privateDetails ? <p className="muted small">Buyer details are private to owners, admins and finance.</p> : null}
           <div className="panel">
             <h2 className="h2">Details</h2>
             <dl className="details">
@@ -279,7 +282,7 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
                   <dt>Received</dt>
                   <dd>
                     {usd(p.receivedCents)}
-                    {p.receivedCents - p.amountCents >= 1 ? <span className="muted"> ({usd(p.receivedCents - p.amountCents)} more than the price. The customer may ask for it back)</span> : null}
+                    {p.receivedCents - p.amountCents >= 1 ? <span className="muted"> ({usd(p.receivedCents - p.amountCents)} extra)</span> : null}
                   </dd>
                 </div>
               ) : null}
@@ -515,7 +518,7 @@ function Refunds({ org, project, p, onChange }: { org: OrgRef; project: string; 
       <div>
         <h2 className="h2">Refunds</h2>
         <p className="muted small">
-          The money is in your wallet, so you send a refund from there. We tell you exactly what to send, then check the transfer on the network before it counts.
+          You send it from your wallet. We check it arrived.
           {p.refundedCents ? ` Refunded so far: ${usd(p.refundedCents)}.` : ""}
         </p>
       </div>
@@ -529,7 +532,7 @@ function Refunds({ org, project, p, onChange }: { org: OrgRef; project: string; 
               </div>
               {r.status === "asking" ? (
                 <>
-                  <p className="small">Send the customer this link. They paste their {r.symbol} address on {r.chainName}, then you send the refund from your wallet. Anyone with the link chooses where the refund goes, so send it only to the customer.</p>
+                  <p className="small">Send this only to the customer. Whoever opens it chooses where the refund goes.</p>
                   <div className="row">
                     {links[r.id] ? (
                       <>
@@ -643,7 +646,7 @@ function Refunds({ org, project, p, onChange }: { org: OrgRef; project: string; 
           </label>
           <p className="muted small">
             Up to {usd(p.refundable)}.{" "}
-            {ask ? "The customer pastes their own address, so nothing is typed by hand." : `Ask the customer for an address on this network that can take ${coin?.symbol ?? "this coin"}, or the money is lost.`}
+            {ask ? "They enter their own address." : `Ask the customer for an address on this network that can take ${coin?.symbol ?? "this coin"}, or the money is lost.`}
           </p>
           <Problem error={cents > p.refundable ? `That's more than the ${usd(p.refundable)} left to refund.` : null} />
           <div>
@@ -683,7 +686,7 @@ function Proof({ org, project, sid }: { org: string; project: string; sid: strin
   return (
     <div className="panel stack-sm">
       <h2 className="h2">Proof of payment</h2>
-      <p className="muted">Send this link to a courier or a colleague. It checks the payment again each time it's opened, so it can't be faked like a screenshot.</p>
+      <p className="muted">For a courier or colleague. Checked live, and never shows your wallet.</p>
       <Problem error={error} />
       {url ? <p className="mono break small">{url}</p> : null}
       <div>

@@ -23,7 +23,7 @@ export function ProgressView({ session, quote, progress, onReport, api }: { sess
   const sub = confirmed
     ? t("{merchantName} has been told. Getting your receipt ready.", { merchantName: session.merchantName })
     : review
-      ? t("It arrived and is getting a routine check. {merchantName} will be in touch; there's nothing you need to do.", { merchantName: session.merchantName })
+      ? t("It arrived. {merchantName} will be in touch.", { merchantName: session.merchantName })
       : signing
         ? t("Your wallet shows the exact amount. Nothing moves until you approve.")
         : confirming
@@ -74,7 +74,7 @@ export function ProgressView({ session, quote, progress, onReport, api }: { sess
       />
 
       {!signing && !review && api && <EmailReceipt session={session} api={api} />}
-      {!signing && !confirmed && <p className="foot-note"><T k="You can close this page. It finishes on its own and {merchantName} is told automatically." v={{ merchantName: session.merchantName }} /></p>}
+      {!signing && !confirmed && <p className="foot-note"><T k="You can close this page." v={{ merchantName: session.merchantName }} /></p>}
       {!signing && !confirmed && <ReportLink onReport={onReport} />}
     </section>
   );
@@ -89,7 +89,7 @@ export function Problem({ session, progress, onReport }: { session: SessionView;
             !
           </span>
           <h1 className="title">{t("This checkout has expired")}</h1>
-          <p className="hero-sub wide">{t("No payment arrived in time and nothing was charged. If you already sent it, it will still be matched to your order.")}</p>
+          <p className="hero-sub wide">{t("Already sent it? It still counts.")}</p>
         </div>
         {session.returnUrl ? <PayButton href={session.returnUrl}><T k="Back to {merchantName}" v={{ merchantName: session.merchantName }} /></PayButton> : null}
         <ReportLink onReport={onReport} label={t("Already paid? Tell us and we'll check")} />
@@ -104,7 +104,7 @@ export function Problem({ session, progress, onReport }: { session: SessionView;
           !
         </span>
         <h1 className="title">{t("This payment is short")}</h1>
-        <p className="hero-sub wide">{topUp ? t("Send the rest to the same address and your order completes.") : t("{merchantName} has been told and will contact you about the rest or a refund.", { merchantName: session.merchantName })}</p>
+        <p className="hero-sub wide">{topUp ? t("Send the rest to the same address.") : t("{merchantName} has been told and will contact you about the rest or a refund.", { merchantName: session.merchantName })}</p>
       </div>
 
       <Breakdown
@@ -122,7 +122,7 @@ export function Problem({ session, progress, onReport }: { session: SessionView;
             <CopyField label={t("Same address")} kind="address" badge={topUp.chainName} value={topUp.address} display={<AddressBlock address={topUp.address} />} />
           </div>
           <div className="watching small"><T k="{pulse} Waiting for the rest" v={{ pulse: <span className="pulse" aria-hidden="true" /> }} /></div>
-          <p className="foot-note"><T k="If you'd rather not, {merchantName} has been told and will contact you about the rest or a refund." v={{ merchantName: session.merchantName }} /></p>
+          <p className="foot-note"><T k="Or ask {merchantName} for a refund." v={{ merchantName: session.merchantName }} /></p>
         </>
       )}
       {session.returnUrl ? <PayButton variant={topUp ? "soft" : "black"} href={session.returnUrl}><T k="Back to {merchantName}" v={{ merchantName: session.merchantName }} /></PayButton> : null}

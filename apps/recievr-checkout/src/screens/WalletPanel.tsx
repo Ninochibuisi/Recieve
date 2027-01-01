@@ -140,7 +140,7 @@ export function WalletPanel({
             <button className="btn btn-soft btn-block" onClick={onUseAddress}>{t("Send to an address instead")}</button>
           </div>
         )}
-        <p className="small muted">{t("Connecting only shares your address. Nothing moves until you approve the payment in your wallet.")}</p>
+        <p className="small muted">{t("Nothing moves until you approve it.")}</p>
       </div>
     );
   }

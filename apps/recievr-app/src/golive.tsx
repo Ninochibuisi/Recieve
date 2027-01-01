@@ -170,7 +170,7 @@ function LiveReview({ org, goProjects }: { org: OrgRef; goProjects: () => void }
     <section className="stack">
       <div>
         <h1 className="h1">Business</h1>
-        <p className="muted">{status === "approved" ? "Verified." : "You can take live payments now, with no account limits. We may ask for your business details if we need to check a payment."}</p>
+        <p className="muted">{status === "approved" ? "Verified." : "You can take live payments now."}</p>
       </div>
       {status === "submitted" ? (
         <div className="notice tone-wait" role="status">
@@ -212,9 +212,9 @@ function LiveReview({ org, goProjects }: { org: OrgRef; goProjects: () => void }
         >
           <div>
             <h2 className="h2">Your business details</h2>
-            <p className="muted small">Optional. Sending them now means fewer questions if we ever need to check a payment.</p>
+            <p className="muted small">Optional. Saves questions later.</p>
           </div>
-          <Field label="Legal business name" hint="As registered. If you trade as yourself, your full name.">
+          <Field label="Legal business name" hint="Or your full name.">
             {(id, d) => <input id={id} aria-describedby={d} className="input" required maxLength={120} value={f.legalName} onChange={set("legalName")} autoComplete="organization" />}
           </Field>
           <Field label="Country" hint="Where the business is registered.">
@@ -258,7 +258,7 @@ function LiveReview({ org, goProjects }: { org: OrgRef; goProjects: () => void }
               Send
             </Button>
           </div>
-          <p className="field-hint">You'll confirm it's you. Once sent, the details can't change until we've decided.</p>
+          <p className="field-hint">You can't change these until we've replied.</p>
         </form>
       ) : review?.business ? (
         <div className="panel">

@@ -4,10 +4,9 @@
  * Nothing in main.ts builds this yet, on purpose: it still needs an identity check, independent market rates, the
  * signer's calls and an audited contract. Without a LocalService the routes don't exist.
  */
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { RecievrEngine } from "@recievr/engine";
-import { LocalError, type LocalDesk, type LocalOrder, type LocalStage, type LocalStore, type Partner } from "@recievr/local";
+import { LocalError, type Country, type LocalDesk, type LocalOrder, type LocalPartners, type LocalStage, type LocalStore, type Partner } from "@recievr/local";
 
 export type LocalDeps = {
   engine: Pick<RecievrEngine, "beginLocal" | "localSearched" | "localTerms" | "checkout">;
@@ -15,33 +14,26 @@ export type LocalDeps = {
   store: LocalStore;
   /** Who is paying, as an identity check found them. Never a name typed at checkout. Null: not checked. */
   person(sessionId: string): Promise<{ id: string; name: string; wallets?: string[] } | null>;
-  pepper: string;
+  partners: LocalPartners;
+  /** Where the partner app is served. Only its pages may call the partner routes from a browser. */
+  partnerOrigin?: string;
+  /** The partner's dollars, and local money for a dollar, to show in their app. */
+  funds(wallet: string): Promise<{ signer: string; free: bigint; held: bigint; maxOrder: bigint; maxDay: bigint }>;
+  market(currency: string): Promise<number | null>;
+  countries: Record<string, Country>;
+  decimals: number;
   now(): Date;
 };
 
-const KEY = /^Bearer (rclp_([A-Za-z0-9]{2,32})_[A-Za-z0-9_-]{43})$/;
 const STEPS: Record<LocalStage, string> = { reserving: "finding", waiting: "pay", checking: "checking", sendback: "help", dispute: "help", letgo: "try_again", paid: "paid", closed: "ended" };
 const DAY = 86_400_000;
 
 export class LocalService {
   constructor(readonly deps: LocalDeps) {}
 
-  private hash = (key: string) => createHmac("sha256", this.deps.pepper).update(`localpartner:${key}`).digest("hex");
-
-  /** A new sign-in key for a partner's app, shown once. The old one stops working. */
-  async newKey(partnerId: string): Promise<string> {
-    const key = `rclp_${partnerId}_${randomBytes(32).toString("base64url")}`;
-    if (!KEY.test(`Bearer ${key}`)) throw new Error("a partner's id is letters and digits only");
-    if (!(await this.deps.store.changePartner(partnerId, (p) => ({ ...p, keyHash: this.hash(key) })))) throw new Error("no such partner");
-    return key;
-  }
-
   async partner(req: FastifyRequest): Promise<Partner> {
-    const m = KEY.exec(String(req.headers.authorization ?? ""));
-    const p = m ? await this.deps.store.partner(m[2] as string) : null;
-    const given = Buffer.from(this.hash(m?.[1] ?? ""));
-    const want = Buffer.from(p?.keyHash ?? "0".repeat(64));
-    if (!timingSafeEqual(given, want) || !p?.keyHash) throw new LocalError("NOT_FOUND", "sign in again");
+    const p = await this.deps.partners.bySecret(/^Bearer (\S+)$/.exec(String(req.headers.authorization ?? ""))?.[1] ?? "");
+    if (!p) throw new LocalError("NOT_FOUND", "sign in again");
     return p;
   }
 
@@ -123,6 +115,12 @@ export const localRoutes = (local: LocalService, token: (req: FastifyRequest) =>
   r.post("/v1/checkout/local/sent", async (req) => local.iPaid(token(req)));
 
   /* a partner's app */
+  r.get("/v1/partner/me", async (req) => {
+    const p = await local.partner(req);
+    const currency = local.deps.countries[p.country]?.currency ?? "";
+    const [f, market] = await Promise.all([local.deps.funds(p.wallet).catch(() => null), local.deps.market(currency).catch(() => null)]);
+    return wire({ name: p.name, country: p.country, currency, wallet: p.wallet, accounts: p.accounts, status: p.status, rate: p.rate, done: p.done, market, decimals: local.deps.decimals, funds: f });
+  });
   // Looking for questions is also how the app says it's there.
   r.get("/v1/partner/asks", async (req) => {
     const p = await local.partner(req);

@@ -18,10 +18,11 @@ import { IMAGE_LIMITS, type ShopProfile } from "@recievr/engine";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { safeRequestLog } from "./log-safe.js";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { API_SCOPES, BoundedMap, CHAINS, SAME_COIN_CHAINS, SETTLEMENT_ASSETS, settlementUnlocksAt, TX_EXPLORERS, findVerified, isCheckoutChain, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
 import { alertsOf, type AlertPrefs } from "./merchant-alerts.js";
-import { EngineError, SUBSCRIBABLE_EVENTS, payoutAssetOn, USE_CASES, refundedCents, refundToken, type Refund, type Merchant, type PaymentLink, type LinkItem, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
+import { EngineError, SUBSCRIBABLE_EVENTS, payoutAssetOn, USE_CASES, refundableCents, refundedCents, refundToken, type Refund, type Session, type Merchant, type PaymentLink, type LinkItem, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { LIMITS, ROLES, VOLUMES, isNo, levelLimits, type Accounts, type Action, type No, type Review } from "./accounts.js";
 import { SHIELD, type Shield, type ShieldVerdict } from "./shield.js";
@@ -161,7 +162,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
   const app = Fastify({
     bodyLimit: 16_384,
     trustProxy: deps.trustProxy ?? false,
-    logger: deps.logger ? { redact: ["req.headers.cookie", "res.headers['set-cookie']"] } : false,
+    logger: deps.logger ? { ...safeRequestLog, redact: ["req.headers.cookie", "res.headers['set-cookie']"] } : false,
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
   });
   const A = deps.accounts;
@@ -645,6 +646,31 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     });
   });
 
+  // Buyers' names, addresses and contacts are for whoever runs the business or its money. Anyone else on the team sees
+  // the payment, and a customer's name or id, never how to reach them.
+  const seesPeople = (role: string) => role === "owner" || role === "admin" || role === "finance";
+  const customerFor = (role: string, c: Session["customer"]) => {
+    if (!c) return null;
+    if (seesPeople(role)) return c;
+    const { email: _private, ...rest } = c;
+    return Object.keys(rest).length ? rest : { name: "Private" };
+  };
+
+  /** The latest sales across a business, small enough to ask for every few seconds: they pop up as they happen. */
+  app.get("/app/api/orgs/:org/pulse", { schema: orgParams }, async (req) => {
+    const g = await allow(req, "view");
+    const since = Date.now() - 86_400_000;
+    const rows = await Promise.all(
+      g.org.projects.slice(0, 20).map(async (id) =>
+        (await deps.engine.recentSessions(id, 20).catch(() => [])).flatMap((s) => {
+          const at = s.history.find((h) => h.event === "payment_confirmed")?.at;
+          return at && at.getTime() > since ? [{ id: s.id, project: id, reference: s.reference, amountCents: s.amountCents, at }] : [];
+        }),
+      ),
+    );
+    return { paid: rows.flat().sort((a, b) => b.at.getTime() - a.at.getTime()).slice(0, 10) };
+  });
+
   /* ----- payments: the full list, and everything about one payment for checking it ----- */
   const coinOf = (t: { chain: string; symbol: string; decimals: number } | undefined) => (t ? { symbol: t.symbol, chain: t.chain, chainName: CHAINS[t.chain as keyof typeof CHAINS]?.name ?? t.chain, decimals: t.decimals } : null);
   app.get("/app/api/orgs/:org/projects/:id/payments", { schema: projParams }, async (req) => {
@@ -660,7 +686,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
         coin: coinOf(s.quote?.token),
         receivedCents: s.receivedCents ?? null,
         linkId: s.linkId ?? null,
-        customer: s.customer ?? null,
+        customer: customerFor(g.member.role, s.customer),
         refundedCents: refundedCents(s, false),
         feeCents: s.state === "settled" ? deps.engine.feeOf(s) : 0,
         settledAt: s.state === "settled" ? ([...s.history].reverse().find((h) => h.state === "settled")?.at ?? null) : null,
@@ -702,11 +728,13 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
         sentToYou: [...(s.forward?.transfers ?? []), ...(s.tunnel?.transfers ?? [])].map((t) => ({ ...tx(t.txHash, t.chain), to: t.to, amount: t.amount.toString(), confirmations: t.depth })),
         sentPending: (s.forward?.hashes ?? []).filter((h) => !(s.forward?.transfers ?? []).some((t) => t.txHash === h)).map((h) => tx(h)),
         duplicates: s.duplicates.map((h) => tx(h)),
-        payer: s.payer ?? null,
-        customer: s.customer ?? null,
-        delivery: deps.engine.deliveryOf(s),
+        payer: seesPeople(g.member.role) ? (s.payer ?? null) : null,
+        customer: customerFor(g.member.role, s.customer),
+        delivery: seesPeople(g.member.role) ? deps.engine.deliveryOf(s) : null,
+        /** There are buyer details, and this person's role can't see them. */
+        privateDetails: !seesPeople(g.member.role) && !!(s.payer || deps.engine.deliveryOf(s)),
         refundedCents: refundedCents(s, false),
-        refundable: s.state === "settled" ? s.amountCents - refundedCents(s, true) : 0,
+        refundable: s.state === "settled" ? refundableCents(s) : 0,
         refunds: (s.refunds ?? []).map(refundView),
         history: s.history.map((h) => ({ at: h.at, event: h.event, state: h.state })),
         webhooks: deliveries.map((o) => ({ id: o.id, type: o.event.type, createdAt: new Date(o.event.created * 1000).toISOString(), status: o.status, attempts: o.attempts })),
@@ -831,7 +859,10 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
   };
   app.get("/app/api/orgs/:org/projects/:id/links", { schema: projParams }, async (req) => {
     const g = await project(req, "view");
-    return { links: (await deps.engine.links(g.merchant.id)).map(linkView) };
+    const all = (await deps.engine.links(g.merchant.id)).map(linkView);
+    if (seesPeople(g.member.role)) return { links: all };
+    // Who an invoice went to is a buyer's detail too.
+    return { links: all.map(({ partsTo: _p, ...l }) => (l.bill ? { ...l, bill: { ...l.bill, to: undefined } } : l)) };
   });
   const CENTS = { type: "integer", minimum: 1, maximum: 100_000_000 };
   const PICTURE = { type: "string", pattern: "^imgt?_[A-Za-z0-9_-]{6,64}$" };
@@ -936,7 +967,8 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
   /* ----- billing plans: an invoice emailed every week or month ----- */
   app.get("/app/api/orgs/:org/projects/:id/plans", { schema: projParams }, async (req) => {
     const g = await project(req, "view");
-    return { plans: await deps.engine.plans(g.merchant.id) };
+    const plans = await deps.engine.plans(g.merchant.id);
+    return { plans: seesPeople(g.member.role) ? plans : plans.map((p) => ({ ...p, customer: "Private" })) };
   });
   app.post(
     "/app/api/orgs/:org/projects/:id/plans",

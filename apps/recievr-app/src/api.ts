@@ -118,6 +118,8 @@ export type ProjectDetail = {
 };
 export type Coin = { symbol: string; chain: string; chainName: string; decimals: number };
 export type Customer = { id?: string; email?: string; name?: string };
+/** A sale just now, for the pop-up. */
+export type Sale = { id: string; project: string; reference: string; amountCents: number; at: string };
 export type PaymentRow = { id: string; reference: string; amountCents: number; priceCents: number; state: string; createdAt: string; coin: Coin | null; receivedCents: number | null; linkId: string | null; customer: Customer | null; refundedCents: number; feeCents: number; settledAt: string | null };
 export type RefundRow = { id: string; amountCents: number; to: string; chain: string; chainName: string; symbol: string; amount: string; decimals: number | null; status: "asking" | "waiting" | "confirmed" | "cancelled"; tx: Tx | null; createdAt: string; confirmedAt: string | null };
 export type Tx = { hash: string; url: string | null };
@@ -145,6 +147,8 @@ export type PaymentRecord = {
   duplicates: Tx[];
   payer: { name: string; country: string; at: string } | null;
   customer: Customer | null;
+  /** There are buyer details this person's role can't see. */
+  privateDetails?: boolean;
   delivery: { name: string; contact: string; address: string } | null;
   refundedCents: number;
   refundable: number;
@@ -320,6 +324,7 @@ export const api = {
   limits: (org: string) => call<Limits>("GET", `/orgs/${org}/limits`),
   raiseLimits: (org: string, monthlyCents: number, note: string, proof: string) => call<{ raise: { at: string; monthlyCents: number } }>("POST", `/orgs/${org}/limits/raise`, { monthlyCents, note, proof }),
   saveReview: (org: string, business: Business, submit: boolean, proof: string) => call<{ review: Review }>("POST", `/orgs/${org}/review`, { business, submit, proof }),
+  pulse: (org: string) => call<{ paid: Sale[] }>("GET", `/orgs/${org}/pulse`),
   projects: (org: string) => call<Project[]>("GET", `/orgs/${org}/projects`),
   payments: (org: string, id: string) => call<{ payments: PaymentRow[] }>("GET", `/orgs/${org}/projects/${id}/payments`),
   payment: (org: string, id: string, sid: string) => call<{ payment: PaymentRecord }>("GET", `/orgs/${org}/projects/${id}/payments/${sid}`),

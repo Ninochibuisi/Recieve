@@ -5,7 +5,8 @@
   "description": "Recievr on-chain reads: live oracle prices and DEX conversion quotes over plain JSON-RPC",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./local-sign": "./src/local-sign.ts"
   },
   "scripts": {
     "test": "tsx --test test/*.test.ts",

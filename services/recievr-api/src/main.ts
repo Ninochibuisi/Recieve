@@ -376,6 +376,13 @@ async function main() {
       .catch((err) => console.error("[recievr] reconciliation couldn't run", err));
   void onLeader(reconcile)();
   setInterval(() => void onLeader(reconcile)(), 10 * 60_000).unref();
+
+  // Buyers' addresses don't outlive their use.
+  const forget = async () => {
+    const n = await engine.forgetDeliveries();
+    if (n) console.log(`[recievr] deleted ${n} old delivery addresses`);
+  };
+  setInterval(() => void onLeader(forget)().catch((err) => console.error("[recievr] deleting old delivery addresses failed", (err as Error).message)), 60 * 60_000).unref();
   // Once a day the ledger's head goes to every owner, off this machine. Kept, it proves later that nothing before it was rewritten.
   const sendHead = async () => {
     const h = await payoutStore.ledgerHead();

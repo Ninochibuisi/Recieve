@@ -43,7 +43,7 @@ export function NetworkPayouts({ org, project, canManage, onProject }: { org: st
     <div className="panel" data-testid="network-payouts">
       <h2 className="h2">Get paid on more networks</h2>
       <p className="muted">
-        You're paid on the network your customer pays on. Your main one is {project.settlement.chainName}. Add others and customers can pick them, and a payment sent on the wrong one of these is matched for you{solana ? ", except on Solana" : ""}.
+        You're paid on the network your customer uses. Main: {project.settlement.chainName}. Add others and customers can pick them, and a payment sent on the wrong one of these is matched for you{solana ? ", except on Solana" : ""}.
       </p>
       {on.length ? (
         <ul className="rows">
@@ -52,7 +52,7 @@ export function NetworkPayouts({ org, project, canManage, onProject }: { org: st
               <span className="grow">
                 <strong>{n.chainName}</strong> <span className="muted small">{n.symbol}</span>
                 <span className="mono break small" style={{ display: "block" }}>{n.address}</span>
-                {n.usableFrom && new Date(n.usableFrom).getTime() > Date.now() ? <span className="small muted">New addresses wait 24 hours. Offered to customers from {when(n.usableFrom)}.</span> : null}
+                {n.usableFrom && new Date(n.usableFrom).getTime() > Date.now() ? <span className="small muted">New addresses wait 24 hours. Starts {when(n.usableFrom)}.</span> : null}
               </span>
               {canManage ? (
                 <Button kind="ghost" className="btn-sm" busy={busy === n.chain} aria-label={`Remove ${n.chainName}`} onClick={() => void run(n.chain, async () => api.removeNetworkPayout(org, project.id, n.chain, await api.proof()), "Couldn't remove it.")}>
@@ -76,7 +76,7 @@ export function NetworkPayouts({ org, project, canManage, onProject }: { org: st
               void run("solana", async () => api.setNetworkPayouts(org, project.id, ["solana"], solAddress.trim(), await api.proof()), "Couldn't save the address.");
             }}
           >
-            <Field label="Your Solana address" hint={`From a wallet you already use, like Phantom or Solflare. You're paid in ${solana.symbol}, straight from each payment. We check the wallet exists, but only you can check it's yours: compare every character.`}>
+            <Field label="Your Solana address" hint={`Paid in ${solana.symbol}. Check every character: we can't tell if it's yours.`}>
               {(id, d) => <input id={id} aria-describedby={d} className="input mono" value={solAddress} onChange={(e) => setSolAddress(e.target.value)} autoComplete="off" spellCheck={false} />}
             </Field>
             <div className="row">
@@ -103,7 +103,7 @@ export function NetworkPayouts({ org, project, canManage, onProject }: { org: st
               void run("save", async () => api.setNetworkPayouts(org, project.id, picked, address.trim(), await api.proof()), "Couldn't save the address.");
             }}
           >
-            <Field label="Your address on these networks" hint="An address from your own wallet, like MetaMask or Trust Wallet, works on all of them. If it's from an exchange, pick only networks that exchange says it takes this coin on.">
+            <Field label="Your address on these networks" hint="Your own wallet works on all of them. From an exchange, pick only networks it accepts.">
               {(id, d) => <input id={id} aria-describedby={d} className="input mono" value={address} onChange={(e) => setAddress(e.target.value)} autoComplete="off" spellCheck={false} placeholder="0x..." />}
             </Field>
             <fieldset className="stack-sm">

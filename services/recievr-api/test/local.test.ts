@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { VERIFIED_TOKENS } from "@recievr/core";
 import { parsePaidLog } from "@recievr/chain";
-import { checkAsk, Mailbox, SqlLocalStore, type Ask } from "@recievr/local";
+import { checkAsk, fairAsk, LocalPartners, Mailbox, SqlLocalStore, type Ask } from "@recievr/local";
 import { $, signWith, town } from "../../../packages/recievr-local/test/town.js";
 import { LocalService } from "../src/local.js";
 import { pgliteClient } from "../src/runtime.js";
@@ -27,13 +27,14 @@ async function world(opts: { checked?: boolean } = {}) {
   box = new Mailbox(store, t.now, { waitMs: 900, lookMs: 300, sleep: () => app() });
   const at = { chain: "ethereum" as const, address: t.contract, token: USDC };
   let service!: LocalService;
+  const partners = new LocalPartners({ store, countries: { BR: t.here }, funds: t.fundsOf, pepper: "p".repeat(40), now: t.now });
   const h = await harness({
-    local: { at, held: (id) => LocalService.held(store, id), service: (engine) => (service = new LocalService({ engine, desk: t.desk, store, person: async (id) => (opts.checked === false ? null : { id: `person-${id}`, name: NAME }), pepper: "p".repeat(40), now: t.now })) },
+    local: { at, held: (id) => LocalService.held(store, id), service: (engine) => (service = new LocalService({ engine, desk: t.desk, store, person: async (id) => (opts.checked === false ? null : { id: `person-${id}`, name: NAME }), partners, partnerOrigin: "https://partners.recievr.test", funds: t.fundsOf, market: async () => t.net.market, countries: { BR: t.here }, decimals: 6, now: t.now })) },
   });
   const m = await h.merchant("Shop", SHOP, { settlement: { chain: "ethereum", symbol: "USDC", address: SHOP } });
   h.advance(t.now().getTime() - Date.now() + 25 * 3_600_000); // Past the hold on a new payout address.
   await t.addPartner(1);
-  const key = await service.newKey("p1");
+  const key = await partners.newKey("p1");
   const auth = { authorization: `Bearer ${key}` };
   const ask = async (method: "GET" | "POST", url: string, headers: Record<string, string>, payload?: object) => {
     const r = await h.app.inject({ method, url, headers, ...(payload ? { payload } : {}) });
@@ -64,7 +65,7 @@ async function world(opts: { checked?: boolean } = {}) {
     }
     await h.engine.tick();
   };
-  return { t, h, store, service, m, key, partner, ask, checkout, watch, setApp: (f: () => Promise<void>) => (app = f), answer, revive };
+  return { t, h, store, service, partners, m, key, partner, ask, checkout, watch, setApp: (f: () => Promise<void>) => (app = f), answer, revive };
 }
 type World = Awaited<ReturnType<typeof world>>;
 const start = async (c: Awaited<ReturnType<World["checkout"]>>) => c.go("POST", "/local", { country: "BR", agreed: "99999999" });
@@ -175,7 +176,7 @@ test("PEN: a hijacked server can't get a partner's app to sign something other t
 test("PEN: one partner can't read or answer another's questions, and an old key is dead", async () => {
   const w = await world();
   await w.t.addPartner(2, { rate: 5_530_000 });
-  const other = { authorization: `Bearer ${await w.service.newKey("p2")}` };
+  const other = { authorization: `Bearer ${await w.partners.newKey("p2")}` };
   const c = await w.checkout();
   let tried: number[] = [];
   w.setApp(async () => {
@@ -188,7 +189,7 @@ test("PEN: one partner can't read or answer another's questions, and an old key 
   assert.deepEqual(tried, [404]);
   assert.equal((await w.ask("GET", "/v1/partner/orders", other)).body.data.length, 0);
   const old = { authorization: `Bearer ${w.key}` };
-  await w.service.newKey("p1");
+  await w.partners.newKey("p1");
   assert.equal((await w.ask("GET", "/v1/partner/asks", old)).code, 401);
   assert.equal((await w.ask("GET", "/v1/partner/asks", {})).code, 401);
 });
@@ -226,4 +227,54 @@ test("the partner changes nothing by staying silent about a match, and the next 
 test("a server without local payments has none of these routes", async () => {
   const h = await harness();
   for (const url of ["/v1/checkout/local", "/v1/checkout/local/price?country=BR", "/v1/partner/asks"]) assert.equal((await h.app.inject({ url })).statusCode, 404);
+});
+
+test("partners are added by us: own name, own wallet, a payment that can't be reversed, and a limit that holds", async () => {
+  const w = await world();
+  const good = { name: "Lucia Prado Lima", country: "BR", wallet: "0x90F79bf6EB2c4f870365E785982E1f101E93b906", accounts: [{ method: "pix", bank: "Banco Um", number: "lucia@example.com", holder: "LUCIA PRADO LIMA" }], limitCents: 1_000 };
+  const no = (over: object, says: RegExp) => assert.rejects(w.partners.add({ ...good, ...over }), says);
+  await no({ name: "L" }, /full name/);
+  await no({ wallet: "0x12" }, /wallet address/);
+  await no({ accounts: [{ ...good.accounts[0], method: "card" }] }, /reversed/);
+  await no({ accounts: [{ ...good.accounts[0], holder: "JOSE PEREIRA" }] }, /own name/);
+  const { partner, key } = await w.partners.add(good);
+  await no({}, /already belongs/);
+  await no({ wallet: "0x70997970C51812dc3A010C7d01b50e0d17dc79C8" }, /account already/);
+  assert.equal((await w.partners.bySecret(key))!.id, partner.id);
+  assert.ok(!JSON.stringify(await w.partners.list(), (_k, v) => (typeof v === "bigint" ? String(v) : v)).includes("keyHash"));
+  await w.partners.set("p1", { limitCents: 1_000 });
+  const c = await w.checkout();
+  assert.equal((await start(c)).code, 503, "a 20 dollar order is over a 10 dollar limit");
+  await w.partners.set("p1", { limitCents: null });
+  assert.equal((await start(c)).code, 201);
+  await assert.rejects(w.partners.set("p1", { status: "removed" }), /open payments/);
+  await w.partners.set(partner.id, { status: "removed" });
+  assert.equal(await w.partners.bySecret(key), null, "signed out");
+  await assert.rejects(w.partners.set(partner.id, { status: "active" }), /can't come back/);
+});
+
+test("PEN: only the partner app's own address can call the partner routes from a browser", async () => {
+  const w = await world();
+  const go = (origin: string) => w.h.app.inject({ url: "/v1/partner/me", headers: { origin, authorization: `Bearer ${w.key}` } });
+  const ok = await go("https://partners.recievr.test");
+  assert.equal(ok.statusCode, 200);
+  assert.equal(ok.headers["access-control-allow-origin"], "https://partners.recievr.test");
+  assert.equal(ok.json().funds.free, "2000000000");
+  assert.equal((await go("https://evil.example")).statusCode, 403);
+});
+
+test("PEN: the app refuses a fair-looking question that isn't its own deal", async () => {
+  const w = await world();
+  let seen: Ask | null = null;
+  w.setApp(async () => {
+    const raw = (await w.partner("GET", "asks")).body.data[0];
+    if (raw) seen = w.revive(raw);
+  });
+  await start(await w.checkout());
+  const a = seen as unknown as Ask;
+  const mine = { rate: 5_490_000, decimals: 6, accounts: [a.account], now: w.t.now() };
+  assert.equal(fairAsk(a, mine), true);
+  assert.equal(fairAsk(a, { ...mine, rate: 5_600_000 }), false, "below my price");
+  assert.equal(fairAsk(a, { ...mine, accounts: [{ ...a.account, number: "other" }] }), false, "customers sent to someone else's account");
+  assert.equal(fairAsk(a, { ...mine, now: new Date(w.t.now().getTime() - 2 * 3_600_000) }), false, "held too long");
 });

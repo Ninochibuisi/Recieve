@@ -92,7 +92,8 @@ export async function town(opts: { store?: LocalStore; in?: string; country?: Pa
   };
   const notice = (o: { localAmount: bigint; payTo?: { code: string } }, over: Partial<BankNotice> = {}): BankNotice => ({ id: `bank${++n}`, amount: o.localAmount, currency: here.currency, sender: "OKORO CHIBUISI MICHAEL", text: `TRF/${o.payTo?.code ?? ""}/FRM`, at: now(), source: "bank", ...over });
   const bal = (who: string) => c.read<bigint>(Token, usd, "balanceOf", [who]);
+  const fundsOf = async (wallet: string) => decodeLocalPartner(await chainCall(encodeLocalPartnerRead(wallet)));
   const funds = async (i: number) => decodeLocalPartner(await chainCall(encodeLocalPartnerRead(addr(0xa00 + i))));
   const resolve = async (id: string, toMerchant: boolean) => c.send(Local, local, "resolve", [(await store.order(id))!.key, toMerchant], RESOLVER);
-  return { c, here, logs, keyFor, contract: local, desk, store, moods, alerts, sent, asked, net, addPartner, wait, buyer, start, notice, bal, funds, resolve, now };
+  return { c, here, logs, keyFor, contract: local, desk, store, moods, alerts, sent, asked, net, addPartner, wait, buyer, start, notice, bal, funds, fundsOf, resolve, now };
 }

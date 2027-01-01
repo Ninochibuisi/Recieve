@@ -15,6 +15,7 @@
 import { levelLimits, type Accounts, type Org } from "./accounts.js";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { safeRequestLog } from "./log-safe.js";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { API_SCOPES, CHAINS, SETTLEMENT_ASSETS, settlementUnlocksAt, type ApiScope, type ChainId } from "@recievr/core";
 import { EngineError, type RecievrEngine, type Merchant, type Outflows, type PayoutService, type Reconciler, type Session, RevenueService } from "@recievr/engine";
@@ -151,7 +152,7 @@ export function buildAdminServer(deps: AdminDeps): FastifyInstance {
   const app = Fastify({
     bodyLimit: 16_384,
     trustProxy: deps.trustProxy ?? false,
-    logger: deps.logger ? { redact: ["req.headers.cookie", "res.headers['set-cookie']"] } : false,
+    logger: deps.logger ? { ...safeRequestLog, redact: ["req.headers.cookie", "res.headers['set-cookie']"] } : false,
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
   });
   const origin = deps.auth.rp.origin;

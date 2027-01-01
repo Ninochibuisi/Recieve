@@ -147,3 +147,22 @@ test("simulated wrong network: the business is paid on the network the money arr
   assert.equal(w.chain.balanceOf("base", settlementAsset("base", "USDC").address, MERCHANT), 127_710_000n);
   assert.equal(w.chain.balanceOf("arbitrum", usdc.address, MERCHANT), 0n);
 });
+
+test("an overpayment can go back in full, and returning only the extra doesn't make the order look refunded", async () => {
+  const w = await sandboxWorld();
+  const p = await w.project();
+  const c = await w.checkout(p.apiKey);
+  await w.sim.simulate(p.apiKey, c.id, "overpaid");
+  const s = (await w.engine.session(c.id))!;
+  const paid = s.receivedCents as number;
+  assert.ok(paid > s.amountCents);
+  const m = s.merchantId;
+  await assert.rejects(w.engine.startRefund(m, c.id, { amountCents: paid + 1 }), /not yet refunded/);
+  const back = await w.engine.startRefund(m, c.id, { amountCents: paid - s.amountCents, to: SANDBOX_PAYER });
+  await assert.rejects(w.engine.startRefund(m, c.id, { amountCents: s.amountCents + 1 }), /not yet refunded/);
+  const st = (await w.store.getSession(c.id))!;
+  st.value.refunds!.find((r) => r.id === back.id)!.status = "confirmed";
+  await w.store.saveSession(st.value, st.version, []);
+  const url = (await w.engine.proofLinkFor(m, c.id)).url;
+  assert.equal((await w.engine.proof(url.split("/p/")[1] as string, "1.1.1.1")).state, "paid");
+});

@@ -1,8 +1,9 @@
 /** Just enough ABI encoding for the calls Recievr makes. */
 import { keccak_256 } from "@noble/hashes/sha3";
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils";
 
 export function selector(signature: string): string {
-  return Buffer.from(keccak_256(new TextEncoder().encode(signature))).toString("hex").slice(0, 8);
+  return bytesToHex(keccak_256(utf8ToBytes(signature))).slice(0, 8);
 }
 
 const word = (hex: string) => hex.padStart(64, "0");

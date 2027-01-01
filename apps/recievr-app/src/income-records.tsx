@@ -34,7 +34,7 @@ export function IncomeRecords({ org, project }: { org: string; project: Project 
   return (
     <div className="panel stack-sm" data-testid="income">
       <h2 className="h2">Income record</h2>
-      <p className="muted">Show a lender, landlord or accountant what this project earns. They see monthly totals, how many payments and how many different wallets paid. They never see customers or orders.</p>
+      <p className="muted">Prove your income to a lender or landlord. They see monthly totals, never customers or orders.</p>
       {shares?.length ? (
         <ul className="rows">
           {shares.map((s) => (

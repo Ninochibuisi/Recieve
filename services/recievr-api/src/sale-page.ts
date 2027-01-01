@@ -64,11 +64,11 @@ export function salePageHtml(x: SalePageInput): string {
       ? field("name", "Your name", `autocomplete="name" required maxlength="100"`) +
         field("contact", "Phone or email", `autocomplete="email" required maxlength="120"`) +
         field("address", "Delivery address", `autocomplete="street-address" required maxlength="400"`, true) +
-        `<p class="small">Only ${esc(x.merchantName)} gets these details, once you've paid.</p>`
+        `<p class="small">Only ${esc(x.merchantName)} sees this, once you've paid. Deleted after 90 days.</p>`
       : "") +
     (x.problem ? `<p class="err" role="alert">${esc(x.problem)}</p>` : "") +
     `<button type="submit">${x.custom ? "Continue to payment" : `Pay ${esc(x.price)}`}</button></form>` +
     (profile.about || social.length ? `<div class="about"><b>About ${esc(x.merchantName)}</b>${profile.about ? `<br>${esc(profile.about)}` : ""}${social.length ? `<div class="links">${social.join("")}</div>` : ""}</div>` : "") +
-    `</section><footer class="wide">Payments by Recievr. The shop is responsible for what it sells.</footer></main></body></html>`
+    `</section><footer class="wide">Payments by Recievr. Sold by ${esc(x.merchantName)}.</footer></main></body></html>`
   );
 }

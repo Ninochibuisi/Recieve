@@ -1,3 +1,4 @@
+import { LiveSales, Rolling, useSales } from "./live";
 import { useCallback, useEffect, useState, type ReactNode, useRef } from "react";
 import { api, ApiError, cancelled, setTesting, type Me, type Member, type Delivery, type ApiRequest, type AlertPrefs, type Limits, type OrgRef, type PaymentRow, type PayLink, type Project, type ProjectDetail, type Role } from "./api";
 import { store } from "./local";
@@ -34,8 +35,8 @@ const ROLE_HELP: Record<Role, string> = {
   admin: "Everything except changing owners",
   developer: "Projects and keys",
   finance: "Payouts, and approving other people's",
-  viewer: "Can look, can't change anything",
-  cashier: "Takes payments at the till; can look, can't change anything",
+  viewer: "Can look, but not at buyers' details",
+  cashier: "Takes payments at the till. Can't see buyers' details",
 };
 const may = (role: Role, what: "projects" | "keys" | "members" | "addresses") =>
   what === "members" || what === "addresses" ? role === "owner" || role === "admin" : role === "owner" || role === "admin" || role === "developer";
@@ -229,6 +230,7 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
             </button>
           </div>
         ) : null}
+        {current ? <LiveSales key={current.id} org={current.id} /> : null}
         <Problem error={testError} />
         {!testing && (section === "home" || me.recovery || me.holdUntil) ? <Banners me={me} refresh={refresh} goSecurity={() => go("/security")} /> : null}
         {page}
@@ -284,7 +286,7 @@ function Banners({ me, refresh, goSecurity }: { me: Me; refresh: () => void; goS
       <div className="banner tone-warn" role="status">
         <div className="grow">
           <p className="strong">Money changes are paused until {when(me.holdUntil)}</p>
-          <p>Keys, payout addresses and payouts unlock 24 hours after a password reset.</p>
+          <p>A 24-hour safety wait after your password reset.</p>
         </div>
       </div>
     );
@@ -294,7 +296,7 @@ function Banners({ me, refresh, goSecurity }: { me: Me; refresh: () => void; goS
       <div className="banner tone-warn">
         <div className="grow">
           <p className="strong">Add extra protection (recommended)</p>
-          <p>Add a passkey or an authenticator app to your sign-in.</p>
+          <p>Takes a minute.</p>
         </div>
         <div className="row wrap">
           <Button kind="ink" onClick={goSecurity}>
@@ -312,7 +314,7 @@ function Banners({ me, refresh, goSecurity }: { me: Me; refresh: () => void; goS
       <div className="banner tone-warn">
         <div className="grow">
           <p className="strong">Add a second passkey</p>
-          <p>With only one device, losing it means a 72-hour recovery. A second passkey on your phone or a security key avoids that.</p>
+          <p>Lose your only device and recovery takes 72 hours.</p>
         </div>
         <Button kind="ink" onClick={goSecurity}>
           Add one
@@ -347,6 +349,7 @@ function useEverything(org: OrgRef) {
       setError(errText(e, "Couldn't load your projects."));
     }
   }, [org.id]);
+  useSales(() => void load());
   useEffect(() => {
     void load();
     const t = setInterval(() => void load(), 30_000);
@@ -395,7 +398,7 @@ function Home({ org, testing }: { org: OrgRef; testing: boolean }) {
         <div className="banner tone-warn">
           <div className="grow">
             <p className="strong">Live payments are paused</p>
-            <p>We couldn't approve your business details. See why, change them and send them again.</p>
+            <p>Your business details need a change.</p>
           </div>
           <a className="btn btn-ink" href="#/business">
             Open Business
@@ -410,15 +413,15 @@ function Home({ org, testing }: { org: OrgRef; testing: boolean }) {
       <div className="stat-row">
         <div className="stat">
           <p className="stat-k">Received, 30 days</p>
-          <p className="stat-v">{all ? usd(paid.reduce((t, s) => t + s.amountCents, 0)) : "…"}</p>
+          <p className="stat-v">{all ? <Rolling value={paid.reduce((t, s) => t + s.amountCents, 0)} show={usd} /> : "…"}</p>
         </div>
         <div className="stat">
           <p className="stat-k">Paid checkouts, 30 days</p>
-          <p className="stat-v">{all ? paid.length : "…"}</p>
+          <p className="stat-v">{all ? <Rolling value={paid.length} /> : "…"}</p>
         </div>
         <div className="stat">
           <p className="stat-k">Waiting for payment</p>
-          <p className="stat-v">{all ? waiting.length : "…"}</p>
+          <p className="stat-v">{all ? <Rolling value={waiting.length} /> : "…"}</p>
         </div>
         <div className="stat">
           {limits?.level ? (
@@ -467,7 +470,7 @@ function Home({ org, testing }: { org: OrgRef; testing: boolean }) {
           </a>
         </div>
         {all && payments.length === 0 ? (
-          <p className="empty-line">Payments show up here as soon as a customer opens a checkout.</p>
+          <p className="empty-line">No payments yet.</p>
         ) : (
           <table className="table rows-link">
             <thead>
@@ -510,10 +513,10 @@ function GetStarted({ org, all, paid }: { org: OrgRef; all: Loaded[]; paid: bool
   const first = all[0]?.project;
   const selling = all.length > 0 && all.every((r) => r.project.useCase === "sales" && !r.project.webhookUrl);
   const steps = [
-    { done: all.length > 0, title: "Set up your shop", text: "Say what you'll use it for, and where your money should go.", href: "#/projects?new", action: "Start", needs: "projects" as const },
+    { done: all.length > 0, title: "Set up your shop", text: "Pick a use and add your wallet.", href: "#/projects?new", action: "Start", needs: "projects" as const },
     // Only someone connecting a website is asked about a server.
-    ...(first && !selling ? [{ done: all.some((r) => !!r.project.webhookCheckedAt), title: "Connect your server", text: "Add your secret key to your server, then send a test update to your webhook.", href: `#/projects/${first.id}/developers`, action: "Open Developers", needs: "projects" as const }] : []),
-    { done: paid, title: "Get your first payment", text: selling ? "Make a page for something you sell, then share its link." : first ? "Open a checkout from your server, or share a payment link." : "Sell from a link, send an invoice, or connect your website.", href: first ? `#/projects/${first.id}/links?new` : "#/projects", action: selling ? "Make a sale page" : "Make a payment link", needs: "projects" as const },
+    ...(first && !selling ? [{ done: all.some((r) => !!r.project.webhookCheckedAt), title: "Connect your server", text: "Add your key, then send a test.", href: `#/projects/${first.id}/developers`, action: "Open Developers", needs: "projects" as const }] : []),
+    { done: paid, title: "Get your first payment", text: selling ? "Make a page and share it." : first ? "From your server, or with a link." : "With a link, an invoice or your website.", href: first ? `#/projects/${first.id}/links?new` : "#/projects", action: selling ? "Make a sale page" : "Make a payment link", needs: "projects" as const },
   ];
   const left = steps.filter((x) => !x.done).length;
   if (left === 0) return null;
@@ -579,7 +582,7 @@ function Projects({ org }: { org: OrgRef }) {
       {locked ? (
         <div className="panel empty">
           <p className="h2">Live payments are paused</p>
-          <p className="muted">We couldn't approve your business details. Change them and send them again from Business.</p>
+          <p className="muted">Your business details need a change. See Business.</p>
           <a className="btn btn-ink" href="#/business">
             Open Business
           </a>
@@ -629,8 +632,8 @@ function Projects({ org }: { org: OrgRef }) {
             setShown({
               title: `${r.project.name} is ready`,
               secrets: [
-                { label: "Secret key", value: r.apiKey, where: "For your server only. Never put it in a web page or an app." },
-                { label: "Webhook signing secret", value: r.webhookSecret, where: "Your server uses it to check that payment updates really come from Recievr." },
+                { label: "Secret key", value: r.apiKey, where: "For your server only." },
+                { label: "Webhook signing secret", value: r.webhookSecret, where: "Proves an update came from Recievr." },
               ],
             });
             load();
@@ -645,7 +648,7 @@ function Projects({ org }: { org: OrgRef }) {
 function ShownOnce({ shown, onDone }: { shown: { title: string; secrets: { label: string; value: string; where: string }[] }; onDone: () => void }) {
   return (
     <Dialog title={shown.title}>
-      <p className="muted">These are shown once. Copy them now: you can make new ones later, but you can't see these again.</p>
+      <p className="muted">Shown once. Copy them now.</p>
       {shown.secrets.map((s) => (
         <Secret key={s.label} {...s} />
       ))}
@@ -715,7 +718,7 @@ function Team({ org, me }: { org: OrgRef; me: Me }) {
     <section className="stack">
       <div>
         <h1 className="h1">Team</h1>
-        <p className="muted">Everyone signs in with their own passkey. Large payouts need a second person to approve them.</p>
+        <p className="muted">Large payouts need two people.</p>
       </div>
       <Problem error={error} />
       <ul className="panel rows">
@@ -811,7 +814,7 @@ function Team({ org, me }: { org: OrgRef; me: Me }) {
 
 const ALERT_LINES: { id: keyof AlertPrefs; label: string; note: string }[] = [
   { id: "paid", label: "Each payment", note: "An email when an order is paid in full." },
-  { id: "attention", label: "Payments that need a look", note: "Paid too little, on hold, paid twice, a customer reported a problem, or a payout failed." },
+  { id: "attention", label: "Payments that need a look", note: "Short, held, paid twice, reported or failed." },
   { id: "webhooks", label: "My server stopped taking updates", note: "At most one an hour for each project." },
 ];
 
@@ -890,7 +893,7 @@ function Security({ me, org, refresh, onOut }: { me: Me; org: OrgRef | null; ref
       {org ? <AlertsCard org={org} /> : null}
       <PasswordCard me={me} refresh={refresh} Card={Card} />
       <AuthenticatorCard me={me} refresh={refresh} Card={Card} />
-      <Card title="Passkeys" note={me.passkeys.length ? "Sign in with any of these. Keep at least two, on different devices." : "Recommended. Sign in with your face, fingerprint or device PIN."}>
+      <Card title="Passkeys" note={me.passkeys.length ? "Keep at least two, on different devices." : "Sign in with your face, fingerprint or PIN."}>
         <ul className="rows">
           {me.passkeys.map((p) => (
             <li key={p.id} className="row between">
@@ -914,14 +917,14 @@ function Security({ me, org, refresh, onOut }: { me: Me; org: OrgRef | null; ref
         </Button>
       </Card>
 
-      <Card title="Recovery codes" note={`${me.recoveryCodesLeft} of 10 left. Use one with your email if you lose your devices.`}>
+      <Card title="Recovery codes" note={`${me.recoveryCodesLeft} of 10 left.`}>
         {codes ? <CodeSheet codes={codes} /> : null}
         <Button kind="soft" busy={busy === "codes"} onClick={() => confirm("Make new recovery codes? The old ones stop working.") && void run("codes", async () => (setCodes((await api.newRecoveryCodes(await api.proof())).codes), refresh()), "Couldn't make new codes.")}>
           Make new codes
         </Button>
       </Card>
 
-      <Card title="Recovery contact" note="A second address that hears about any recovery on your account and can cancel it.">
+      <Card title="Recovery contact" note="Gets told about any recovery, and can stop it.">
         <p className="muted small">Now: {me.recoveryContact ?? "none"}</p>
         <form
           className="row"
@@ -937,7 +940,7 @@ function Security({ me, org, refresh, onOut }: { me: Me; org: OrgRef | null; ref
         </form>
       </Card>
 
-      <Card title="Sessions" note="Signed in somewhere you shouldn't be? End every session, this one included.">
+      <Card title="Sessions" note="Ends every session, this one too.">
         <Button kind="danger" busy={busy === "out"} onClick={() => void run("out", async () => (await api.signOutEverywhere(), onOut()), "Couldn't sign out everywhere.")}>
           Sign out everywhere
         </Button>
@@ -1071,11 +1074,11 @@ function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: string 
             <div className="stat-row three">
               <div className="stat">
                 <p className="stat-k">Paid, recent</p>
-                <p className="stat-v">{usd(paid.reduce((t, s) => t + s.amountCents, 0))}</p>
+                <p className="stat-v"><Rolling value={paid.reduce((t, s) => t + s.amountCents, 0)} show={usd} /></p>
               </div>
               <div className="stat">
                 <p className="stat-k">Paid checkouts</p>
-                <p className="stat-v">{paid.length}</p>
+                <p className="stat-v"><Rolling value={paid.length} /></p>
               </div>
               <div className="stat">
                 <p className="stat-k">Pays out to</p>
@@ -1103,7 +1106,7 @@ function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: string 
             <div className="panel">
               <h2 className="h2">Held for payouts</h2>
               {d.balances.length === 0 ? (
-                <p className="empty-line">Nothing waiting. Payments go straight to your payout wallet.</p>
+                <p className="empty-line">Nothing waiting.</p>
               ) : (
                 <ul className="rows">
                   {d.balances.map((b) => (
@@ -1169,7 +1172,7 @@ function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: string 
                   <RotateKey
                     org={org.id}
                     project={project}
-                    onKey={(apiKey) => (setShown({ title: `Your new ${kind} key`, secrets: [{ label: "Secret key", value: apiKey, where: "Put it in your server's settings. The old key stopped working just now." }] }), load())}
+                    onKey={(apiKey) => (setShown({ title: `Your new ${kind} key`, secrets: [{ label: "Secret key", value: apiKey, where: "The old key has stopped working." }] }), load())}
                   />
                 ) : null}
               </div>
@@ -1180,7 +1183,7 @@ function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: string 
                 org={org.id}
                 project={project}
                 kind={kind}
-                onKey={(key) => (setShown({ title: "Your new limited key", secrets: [{ label: "Limited key", value: key, where: "Put it where it's needed. It can only do what you ticked." }] }), load())}
+                onKey={(key) => (setShown({ title: "Your new limited key", secrets: [{ label: "Limited key", value: key, where: "Can only do what you ticked." }] }), load())}
                 onChanged={load}
               />
             ) : null}
@@ -1191,7 +1194,7 @@ function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: string 
                 testing={kind === "test"}
                 canChange={may(org.role, "keys")}
                 onProject={setProject}
-                onSecret={(secret) => setShown({ title: "Your new webhook signing secret", secrets: [{ label: "Signing secret", value: secret, where: "Put it in your server's settings. For the next 24 hours each update is signed with both the old and the new secret, so nothing is lost while you change it." }] })}
+                onSecret={(secret) => setShown({ title: "Your new webhook signing secret", secrets: [{ label: "Signing secret", value: secret, where: "Both secrets work for the next 24 hours." }] })}
               />
             ) : null}
             {canDevelop ? <RequestLog org={org.id} project={project} /> : null}
@@ -1250,7 +1253,7 @@ function CheckoutSettings({ org, project, networks, onProject }: { org: string; 
       <h2 className="h2">Checkout</h2>
       <fieldset className="stack-sm">
         <legend className="muted small">Networks customers can pay on</legend>
-        <p className="small muted">A network shows at checkout once you have a payout address on it, in Payouts.</p>
+        <p className="small muted">Each needs a payout address, in Payouts.</p>
         <div className="checks-inline">
           {networks.map((n) => (
             <label key={n.id} className="check">
@@ -1315,7 +1318,7 @@ function CodeSamples({ project, kind, apiBase }: { project: Project; kind: strin
     <div className="panel stack">
       <div>
         <h2 className="h2">Code samples</h2>
-        <p className="muted small">No library needed. Each one runs as it is with your key and signing secret in the environment.</p>
+        <p className="muted small">Ready to run with your key and signing secret.</p>
       </div>
       <div className="chips" role="tablist" aria-label="Language">
         {LANGS.map((l) => (
@@ -1394,7 +1397,7 @@ function RestrictedKeys({ org, project, kind, onKey, onChanged }: { org: string;
     <div className="panel stack">
       <div>
         <h2 className="h2">Limited keys</h2>
-        <p className="muted small">For a plugin, a worker or a tool that only needs some access. If one leaks, it can't do more than you allowed.</p>
+        <p className="muted small">For a plugin or tool that needs only some access.</p>
       </div>
       {keys.length ? (
         <table className="table">
@@ -1606,7 +1609,7 @@ function WebhookSettings({ org, project, testing, canChange, onProject, onSecret
           </Button>
         </div>
       ) : (
-        <p className="muted small">Samples of each update are sent from test mode, so a made-up payment never reaches your live server.</p>
+        <p className="muted small">Samples are sent from test mode only.</p>
       )}
       {note ? (
         <p className="small" role="status">
@@ -1631,7 +1634,7 @@ function RequestLog({ org, project }: { org: string; project: Project }) {
       <div className="panel-head">
         <div>
           <h2 className="h2">API requests</h2>
-          <p className="muted small">Calls from your servers in the last 30 days. Bodies and keys are never stored.</p>
+          <p className="muted small">Last 30 days. Bodies and keys are never stored.</p>
         </div>
         <div className="row">
           <label className="check small">
@@ -1645,7 +1648,7 @@ function RequestLog({ org, project }: { org: string; project: Project }) {
       </div>
       <Problem error={error} />
       {!list ? null : !shown.length ? (
-        <p className="muted">{failedOnly ? "No failed calls." : "No calls yet. They show up here as soon as your server uses its key."}</p>
+        <p className="muted">{failedOnly ? "No failed calls." : "No calls yet."}</p>
       ) : (
         <table className="table">
           <thead>

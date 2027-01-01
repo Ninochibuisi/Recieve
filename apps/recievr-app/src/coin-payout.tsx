@@ -32,12 +32,12 @@ export function CoinPayout({ org, project, canManage, onProject }: { org: string
     <div className="panel" data-testid="coin-payout">
       <h2 className="h2">Bitcoin payouts</h2>
       <p className="muted">
-        Bitcoin payments of $20 or more are paid out in Bitcoin, in one transaction, to the address below. Customers aren't offered Bitcoin until it's set.
+        Add an address to accept Bitcoin, from $20.
       </p>
       {cur ? (
         <div className="stack-sm">
           <p className="mono break">{cur.address}</p>
-          {held ? <p className="notice tone-warn">New addresses wait 24 hours before they're used. Bitcoin is offered to customers from {when(cur.usableFrom)}.</p> : <p className="small muted">In use. Each Bitcoin payment is paid here, less the fee and the network's own fee.</p>}
+          {held ? <p className="notice tone-warn">New addresses wait 24 hours. Starts {when(cur.usableFrom)}.</p> : <p className="small muted">In use. You get each payment less our fee and the network's.</p>}
         </div>
       ) : (
         <p className="empty-line">No Bitcoin address yet.</p>
@@ -46,7 +46,7 @@ export function CoinPayout({ org, project, canManage, onProject }: { org: string
       {canManage ? (
         editing ? (
           <div className="stack-sm">
-            <Field label="Your Bitcoin address" hint="Copy it from your own wallet. It starts with bc1, 1 or 3. You'll confirm it's you, then it waits 24 hours.">
+            <Field label="Your Bitcoin address" hint="Starts with bc1, 1 or 3. In use after 24 hours.">
               {(id, d) => <input id={id} aria-describedby={d} className="input mono" value={address} onChange={(e) => setAddress(e.target.value)} autoComplete="off" spellCheck={false} placeholder="bc1q..." />}
             </Field>
             <div className="row">

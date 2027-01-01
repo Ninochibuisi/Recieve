@@ -41,6 +41,8 @@ export type Partner = {
   same?: string[];
   /** A hash of the key their app signs in with. Gone: the app is signed out. */
   keyHash?: string;
+  /** The most one order can be, set by us. Never raises what their record allows. */
+  limitCents?: number;
 };
 
 /** A rate counts ten-thousandths of a cent, penny, paisa or yen. */
@@ -80,7 +82,7 @@ export function candidates(all: Partner[], x: { country: Country; cents: number;
     .filter((p) => p.status === "active" && p.country === x.country.code && accountFor(p, x.country) !== undefined)
     .filter((p) => x.now.getTime() - p.seenAt.getTime() <= ONLINE_MS && x.now.getTime() - p.rateAt.getTime() <= RATE_MS)
     .filter((p) => Number.isSafeInteger(p.rate) && p.rate * 10_000 <= (x.market as number) * (10_000 + x.country.maxSpreadBps) && p.rate * 10_000 >= (x.market as number) * (10_000 - TOO_GOOD_BPS))
-    .filter((p) => x.cents <= Math.min(trustCents(p), x.country.maxCents))
+    .filter((p) => x.cents <= Math.min(trustCents(p), x.country.maxCents, p.limitCents ?? Infinity))
     .filter((p) => ![p.wallet, ...(p.same ?? [])].some((w) => avoid.has(w.toLowerCase())))
     // Two open orders for the same sum at one account can't be told apart if the bank drops the code.
     .filter((p) => !x.busyAmounts(p.id).includes(localAmount(x.units, x.decimals, p.rate)))

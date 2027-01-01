@@ -1609,6 +1609,17 @@ test("a sale page: photos, the shop's look and the price to anyone; the buyer's 
   await t.h.store.saveSession({ ...cur.value, state: "paid", history: [...cur.value.history, { at: new Date(), event: "payment_confirmed", state: "paid" }] }, cur.version, []);
   assert.deepEqual(await seen(), { name: "Ada Obi", contact: "ada@x.example", address: "12 Marina Road, Lagos" });
 
+  // Where buyers live is for whoever runs the business or its money, not for everyone who can sign in.
+  for (const [email, role, sees] of [["fin@shop.example", "finance", true], ["till@shop.example", "cashier", false], ["look@shop.example", "viewer", false], ["dev@shop.example", "developer", false]] as const) {
+    const who = await t.join(owner, email, role);
+    const r = (await t.get(`${base}/payments/${s!.id}`, who.cookie)).json().payment;
+    assert.equal(!!r.delivery, sees, role);
+    assert.equal(r.privateDetails, !sees, role);
+    const pulse = await t.get(`/app/api/orgs/${owner.org}/pulse`, who.cookie);
+    assert.equal(pulse.json().paid[0].amountCents, 12_000);
+    assert.ok(!pulse.body.includes("Marina"));
+  }
+
   const edited = await t.post(`${base}/links/${link.id}/page`, { photos: [], description: "Sold with a dust bag" }, owner.cookie);
   assert.equal(edited.statusCode, 200, edited.body);
   assert.match((await view()).body, /dust bag/);

@@ -1,4 +1,5 @@
 /** Sale pages: pictures cleaned, the buyer's address kept back until they've paid, and nobody else's pictures shown. */
+import type { EngineStore } from "../src/index.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { cleanJpeg, checkDelivery, checkProfile, EngineError, IMAGE_LIMITS } from "../src/index.js";
@@ -104,4 +105,23 @@ test("pictures: only the project's own, shown only while a live page uses them, 
   assert.equal(await w.engine.imageFor(m.id, a.id), null, "the replaced one was deleted");
   assert.ok(await w.engine.publicImage(b.id), "the one in use stays");
   await assert.rejects(w.engine.createLink(m.id, { label: "Bill", amountCents: 5000, once: true, page: { description: "x" } }), refused("INVALID_REQUEST"));
+});
+
+test("a buyer's address is deleted 90 days after they paid, and not a day before", async () => {
+  const w = await world();
+  const m = w.reg.merchant;
+  const link = await w.engine.createLink(m.id, { label: "Bag", amountCents: 5000, page: { description: "Brown", delivery: true } });
+  await w.engine.openLink(link.id, "1.1.1.1", undefined, BUYER);
+  const id = (await w.engine.recentSessions(m.id, 1))[0]!.id;
+  const store = (w.engine as unknown as { store: EngineStore }).store;
+  const st = (await store.getSession(id))!;
+  await store.saveSession({ ...st.value, state: "settled", history: [...st.value.history, { at: w.now(), event: "payment_confirmed", state: "paid" }, { at: w.now(), event: "settled_direct", state: "settled" }] }, st.version, []);
+  const read = async () => (await store.getSession(id))!.value.delivery;
+  w.advance(89 * 86_400_000);
+  assert.equal(await w.engine.forgetDeliveries(), 0);
+  assert.deepEqual(await read(), BUYER);
+  w.advance(2 * 86_400_000);
+  assert.equal(await w.engine.forgetDeliveries(), 1);
+  assert.equal(await read(), undefined);
+  assert.equal(await w.engine.forgetDeliveries(), 0);
 });

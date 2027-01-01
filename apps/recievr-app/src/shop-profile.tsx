@@ -38,7 +38,7 @@ export function ShopProfile({ org, project, onProject }: { org: string; project:
     >
       <div>
         <h2 className="h2">Shop profile</h2>
-        <p className="muted small">Shown on your sale pages. Your logo also shows at checkout.</p>
+        <p className="muted small">What buyers see.</p>
       </div>
       <Pictures org={org} project={project.id} label="Logo" hint="Shown in a circle, so a square picture works best." ids={f.logo ? [f.logo] : []} max={1} side={400} round onChange={(ids) => setF((x) => { setSaved(false); const { logo: _was, ...rest } = x; return ids[0] ? { ...rest, logo: ids[0] } : rest; })} />
       <Field label="About your shop" hint="Optional. Up to 300 characters.">{(id, d) => <textarea id={id} aria-describedby={d} className="input area" maxLength={300} value={f.about ?? ""} onChange={(e) => set({ about: e.target.value })} />}</Field>

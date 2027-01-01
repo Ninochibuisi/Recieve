@@ -155,7 +155,7 @@ export function ReportSheet({ api, session, chain, onClose }: { api: CheckoutApi
                 <label className="field">
                   <span className="field-label">{t("Email (optional)")}</span>
                   <input className="field-input" type="email" autoComplete="email" maxLength={120} value={contact} onChange={(e) => setContact(e.target.value)} />
-                  <span className="field-hint">{t("Only if you'd like a reply. Used for this payment and nothing else.")}</span>
+                  <span className="field-hint">{t("Only if you'd like a reply.")}</span>
                 </label>
               </>
             )}
@@ -168,7 +168,7 @@ export function ReportSheet({ api, session, chain, onClose }: { api: CheckoutApi
             <PayButton type="submit" disabled={!canSend} state={busy ? "busy" : "idle"} busyLabel={txHash.trim() ? t("Checking the network") : t("Sending")}>
               {txHash.trim() ? t("Check my payment") : t("Send")}
             </PayButton>
-            <p className="fine-print">{t("We check only this payment. Nothing is moved or charged because of a report.")}</p>
+            <p className="fine-print">{t("This never moves or charges money.")}</p>
           </form>
         )}
       </div>

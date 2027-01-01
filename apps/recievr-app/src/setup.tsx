@@ -23,7 +23,7 @@ ${body}`;
 export const CASES: Record<UseCase, Case> = {
   sales: {
     title: "Sell from a link",
-    line: "No website needed. Make a page for each thing you sell and share it anywhere.",
+    line: "No website needed.",
     next: "Make a sale page, share its link, and see the payment here.",
     reference: "bag-1",
     amount: 4900,
@@ -31,7 +31,7 @@ export const CASES: Record<UseCase, Case> = {
   },
   store: {
     title: "Online store",
-    line: "Customers pay at checkout and the order ships once it's paid.",
+    line: "Checkout for your website.",
     next: "When the customer presses Pay, your server starts a checkout for the order total and sends them to it. Mark the order paid only when the webhook says so.",
     reference: "order-1001",
     amount: 4900,
@@ -41,7 +41,7 @@ const checkout = await recievr.sessions.create({ amountCents: order.totalCents, 
   },
   invoices: {
     title: "Invoices for clients",
-    line: "Send a client a link for each invoice and see when it's paid.",
+    line: "Send a link, see when it's paid.",
     next: "Make a checkout for each invoice and send the client its link. The webhook tells you when the invoice is paid.",
     reference: "inv-2026-014",
     amount: 120000,
@@ -50,7 +50,7 @@ await emailClient(invoice.client, checkout.checkoutUrl);`, k),
   },
   subscriptions: {
     title: "Subscriptions",
-    line: "Charge the same amount every month or year.",
+    line: "The same amount, every month or year.",
     next: "Each billing period, make a checkout for the plan's price and send the customer its link. Renew their plan when the webhook says it's paid.",
     reference: "sub-88-2026-12",
     amount: 1500,
@@ -60,7 +60,7 @@ await emailCustomer(sub.customer, checkout.checkoutUrl);`, k),
   },
   donations: {
     title: "Donations",
-    line: "Supporters choose an amount and give.",
+    line: "Supporters choose the amount.",
     next: "Let the supporter pick an amount on your page, check it on your server, then start a checkout for it.",
     reference: "gift-5521",
     amount: 2500,
@@ -70,7 +70,7 @@ const checkout = await recievr.sessions.create({ amountCents: cents, reference: 
   },
   platform: {
     title: "Platform or marketplace",
-    line: "Take payments for your sellers, then pay them.",
+    line: "Collect for sellers, then pay them.",
     next: "Take each payment with your own reference for the seller, then pay sellers from Payouts, or from your server with a payout key.",
     reference: "seller-17-order-3",
     amount: 8000,
@@ -186,7 +186,7 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
         ) : null}
         {step === 2 ? (
           <>
-            <p className="muted">Customers pay in any supported coin. You receive this one, straight to your wallet.</p>
+            <p className="muted">Customers can use other coins. You get this one.</p>
             <Field label="Get paid in">
               {(id) => (
                 <select id={id} className="input" value={f.asset} onChange={set("asset")} disabled={!opts}>
@@ -201,7 +201,7 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
                 </select>
               )}
             </Field>
-            <Field label="Your wallet address" hint={`${shape.hint} Your money goes straight here.${isLive ? ` Check it twice: money sent to a wrong address can't be brought back.${asset ? ` If it's an exchange address, make sure the exchange takes ${asset.symbol} on ${asset.chainName}.` : ""}` : " In test mode nothing real is sent."}`}>
+            <Field label="Your wallet address" hint={`${shape.hint} ${isLive ? ` Check it twice: a wrong address can't be undone.${asset ? ` If it's an exchange address, make sure the exchange takes ${asset.symbol} on ${asset.chainName}.` : ""}` : " In test mode nothing real is sent."}`}>
               {(id, d) => <input id={id} aria-describedby={d} className="input mono" required maxLength={100} spellCheck={false} autoComplete="off" value={f.address} onChange={set("address")} placeholder={shape.holder} autoFocus />}
             </Field>
             <details className="small">
@@ -209,14 +209,14 @@ export function NewProjectFlow({ org, onClose, onMade }: { org: string; onClose:
               <p className="muted">
                 In a wallet app or an exchange account, choose Receive or Deposit, then {asset ? `${asset.symbol} on ${asset.chainName}` : "this coin and network"}, and copy the address. No account yet? Open one with a wallet or exchange you trust that takes {asset ? `${asset.symbol} on ${asset.chainName}` : "it"}.
               </p>
-              <p className="muted">An exchange address is also more private: many people's money passes through it, so nobody can add up your sales.</p>
+              <p className="muted">Want more privacy? Use an exchange address, so nobody can add up your sales.</p>
             </details>
           </>
         ) : null}
         {step === 3 ? (
           <>
             {sells ? null : (
-              <Field label="Webhook address" hint="Where we tell your server a payment is done. You can add it later.">
+              <Field label="Webhook address" hint="Optional. Where we send payment updates.">
                 {(id, d) => <input id={id} aria-describedby={d} className="input" type="url" maxLength={2048} value={f.webhookUrl} onChange={set("webhookUrl")} placeholder={domain ? `https://${domain}/recievr/webhook` : "https://"} autoFocus />}
               </Field>
             )}
@@ -289,7 +289,7 @@ export function SetupGuide({ org, project, paidCount, canDevelop, canKeys, apiBa
     return (
       <div className="panel stack-sm setup">
         <h2 className="h2">{paidCount ? "Set up and working" : "Make your first sale page"}</h2>
-        <p className="muted">Add photos and a price, then share the link in a chat, on social media or as a printed code.{live() ? "" : " Everything here is test mode: no real money moves."}</p>
+        <p className="muted">Add a photo and a price, then share it.{live() ? "" : " Test mode: no real money."}</p>
         <div className="row">
           <a className="btn btn-ink" href={`#/projects/${project.id}/links?new`}>
             Make a sale page
@@ -305,7 +305,7 @@ export function SetupGuide({ org, project, paidCount, canDevelop, canKeys, apiBa
       <div className="row between">
         <div>
           <h2 className="h2">{left === 0 ? "Set up and working" : "Finish setting up"}</h2>
-          <p className="muted small">{left === 0 ? `Keys, webhook and a ${live() ? "first" : "test"} payment all work.` : `${left} of 3 left.${live() ? " This project takes real payments." : " Everything here is test mode: no real money moves."}`}</p>
+          <p className="muted small">{left === 0 ? `Keys, webhook and a ${live() ? "first" : "test"} payment all work.` : `${left} of 3 left.${live() ? " This project takes real payments." : " Test mode: no real money."}`}</p>
         </div>
         {canDevelop ? (
           <label className="row small">
@@ -382,7 +382,7 @@ export function SetupGuide({ org, project, paidCount, canDevelop, canKeys, apiBa
               </form>
             ) : (
               <p className="muted small">
-                {project.webhookUrl ? <>Updates go to <span className="mono break">{project.webhookUrl}</span></> : "No address yet. Add one if you have a server that should hear about payments."}
+                {project.webhookUrl ? <>Updates go to <span className="mono break">{project.webhookUrl}</span></> : "No address yet."}
               </p>
             )}
             {test ? (
@@ -390,7 +390,7 @@ export function SetupGuide({ org, project, paidCount, canDevelop, canKeys, apiBa
                 {test.delivered ? `Your server took the test event in ${test.ms} ms.` : test.problem}
               </div>
             ) : (
-              <p className="muted small">Send a signed test event to check your server reads it. It carries no payment.</p>
+              <p className="muted small">Check your server reads a test event.</p>
             )}
             {!editing ? (
               <div className="row wrap">
@@ -426,7 +426,7 @@ export function SetupGuide({ org, project, paidCount, canDevelop, canKeys, apiBa
   -H "Content-Type: application/json" \\
   -d '{"amount_cents": ${c.amount}, "reference": "${c.reference}"}'`}
                 />
-                <p className="muted small">{live() ? "Open the checkout link from the reply to see what your customer sees. This one takes real money." : "Open the checkout link from the reply to see what your customer sees, and finish it with a test payment."}</p>
+                <p className="muted small">{live() ? "Open the link in the reply. This one takes real money." : "Open the link in the reply and make a test payment."}</p>
               </>
             ) : (
               <p className="muted small">

@@ -5,7 +5,9 @@
   "description": "Paying with local money: finds a payment partner, follows the order, and never trusts a screenshot",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./ask": "./src/ask.ts",
+    "./match": "./src/match.ts"
   },
   "scripts": {
     "test": "tsx --test test/*.test.ts",

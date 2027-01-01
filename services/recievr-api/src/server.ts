@@ -13,11 +13,12 @@
 import { checkDelivery, type SalePage } from "@recievr/engine";
 import { salePageHtml, type SalePageInput } from "./sale-page.js";
 import type { LocalRates } from "./local-prices.js";
+import { safeRequestLog } from "./log-safe.js";
 import { localRoutes, type LocalService } from "./local.js";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { CHAINS, FEE_LEVEL, NATIVE, SAME_COIN_CHAINS, TX_EXPLORERS, VERIFIED_TOKENS, confirmationsFor, etaSeconds, isCheckoutChain, isSameToken, settlementAsset, take, BoundedMap, clientKeys, type Bucket, type ChainId, type Token } from "@recievr/core";
+import { CHAINS, FEE_LEVEL, NATIVE, SAME_COIN_CHAINS, VERIFIED_TOKENS, confirmationsFor, etaSeconds, isCheckoutChain, isSameToken, settlementAsset, take, BoundedMap, clientKeys, type Bucket, type ChainId, type Token } from "@recievr/core";
 import type { LivePrices } from "@recievr/chain";
 import { CONSENT_LANGUAGES, EngineError, RECEIPT_CONSENT, REPORT_CATEGORIES, SIMULATED_OUTCOMES, refundedCents, type CheckoutView, type ConsentLanguage, type RecievrEngine, type PayoutService, type ReportCategory, type SandboxSimulator, type Session, type SimulatedOutcome } from "@recievr/engine";
 
@@ -185,7 +186,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   const app = Fastify({
     bodyLimit: 16_384,
     trustProxy: deps.trustProxy ?? false,
-    logger: deps.logger ? { redact: ["req.headers.authorization", 'req.headers["x-checkout-token"]', 'req.headers["x-approval-key"]', 'req.headers["x-admin-token"]'] } : false,
+    logger: deps.logger ? { ...safeRequestLog, redact: ["req.headers.authorization", 'req.headers["x-checkout-token"]', 'req.headers["x-approval-key"]', 'req.headers["x-admin-token"]'] } : false,
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false, allErrors: false } },
     genReqId: () => `req_${Math.random().toString(36).slice(2, 12)}`,
   });
@@ -225,6 +226,14 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         reply.header("access-control-max-age", "600");
       }
       if (req.method === "OPTIONS") return reply.code(origin === deps.checkoutOrigin ? 204 : 403).send();
+    } else if (origin !== undefined && req.url.startsWith("/v1/partner/") && origin === deps.local?.deps.partnerOrigin) {
+      reply.header("access-control-allow-origin", origin);
+      reply.header("vary", "Origin");
+      reply.header("access-control-allow-headers", "content-type, authorization");
+      reply.header("access-control-allow-methods", "GET, POST");
+      reply.header("access-control-max-age", "600");
+      reply.header("cross-origin-resource-policy", "cross-origin");
+      if (req.method === "OPTIONS") return reply.code(204).send();
     } else if (origin !== undefined && req.url.startsWith("/v1/")) {
       // Secret keys belong on servers. A browser call means a leaked key or a forged page.
       return reply.code(403).send({ error: { code: "FORBIDDEN", message: "the merchant API can't be called from a browser; keep secret keys on your server" } });
@@ -253,6 +262,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (isPage(req.url) && (k === "x-frame-options" || (["content-security-policy", "cache-control", "cross-origin-resource-policy"].includes(k) && reply.getHeader(k)))) continue;
       // A payment link's own page sets a policy that allows its inline style and nothing else.
       if ((req.url.startsWith("/l/") || req.url.startsWith("/r/") || req.url.startsWith("/p/") || req.url.startsWith("/i/")) && k === "content-security-policy" && reply.getHeader(k)) continue;
+      if (req.url.startsWith("/v1/partner/") && k === "cross-origin-resource-policy" && reply.getHeader(k)) continue;
       if (req.url.startsWith("/img/") && k === "cache-control" && reply.getHeader(k)) continue;
       reply.header(k, v);
     }
@@ -428,7 +438,6 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
           ...(x.paidAt ? [["Paid", esc(time(x.paidAt))] as [string, string]] : []),
           ...(x.paidWith ? [["With", `${esc(x.paidWith.amount)} ${esc(x.paidWith.symbol)} on ${esc(x.paidWith.chainName)}`] as [string, string]] : []),
         ];
-        const explorer = x.chain && x.txHash ? TX_EXPLORERS[x.chain as keyof typeof TX_EXPLORERS] : undefined;
         return sendPage(
           reply,
           200,
@@ -436,8 +445,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
           (x.testMode ? `<p class="err"><b>Test payment.</b> No real money moved. This proves nothing.</p>` : "") +
             `<h1 style="font-size:28px${ok ? ";color:#1b7f37" : ";color:#a1261b"}">${said[0]}</h1><p style="font-size:32px;font-weight:700;color:#151515;margin:0">${usd(x.amountCents)}</p><p>${esc(said[1])}</p>` +
             `<dl style="margin:0 0 16px">${rows.map(([k, v]) => `<div style="display:flex;justify-content:space-between;gap:16px;padding:10px 0;border-top:1px solid #eee"><dt style="color:#555">${k}</dt><dd style="margin:0;text-align:right;overflow-wrap:anywhere">${v}</dd></div>`).join("")}</dl>` +
-            (explorer && !x.testMode ? `<p><a href="${esc(explorer + (x.txHash as string))}" rel="noopener noreferrer" style="color:#151515">See the transaction</a></p>` : "") +
-            `<p style="font-size:14px;margin:0">Checked just now, ${esc(time(x.checkedAt))}. Trust this page only if your browser's address bar says <b>${esc(host)}</b>. A screenshot proves nothing: open the link yourself.</p>`,
+            // No link to the transaction: it would show the shop's wallet, and everything in it, to whoever holds this page.
+            `<p style="font-size:14px;margin:0">Checked just now, ${esc(time(x.checkedAt))}. Real only at <b>${esc(host)}</b>. Don't trust a screenshot.</p>`,
         );
       } catch (e) {
         const slow = e instanceof EngineError && e.code === "RATE_LIMITED";
@@ -461,8 +470,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
             x.months.map((r, i) => `<tr><td style="padding:8px 0;border-top:1px solid #eee">${name(r.month)}${i ? "" : " so far"}</td>${td(String(r.payments))}${td(usd(r.receivedCents))}${td(usd(r.refundedCents))}</tr>`).join("") +
             `</tbody></table>` +
             (x.payments ? `<p style="font-size:14px">Paid from <b>${x.payers === 1 ? "one wallet" : `${x.payers} different wallets`}</b>.${x.payers === 1 ? "" : ` The largest paid ${(x.topPayerBps / 100).toFixed(0)}% of the total.`}</p>` : "") +
-            `<p style="font-size:14px">Before Recievr's fee. Covers payments through Recievr only, and doesn't show who paid or why. If one wallet paid most of it, ask why.</p>` +
-            `<p style="font-size:14px;margin:0">Added up just now. Trust this page only if your browser's address bar says <b>${esc(host)}</b>. The link ends on ${esc(x.expiresAt.toISOString().slice(0, 10))}.</p>`,
+            `<p style="font-size:14px">Recievr payments only, before fees. If one wallet paid most of it, ask why.</p>` +
+            `<p style="font-size:14px;margin:0">Added up just now. Real only at <b>${esc(host)}</b>. Ends on ${esc(x.expiresAt.toISOString().slice(0, 10))}.</p>`,
         );
       } catch (e) {
         const code = e instanceof EngineError ? e.code : "";

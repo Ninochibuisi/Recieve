@@ -1161,7 +1161,7 @@ export class RecievrEngine {
     let made: Refund | null = null;
     await this.mutate(s0.id, (s) => {
       if (s.state !== "settled") throw new EngineError("INVALID_REQUEST", "only a paid payment can be refunded");
-      const left = s.amountCents - refundedCents(s, true);
+      const left = refundableCents(s);
       if (!Number.isSafeInteger(input.amountCents) || input.amountCents < 1 || input.amountCents > left) throw new EngineError("INVALID_REQUEST", `refund from $0.01 up to the $${(left / 100).toFixed(2)} not yet refunded`);
       const tok = s.settlementToken;
       // No address: the customer is asked for it through a refund link, so nobody types it for them.
@@ -2035,7 +2035,9 @@ export class RecievrEngine {
     const m = s && want.length > 0 && want.length === given.length && timingSafeEqual(want, given) ? await this.store.getMerchant(s.merchantId) : null;
     if (!s || !m) throw new EngineError("NOT_FOUND", "no such payment");
     const r = this.receiptMail("", s, m);
-    const back = (s.refunds ?? []).filter((x) => x.status === "confirmed").reduce((a, x) => a + x.amountCents, 0);
+    // Returning what was overpaid isn't a refund of the order.
+    const extra = Math.max(0, (s.receivedCents ?? 0) - s.amountCents);
+    const back = Math.max(0, (s.refunds ?? []).filter((x) => x.status === "confirmed").reduce((a, x) => a + x.amountCents, 0) - extra);
     // "failed" is a payout to the business that needs a person: the customer's own payment was still confirmed.
     const paid = DONE_STATES.has(s.state) || (s.state === "failed" && s.history.some((h) => DONE_STATES.has(h.state)));
     const state = s.state === "refunded" || (paid && back >= s.amountCents) ? "refunded" : s.state === "held" ? "checking" : !paid ? "not_paid" : back > 0 ? "part_refunded" : "paid";
@@ -2093,6 +2095,32 @@ export class RecievrEngine {
   }
 
   /** Where to send what was bought: only once the payment is confirmed. */
+  /**
+   * Deletes buyers' delivery details DELIVERY_DAYS after they paid. Settled payments are read in the order they
+   * finished, from where the last run stopped, so each is looked at about once.
+   */
+  async forgetDeliveries(batch = 200): Promise<number> {
+    const due = this.ports.clock.now().getTime() - DELIVERY_DAYS * 86_400_000;
+    let gone = 0;
+    const at = await this.store.getCursor("forget:deliveries");
+    let after = at === null ? null : { at, id: "" };
+    for (;;) {
+      const page = await this.store.settledSince(after, batch);
+      for (const id of page.ids) {
+        const s = (await this.store.getSession(id))?.value;
+        if (!s) continue;
+        const paid = s.history.filter((h) => h.event === "payment_confirmed").at(-1)?.at ?? s.createdAt;
+        if (paid.getTime() > due) return gone;
+        if (!s.delivery) continue;
+        await this.mutate(id, (x) => void delete x.delivery);
+        gone++;
+      }
+      if (!page.next || page.ids.length < batch) return gone;
+      await this.store.setCursor("forget:deliveries", page.next.at);
+      after = page.next;
+    }
+  }
+
   deliveryOf(s: Session): Delivery | null {
     return s.delivery && s.history.some((h) => DONE_STATES.has(h.state)) ? s.delivery : null;
   }
@@ -3993,6 +4021,11 @@ function countedAmount(s: Session, q: SessionQuote, r: DepositEvaluation): bigin
 }
 
 /** Cents refunded so far; with `waiting`, refunds not yet sent count too. */
+/** What can still go back: everything the customer really paid, so an overpayment can be returned too. */
+export const refundableCents = (s: Pick<Session, "refunds" | "amountCents" | "receivedCents">): number => Math.max(s.amountCents, s.receivedCents ?? 0) - refundedCents(s, true);
+/** How long a buyer's delivery details are kept after they paid. */
+export const DELIVERY_DAYS = 90;
+
 export function refundedCents(s: Pick<Session, "refunds">, waiting: boolean): number {
   return (s.refunds ?? []).filter((r) => r.status === "confirmed" || (waiting && (r.status === "waiting" || r.status === "asking"))).reduce((a, r) => a + r.amountCents, 0);
 }

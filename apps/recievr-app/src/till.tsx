@@ -15,12 +15,12 @@ const errText = (e: unknown, fallback: string) => (cancelled(e) ? null : e insta
 const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "00", "0", "back"] as const;
 
 const WORDS: Record<TillStatus["state"], { title: string; text: string; tone: string }> = {
-  waiting: { title: "Scan to pay", text: "Open the camera on your phone and point it at the code. Any wallet works.", tone: "" },
-  confirming: { title: "Payment on its way", text: "We've seen it. The network is confirming it now; this usually takes under a minute.", tone: "wait" },
-  paid: { title: "Paid", text: "The payment is confirmed. Thank you!", tone: "ok" },
-  short: { title: "Not quite enough", text: "Less than the full amount arrived. The customer can send the rest to the same code.", tone: "warn" },
+  waiting: { title: "Scan to pay", text: "Point your camera at the code.", tone: "" },
+  confirming: { title: "Payment on its way", text: "Confirming. Usually under a minute.", tone: "wait" },
+  paid: { title: "Paid", text: "Thank you!", tone: "ok" },
+  short: { title: "Not quite enough", text: "Not the full amount. Scan again to send the rest.", tone: "warn" },
   expired: { title: "This code has run out", text: "Nothing arrived in time. Start the sale again.", tone: "warn" },
-  review: { title: "Paid, being checked", text: "The money arrived and our team is checking it. You'll see it in Payments once it's cleared.", tone: "wait" },
+  review: { title: "Paid, being checked", text: "It arrived and is being checked.", tone: "wait" },
 };
 
 export function Till({ org, project }: { org: string; project: Project }) {
@@ -149,7 +149,7 @@ export function Till({ org, project }: { org: string; project: Project }) {
       <Button kind="ink" className="till-charge" busy={busy} disabled={cents < 100} onClick={() => void charge()}>
         Charge {usd(cents)}
       </Button>
-      <p className="muted small">Customers pay with crypto from any wallet or exchange. The money goes to this project's payout address like any other payment.</p>
+      <p className="muted small">Any wallet or exchange works.</p>
     </div>
   );
 }

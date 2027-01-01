@@ -48,7 +48,7 @@ export function PayerDetails({ api, onDone }: { api: CheckoutApi; onDone: () => 
       }}
     >
       <h2 className="card-label">{t("Before you pay")}</h2>
-      <p className="payer-note">{t("For payments of $1,000 or more we ask who is paying. It stays with the payment record and is never shown to anyone else.")}</p>
+      <p className="payer-note">{t("Needed from $1,000. Kept private.")}</p>
       <label className="field">
         <span className="field-label">{t("Full name")}</span>
         <input className="field-input" autoComplete="name" maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />

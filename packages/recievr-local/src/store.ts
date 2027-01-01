@@ -60,6 +60,7 @@ export interface LocalStore {
   changePartner(id: string, change: (p: Partner) => Partner): Promise<Partner | null>;
   partner(id: string): Promise<Partner | null>;
   partnersIn(country: string): Promise<Partner[]>;
+  allPartners(): Promise<Partner[]>;
   /** Refused (false) when this checkout or this customer already has an open order. */
   addOrder(o: LocalOrder): Promise<boolean>;
   /** Changes an order as it stands, with nothing in between. Return null to leave it alone. */
@@ -123,6 +124,9 @@ export class MemoryLocalStore implements LocalStore {
   async partner(id: string) {
     const t = this.partners.get(id);
     return t ? decode<Partner>(t) : null;
+  }
+  async allPartners() {
+    return [...this.partners.values()].map((x) => decode<Partner>(x));
   }
   async partnersIn(country: string) {
     return [...this.partners.values()].map((x) => decode<Partner>(x)).filter((p) => p.country === country);
@@ -252,6 +256,9 @@ export class SqlLocalStore implements LocalStore {
   async partner(id: string) {
     const r = (await this.db.query<Row>(`select id, data::text as data from recievr_local_partners where id = $1`, [id])).rows[0];
     return r ? this.p(r) : null;
+  }
+  async allPartners() {
+    return (await this.db.query<Row>(`select id, data::text as data from recievr_local_partners order by id`)).rows.map(this.p);
   }
   async partnersIn(country: string) {
     return (await this.db.query<Row>(`select id, data::text as data from recievr_local_partners where country = $1`, [country])).rows.map(this.p);

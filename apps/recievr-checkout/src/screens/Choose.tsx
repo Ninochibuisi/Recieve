@@ -324,7 +324,7 @@ function NetworkStep({
           <CloseIcon />
         </button>
       </div>
-      <p className="net-note"><T k="Pick the network your wallet or exchange sends {symbol} on. They must match, or the payment can't be recovered." v={{ symbol: asset.symbol }} /></p>
+      <p className="net-note"><T k="Must match the network you send {symbol} on." v={{ symbol: asset.symbol }} /></p>
       <ul className="net-list">
         {rows.map(({ o, n }, i) => (
           <li key={o.id}>

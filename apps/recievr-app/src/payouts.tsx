@@ -76,7 +76,7 @@ export function Payouts({ org }: { org: OrgRef }) {
     <section className="stack">
       <div>
         <h1 className="h1">Payouts</h1>
-        <p className="muted">Paid checkouts go straight to each project's payout wallet. Here is what reached it, month by month, and anything held for payouts you send yourself.</p>
+        <p className="muted">Your money goes straight to your wallet.</p>
       </div>
       <Problem error={error} />
       {!rows && !error ? <div className="panel skeleton" aria-busy="true" /> : null}
@@ -145,13 +145,13 @@ export function Payouts({ org }: { org: OrgRef }) {
                 </tbody>
               </table>
             )}
-            <p className="muted small">Refunds are sent from your own wallet, so "To your wallet" is before refunds. Months start and end at midnight UTC.</p>
+            <p className="muted small">Before refunds. Months are in UTC.</p>
           </div>
 
           <div className="panel stack">
             <h2 className="h2">Held for payouts</h2>
             {!held.length ? (
-              <p className="empty-line">Nothing held. Payments go straight to your payout wallets.</p>
+              <p className="empty-line">Nothing held.</p>
             ) : (
               <ul className="rows">
                 {held.map((b) => (

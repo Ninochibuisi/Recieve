@@ -186,7 +186,7 @@ export function PaymentLinks({ org, project, canMake }: { org: string; project: 
           ))}
         </ul>
       ) : !making ? (
-        <p className="muted small">No links yet. Make one to take a payment without any code: share it in a message, on social media or on a printed QR code.</p>
+        <p className="muted small">No links yet.</p>
       ) : null}
       {asking ? (
         <AskNext
@@ -218,7 +218,7 @@ export function PaymentLinks({ org, project, canMake }: { org: string; project: 
         <Dialog title={qr.label} onClose={() => setQr(null)}>
           <div className="stack qr-sheet">
             <Qr text={qr.url} label={`Code to scan to pay for ${qr.label}`} size={240} />
-            <p className="muted small">Customers scan this with their phone camera to open the payment. Print it, or show it on a screen.</p>
+            <p className="muted small">Print it or show it on a screen.</p>
             <p className="mono small">{qr.url}</p>
           </div>
         </Dialog>
@@ -232,13 +232,13 @@ const emptyPage: SalePage = { photos: [], delivery: true };
 function PageFields({ org, project, page, onChange }: { org: string; project: Project; page: SalePage; onChange: (p: SalePage) => void }) {
   return (
     <>
-      <Pictures org={org} project={project.id} label="Photos" hint="Up to 4. The first one is what people see when you share the link." ids={page.photos} max={4} side={1200} onChange={(photos) => onChange({ ...page, photos })} />
-      <Field label="Description" hint="Size, colour, condition, delivery time: what a buyer would ask you.">{(id, d) => <textarea id={id} aria-describedby={d} className="input area" maxLength={2000} value={page.description ?? ""} onChange={(e) => onChange({ ...page, description: e.target.value })} />}</Field>
+      <Pictures org={org} project={project.id} label="Photos" hint="Up to 4. The first shows when you share." ids={page.photos} max={4} side={1200} onChange={(photos) => onChange({ ...page, photos })} />
+      <Field label="Description" hint="Size, colour, condition, delivery time.">{(id, d) => <textarea id={id} aria-describedby={d} className="input area" maxLength={2000} value={page.description ?? ""} onChange={(e) => onChange({ ...page, description: e.target.value })} />}</Field>
       <label className="opt-in-row">
         <input type="checkbox" checked={!!page.delivery} onChange={(e) => onChange({ ...page, delivery: e.target.checked })} />
         <span className="opt-in-text">
           <span className="opt-in-title">Ask where to deliver</span>
-          <span className="opt-in-hint">Name, phone or email, and address. You see them on the payment once it's paid.</span>
+          <span className="opt-in-hint">Shown to you once they've paid. Deleted after 90 days.</span>
         </span>
       </label>
     </>
@@ -274,7 +274,7 @@ function EditPage({ org, project, link, onClose, onSaved }: { org: string; proje
           void save();
         }}
       >
-        <p className="muted small">The name and price stay the same, because someone may have the page open. To change them, make a new page and turn this one off.</p>
+        <p className="muted small">To change the name or price, make a new page.</p>
         <PageFields org={org} project={project} page={page} onChange={(p) => (setError(null), setPage(p))} />
         <Problem error={error} />
         <Button kind="ink" type="submit" busy={busy}>
@@ -320,7 +320,7 @@ function AskNext({ org, project, link, onClose, onAsked }: { org: string; projec
           {usd(part.amountCents)} for {link.label}. The customer pays it on the same link as before.
         </p>
         <Field label="Email it to" hint="Leave empty to share the link yourself.">{(id, d) => <input id={id} aria-describedby={d} className="input" type="email" autoComplete="off" maxLength={254} value={sendTo} onChange={(e) => setSendTo(e.target.value)} />}</Field>
-        {sendTo.trim() ? <Field label="Due by" hint={link.bill?.ended === "customer" ? "Optional. This customer stopped reminders, so we won't send any." : "Optional. We remind them around this date and stop as soon as it's paid."}>{(id, d) => <input id={id} aria-describedby={d} className="input" type="date" value={due} onChange={(e) => setDue(e.target.value)} />}</Field> : null}
+        {sendTo.trim() ? <Field label="Due by" hint={link.bill?.ended === "customer" ? "Optional. This customer stopped reminders, so we won't send any." : "Optional. We send reminders until it's paid."}>{(id, d) => <input id={id} aria-describedby={d} className="input" type="date" value={due} onChange={(e) => setDue(e.target.value)} />}</Field> : null}
         <Problem error={error} />
         <Button kind="ink" type="submit" busy={busy}>
           Ask for {usd(part.amountCents)}
@@ -452,7 +452,7 @@ function LinkForm({ org, project, onCancel, onMade }: { org: string; project: Pr
           Invoice
         </button>
       </div>
-      <p className="muted small">{once ? "Paid once, by one customer. Send it by email from here, or share its link." : "Share anywhere. Every visitor pays separately."}</p>
+      <p className="muted small">{once ? "Paid once, by one customer." : "Anyone can pay, any number of times."}</p>
       <Field label={once ? "What it's for" : "What they're paying for"}>{(id, d) => <input id={id} aria-describedby={d} className="input" required maxLength={120} value={label} onChange={(e) => setLabel(e.target.value)} />}</Field>
 
       {once ? (
@@ -460,7 +460,7 @@ function LinkForm({ org, project, onCancel, onMade }: { org: string; project: Pr
           <input type="checkbox" checked={itemised} onChange={(e) => setItemised(e.target.checked)} />
           <span className="opt-in-text">
             <span className="opt-in-title">List what's on the invoice</span>
-            <span className="opt-in-hint">Lines with a quantity and price. The total adds up for you.</span>
+            <span className="opt-in-hint">Quantity and price for each line.</span>
           </span>
         </label>
       ) : (
@@ -468,7 +468,7 @@ function LinkForm({ org, project, onCancel, onMade }: { org: string; project: Pr
           <input type="checkbox" checked={choose} onChange={(e) => setChoose(e.target.checked)} />
           <span className="opt-in-text">
             <span className="opt-in-title">Customer chooses the amount</span>
-            <span className="opt-in-hint">For donations, tips and top-ups. You set the lowest and highest.</span>
+            <span className="opt-in-hint">For donations and tips.</span>
           </span>
         </label>
       )}
@@ -514,7 +514,7 @@ function LinkForm({ org, project, onCancel, onMade }: { org: string; project: Pr
           <input type="checkbox" checked={selling} onChange={(e) => setSelling(e.target.checked)} />
           <span className="opt-in-text">
             <span className="opt-in-title">Make it a sale page</span>
-            <span className="opt-in-hint">Photos, a description and your logo, before the payment. Good for selling one thing without a shop website.</span>
+            <span className="opt-in-hint">Photos and a description.</span>
           </span>
         </label>
       ) : null}
@@ -525,7 +525,7 @@ function LinkForm({ org, project, onCancel, onMade }: { org: string; project: Pr
           <input type="checkbox" checked={split} onChange={(e) => setSplit(e.target.checked)} />
           <span className="opt-in-text">
             <span className="opt-in-title">Take it in parts</span>
-            <span className="opt-in-hint">A deposit now, the rest later. You ask for each part when it's time, once the one before is paid.</span>
+            <span className="opt-in-hint">A deposit now, the rest later.</span>
           </span>
         </label>
       ) : null}
@@ -556,11 +556,11 @@ function LinkForm({ org, project, onCancel, onMade }: { org: string; project: Pr
 
       <div className="row">
         {once ? <Field label="Invoice number" hint="Optional. Comes back with the payment.">{(id, d) => <input id={id} aria-describedby={d} className="input" maxLength={100} value={reference} onChange={(e) => setReference(e.target.value)} />}</Field> : null}
-        {once && split ? null : <Field label="Ends on" hint="Optional. After this day it no longer opens.">{(id, d) => <input id={id} aria-describedby={d} className="input" type="date" value={ends} onChange={(e) => setEnds(e.target.value)} />}</Field>}
-        {!once ? <Field label="Stop after this many payments" hint="Optional. For limited stock or tickets.">{(id, d) => <input id={id} aria-describedby={d} className="input" inputMode="numeric" value={limit} onChange={(e) => setLimit(e.target.value)} />}</Field> : null}
+        {once && split ? null : <Field label="Ends on" hint="Optional.">{(id, d) => <input id={id} aria-describedby={d} className="input" type="date" value={ends} onChange={(e) => setEnds(e.target.value)} />}</Field>}
+        {!once ? <Field label="Stop after this many payments" hint="Optional. For limited stock.">{(id, d) => <input id={id} aria-describedby={d} className="input" inputMode="numeric" value={limit} onChange={(e) => setLimit(e.target.value)} />}</Field> : null}
       </div>
-      {once ? <Field label="Email it to" hint="Optional. We send the link from Recievr, with your business name and website.">{(id, d) => <input id={id} aria-describedby={d} className="input" type="email" autoComplete="off" maxLength={254} value={sendTo} onChange={(e) => setSendTo(e.target.value)} />}</Field> : null}
-      {once && sendTo.trim() ? <Field label="Due by" hint="Optional. We remind them 3 days before, on the day, then 3, 7 and 14 days after, and stop as soon as it's paid.">{(id, d) => <input id={id} aria-describedby={d} className="input" type="date" value={due} onChange={(e) => setDue(e.target.value)} />}</Field> : null}
+      {once ? <Field label="Email it to" hint="Optional.">{(id, d) => <input id={id} aria-describedby={d} className="input" type="email" autoComplete="off" maxLength={254} value={sendTo} onChange={(e) => setSendTo(e.target.value)} />}</Field> : null}
+      {once && sendTo.trim() ? <Field label="Due by" hint="Optional. We send reminders until it's paid.">{(id, d) => <input id={id} aria-describedby={d} className="input" type="date" value={due} onChange={(e) => setDue(e.target.value)} />}</Field> : null}
 
       <Problem error={error} />
       <div className="row">

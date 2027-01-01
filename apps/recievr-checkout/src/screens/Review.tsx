@@ -145,7 +145,7 @@ export function Review({
             {quote.uri && onPhone ? (
               <div className="open-wallet">
                 <a className="btn btn-black btn-lg btn-block" href={quote.uri}>{t("Open my wallet app")}</a>
-                <p className="hint">{t("Nothing opened? Copy the details below into your wallet or exchange.")}</p>
+                <p className="hint">{t("Nothing opened? Copy the details below.")}</p>
               </div>
             ) : null}
             <div className="qr-wrap">
@@ -173,10 +173,10 @@ export function Review({
                   {exact} <span className="unit">{quote.option.symbol}</span>
                 </>
               }
-              footer={<p className="hint">{t("From an exchange? Add its withdrawal fee on top so the full amount arrives.")}</p>}
+              footer={<p className="hint">{t("From an exchange? Add its fee on top.")}</p>}
             />
             {addressLeft !== null && (
-              <p className="single-use"><T k="{lock} For this payment only. Expires in {time}, then it can't be used again." v={{ lock: <LockIcon />, time: <b className="num">{mmss(addressLeft)}</b> }} /></p>
+              <p className="single-use"><T k="{lock} For this payment only. Ends in {time}." v={{ lock: <LockIcon />, time: <b className="num">{mmss(addressLeft)}</b> }} /></p>
             )}
             <p className="caution small"><T k="Send only {symbol} on {chainName}. Anything else can't be recovered." v={{ symbol: <b>{quote.option.symbol}</b>, chainName: <b>{quote.option.chainName}</b> }} /></p>
           </div>
