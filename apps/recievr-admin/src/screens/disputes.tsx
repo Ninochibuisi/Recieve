@@ -31,7 +31,7 @@ export function Disputes() {
           <p className="muted">The dollars stay locked until someone decides.</p>
         </div>
       </header>
-      {!data.length ? <Empty title="Nothing to settle">Payments that don't match, or that a partner hasn't confirmed, land here.</Empty> : null}
+      {!data.length ? <Empty title="Nothing to settle">Nothing to settle.</Empty> : null}
       {data.map((d) => (
         <Case key={d.id} d={d} onDecide={() => setDeciding(d)} />
       ))}

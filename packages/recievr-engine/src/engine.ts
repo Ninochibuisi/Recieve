@@ -2248,6 +2248,20 @@ export class RecievrEngine {
   }
 
   /**
+   * Someone is back at a link they already used in this browser: where that payment is, so they don't pay twice without
+   * meaning to. Nothing for a payment that ran out or was sent back.
+   */
+  async linkAgain(linkId: string, clientToken: string): Promise<{ state: "open" | "short" | "paying" | "paid"; amountCents: number; checkout_url: string } | null> {
+    const id = await this.sessionIdByToken(clientToken).catch(() => null);
+    const s = id ? (await this.store.getSession(id))?.value : undefined;
+    if (!s || s.linkId !== linkId) return null;
+    const live = s.expiresAt > this.ports.clock.now();
+    const state = PAID_STATES.has(s.state) ? "paid" : s.state === "confirming" ? "paying" : s.state === "underpaid" ? "short" : s.state !== "expired" && live ? "open" : null;
+    if (!state || refundedCents(s, false) >= s.amountCents) return null;
+    return { state, amountCents: s.amountCents, checkout_url: this.sessionReply(s, clientToken).checkout_url };
+  }
+
+  /**
    * A sale at the till: a checkout for this amount, shown as a code on the shop's screen. Started by a signed-in
    * team member (the dashboard checks their role), so no key is ever in the shop's browser.
    */

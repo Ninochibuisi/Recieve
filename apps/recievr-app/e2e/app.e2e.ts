@@ -108,7 +108,7 @@ try {
   page.on("console", (m) => {
     if (m.type() !== "error" || /status of (40[13]|428)/.test(m.text())) return;
     if (/status of 400/.test(m.text()) && expected400 > 0) return void expected400--;
-    problems.push(`console: ${m.text()}`);
+    problems.push(`console: ${m.text()} ${m.location().url}`);
   });
   page.on("pageerror", (e) => problems.push(`page: ${e.message}`));
   page.on("dialog", (d) => void d.accept());
@@ -225,7 +225,7 @@ try {
     await page.locator(".list-row").first().click();
     const row = page.locator("tbody tr").filter({ hasText: "order-1001" });
     await row.waitFor();
-    assert.match(await row.innerText(), /\$49\.00[\s\S]*Waiting for the customer/);
+    assert.match(await row.innerText(), /\$49\.00[\s\S]*Waiting/);
     await shot(page, "8c-project-payments");
     // checkout settings: networks, how long it stays open, colour
     await page.locator(".subtabs").getByRole("link", { name: "Settings" }).click();
@@ -455,7 +455,7 @@ try {
     await page.getByRole("button", { name: "Add a Bitcoin address" }).click();
     await page.getByLabel("Your Bitcoin address").fill("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");
     await page.getByRole("button", { name: "Save address" }).click();
-    await page.getByText(/New addresses wait 24 hours before they're used/).waitFor();
+    await page.getByText(/New addresses wait 24 hours/).waitFor();
     await page.locator("[data-testid=coin-payout]").getByText("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4").waitFor();
     await shot(page, "8e7-bitcoin-payout");
     await page.setViewportSize({ width: 320, height: 800 });
@@ -656,7 +656,14 @@ try {
     await p.goto(`${ORIGIN}/`);
     await p.getByRole("heading", { name: "Home" }).waitFor();
     await noSideScroll(p, "dashboard");
+    // Every amount on one line, whole.
+    for (const box of await p.locator(".table td.num:visible").all()) {
+      const b = await box.boundingBox();
+      assert.ok(b && b.height < 30, `an amount wraps: ${await box.innerText()}`);
+    }
     await shot(p, "14-phone-dashboard");
+    await p.locator(".tabbar").getByRole("button", { name: "More" }).click();
+    await shot(p, "15-phone-more");
     await phone.close();
   });
 
@@ -705,7 +712,7 @@ try {
     // no account limits: nothing to count down, nothing to ask for, and the details are optional
     assert.equal(await page.getByText("Raise your limits").count(), 0);
     await side("Business");
-    await page.getByText(/with no account limits/).waitFor();
+    await page.getByText("You can take live payments now.").waitFor();
     await page.getByRole("heading", { name: "Your business details" }).waitFor();
     assert.equal(await page.getByRole("heading", { name: "Limits" }).count(), 0, "no limits panel");
     assert.equal(await page.getByRole("button", { name: "Ask for higher limits" }).count(), 0);

@@ -170,7 +170,7 @@ export const whenCodeNeeded = (fn: typeof askCode) => (askCode = fn);
 let testing = false;
 export const setTesting = (on: boolean) => (testing = on);
 export const isTesting = () => testing;
-const TEST_ROUTE = /^\/(me|options|orgs\/[^/]+\/projects)(\/|$)/;
+const TEST_ROUTE = /^\/(me|options|orgs\/[^/]+\/(projects|pulse))(\/|$)/;
 
 let onSignedOut: () => void = () => {};
 export const whenSignedOut = (fn: () => void) => (onSignedOut = fn);

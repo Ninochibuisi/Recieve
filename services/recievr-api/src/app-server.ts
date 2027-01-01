@@ -71,7 +71,7 @@ export type LinkRequest = { at: number; email: string; live: string; orgName: st
 export const linkSignature = (secret: string, m: LinkRequest) =>
   createHmac("sha256", secret).update(`recievr link v2\n${m.at}\n${m.email}\n${m.live}\n${m.orgName}\n${m.method}\n${m.path}\n${JSON.stringify(m.body ?? null)}`).digest("hex");
 /** What test mode reaches: who you are there, the options, and an organisation's projects. Never team, security or business details. */
-const TEST_PATHS = /^(me|options|orgs\/org_[a-f0-9]{18}\/projects(\/[A-Za-z0-9_-]{1,64}(\/[a-z-]{1,30}(\/([a-z-]{1,30}|plinkt_[A-Za-z0-9_-]{6,64}\/(active|stop-reminders|next-part|page)|sess_[A-Za-z0-9_-]{6,64}(\/proof)?|inct_[A-Za-z0-9_-]{6,64}\/off|imgt_[A-Za-z0-9_-]{6,64}))?)?)?)$/;
+const TEST_PATHS = /^(me|options|orgs\/org_[a-f0-9]{18}\/pulse|orgs\/org_[a-f0-9]{18}\/projects(\/[A-Za-z0-9_-]{1,64}(\/[a-z-]{1,30}(\/([a-z-]{1,30}|plinkt_[A-Za-z0-9_-]{6,64}\/(active|stop-reminders|next-part|page)|sess_[A-Za-z0-9_-]{6,64}(\/proof)?|inct_[A-Za-z0-9_-]{6,64}\/off|imgt_[A-Za-z0-9_-]{6,64}))?)?)?)$/;
 /** A picture sent as text is about a third larger, plus the words around it. */
 const PICTURE_BODY = 420_000;
 

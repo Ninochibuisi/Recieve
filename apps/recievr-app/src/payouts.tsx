@@ -178,14 +178,14 @@ export function Payouts({ org }: { org: OrgRef }) {
           {payouts.length ? (
             <div className="panel stack">
               <h2 className="h2">Payouts sent</h2>
-              <table className="table">
+              <table className="table lean">
                 <thead>
                   <tr>
                     <th scope="col">Reference</th>
-                    <th scope="col">Project</th>
                     <th scope="col" className="num">
                       Amount
                     </th>
+                    <th scope="col">Project</th>
                     <th scope="col">Status</th>
                     <th scope="col">When</th>
                   </tr>
@@ -194,8 +194,8 @@ export function Payouts({ org }: { org: OrgRef }) {
                   {payouts.map((p) => (
                     <tr key={p.id}>
                       <td className="mono break">{p.reference}</td>
-                      <td className="muted">{p.project.name}</td>
                       <td className="num">{p.amountCents === null ? p.symbol : usd(p.amountCents)}</td>
+                      <td className="muted extra">{p.project.name}</td>
                       <td>
                         <StateTag map={PAYOUT_STATE} state={p.status} />
                       </td>

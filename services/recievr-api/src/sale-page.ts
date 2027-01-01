@@ -17,6 +17,8 @@ export type SalePageInput = {
   testMode: boolean;
   given?: Partial<Delivery> & { amount?: string };
   problem?: string;
+  /** A payment this browser already started here. */
+  earlier?: { words: string; link: string; url: string; paid: boolean };
 };
 
 const esc = (x: string) => x.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -34,7 +36,7 @@ const CSS = `*{box-sizing:border-box}body{font:16px/1.5 system-ui,sans-serif;mar
 .photos{display:flex;gap:8px;overflow-x:auto;scroll-snap-type:x mandatory;border-radius:20px;background:#ebe9e4}.photos:focus-visible{outline:3px solid #151515;outline-offset:2px}.photos img{display:block;flex:0 0 100%;width:100%;aspect-ratio:1;object-fit:contain;scroll-snap-align:center}.photos.many img{flex-basis:88%;width:88%}
 .card{background:#fff;border-radius:20px;padding:20px;box-shadow:0 1px 3px #0001;min-width:0}h1{font-size:24px;line-height:1.25;margin:0;overflow-wrap:anywhere}.price{font-size:28px;font-weight:600;margin:4px 0 0;font-variant-numeric:tabular-nums}.small{font-size:14px;color:#5c5c5c;margin:4px 0 0}.about{white-space:pre-line;overflow-wrap:anywhere;margin:16px 0 0;color:#333}
 form{margin-top:20px;display:grid;gap:14px}label{display:block;font-weight:600;margin-bottom:6px}input,textarea{width:100%;font:inherit;padding:12px;border:1px solid #8c8c8c;border-radius:12px;background:#fff;color:inherit}textarea{min-height:92px;resize:vertical}input:focus,textarea:focus{outline:3px solid #15151533;border-color:#151515}
-button{width:100%;font:inherit;font-weight:600;padding:14px;border:0;border-radius:999px;background:var(--b);color:#fff;cursor:pointer}button:focus-visible{outline:3px solid #151515;outline-offset:3px}.err{color:#a1261b;margin:0}.test{background:#fff3da;color:#6b4300;border-radius:12px;padding:10px 14px;margin:0;font-size:14px}.links{display:flex;flex-wrap:wrap;gap:8px 16px;margin-top:12px;font-size:14px}a{color:inherit}footer{font-size:14px;color:#5c5c5c;text-align:center;padding:4px 0 16px}
+button{width:100%;font:inherit;font-weight:600;padding:14px;border:0;border-radius:999px;background:var(--b);color:#fff;cursor:pointer}button:focus-visible{outline:3px solid #151515;outline-offset:3px}.err{color:#a1261b;margin:0}.test{background:#fff3da;color:#6b4300;border-radius:12px;padding:10px 14px;margin:0;font-size:14px}.was{background:#e6f4ea;color:#14532d;border-radius:12px;padding:12px 14px;margin:16px 0 0;display:flex;flex-wrap:wrap;gap:4px 12px;justify-content:space-between}.was a{font-weight:600}.links{display:flex;flex-wrap:wrap;gap:8px 16px;margin-top:12px;font-size:14px}a{color:inherit}footer{font-size:14px;color:#5c5c5c;text-align:center;padding:4px 0 16px}
 @media(min-width:760px){main{grid-template-columns:1.1fr 1fr;align-items:start;padding:32px 24px}.wide{grid-column:1/-1}.solo{grid-column:1/-1;max-width:520px;margin:0 auto;width:100%}}`;
 
 export function salePageHtml(x: SalePageInput): string {
@@ -58,6 +60,7 @@ export function salePageHtml(x: SalePageInput): string {
     `<section class="card${photos ? "" : " solo"}"><h1>${esc(x.label)}</h1><p class="price">${esc(x.price)}</p>` +
     (x.feeAdded ? `<p class="small">A service fee is added at checkout.</p>` : "") +
     (page.description ? `<p class="about">${esc(page.description)}</p>` : "") +
+    (x.earlier ? `<p class="was" role="status"><span>${esc(x.earlier.words)}</span><a href="${esc(x.earlier.url)}">${esc(x.earlier.link)}</a></p>` : "") +
     `<form method="post" action="/l/${esc(x.id)}/buy">` +
     (x.custom ? field("amount", `Amount in dollars, ${esc(x.custom.from)} to ${esc(x.custom.to)}`, `inputmode="decimal" autocomplete="off" required maxlength="20"`) : "") +
     (page.delivery
@@ -67,7 +70,7 @@ export function salePageHtml(x: SalePageInput): string {
         `<p class="small">Only ${esc(x.merchantName)} sees this, once you've paid. Deleted after 90 days.</p>`
       : "") +
     (x.problem ? `<p class="err" role="alert">${esc(x.problem)}</p>` : "") +
-    `<button type="submit">${x.custom ? "Continue to payment" : `Pay ${esc(x.price)}`}</button></form>` +
+    `<button type="submit">${x.earlier?.paid ? "Buy another" : x.custom ? "Continue to payment" : `Pay ${esc(x.price)}`}</button></form>` +
     (profile.about || social.length ? `<div class="about"><b>About ${esc(x.merchantName)}</b>${profile.about ? `<br>${esc(profile.about)}` : ""}${social.length ? `<div class="links">${social.join("")}</div>` : ""}</div>` : "") +
     `</section><footer class="wide">Payments by Recievr. Sold by ${esc(x.merchantName)}.</footer></main></body></html>`
   );

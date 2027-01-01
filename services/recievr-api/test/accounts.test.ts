@@ -1620,6 +1620,30 @@ test("a sale page: photos, the shop's look and the price to anyone; the buyer's 
     assert.ok(!pulse.body.includes("Marina"));
   }
 
+  // Back at the page after paying: told so, with the way to the receipt. A stranger's browser, or a token from another
+  // link, is told nothing.
+  const cookie = String(go.headers["set-cookie"]);
+  assert.match(cookie, new RegExp(`Path=/l/${link.id}; Max-Age=86400; HttpOnly; SameSite=Lax; Secure$`));
+  const back = async (c: string) => (await t.h.app.inject({ url: `/l/${link.id}`, headers: { cookie: c } })).body;
+  const mine = await back(cookie.split(";")[0] as string);
+  assert.match(mine, /You&#39;ve paid for this\./);
+  assert.ok(mine.includes(token) && mine.includes("Buy another") && !mine.includes("Marina"));
+  for (const c of ["", `recievr_last=cs_${"A".repeat(43)}`, `recievr_last="><script>`]) assert.ok(!(await back(c)).includes("Buy another"));
+  const other = (await t.post(`${base}/links`, { label: "Gift card", amountCents: 2000 }, owner.cookie)).json().link as { id: string };
+  const open = (c = "", q = "") => t.h.app.inject({ url: `/l/${other.id}${q}`, headers: c ? { cookie: c } : {} });
+  const one = await open(cookie.split(";")[0]);
+  assert.equal(one.statusCode, 303);
+  assert.ok(!String(one.headers.location).includes(token), "another link's payment isn't this one's");
+  const held = String(one.headers["set-cookie"]).split(";")[0] as string;
+  assert.equal((await open(held)).headers.location, one.headers.location, "opened twice before paying: one payment, not two");
+  const two = (await t.h.engine.recentSessions(p.project.id, 1))[0]!;
+  const now2 = (await t.h.store.getSession(two.id))!;
+  await t.h.store.saveSession({ ...now2.value, state: "paid" }, now2.version, []);
+  const asks = await open(held);
+  assert.equal(asks.statusCode, 200);
+  assert.match(asks.body, /You&#39;ve paid for this[\s\S]*Pay again/);
+  assert.equal((await open(held, "?again=1")).statusCode, 303);
+
   const edited = await t.post(`${base}/links/${link.id}/page`, { photos: [], description: "Sold with a dust bag" }, owner.cookie);
   assert.equal(edited.statusCode, 200, edited.body);
   assert.match((await view()).body, /dust bag/);

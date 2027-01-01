@@ -208,7 +208,7 @@ export function Activity() {
       <header className="page-head">
         <div>
           <h1 className="h1">Activity</h1>
-          <p className="muted">Every sign-in and change, newest first. Stored encrypted.</p>
+          <p className="muted">Newest first.</p>
         </div>
       </header>
       <section className="panel flush">
@@ -271,7 +271,7 @@ function StopSwitch() {
             Stop all money going out
           </Button>
         </div>
-        <p className="muted small">Flowing normally. If a key may have leaked or something looks wrong, stop it first and look second. Payments coming in keep being recorded.</p>
+        <p className="muted small">Running. If something looks wrong, stop first, then look.</p>
         {asking ? <PauseDialog onClose={() => setAsking(false)} onDone={() => (setAsking(false), void reload())} /> : null}
       </section>
     );
@@ -282,12 +282,12 @@ function StopSwitch() {
         <strong>All money going out is stopped.</strong> {s.reason}
         <span className="block small">
           {[s.since ? `Since ${when(s.since)}` : "", s.by ? `by ${s.by}` : ""].filter(Boolean).join(" ")}
-          {s.since || s.by ? ". " : ""}Payouts wait in line; payments coming in are still recorded.
+          {s.since || s.by ? ". " : ""}Payouts wait in line. Payments still come in.
         </span>
       </div>
       <div className="row" style={{ marginTop: 12 }}>
         <span className="muted small grow">
-          {s.waitingOn.length ? `${s.waitingOn.join(", ")} asked to start it again. A second owner needs to confirm within the hour.` : "Starting it again needs both owners, each with their own passkey, within an hour."}
+          {s.waitingOn.length ? `${s.waitingOn.join(", ")} asked to start it again. A second owner needs to confirm within the hour.` : "Starting again needs both owners within an hour."}
         </span>
         <Button
           kind="black"
@@ -295,7 +295,7 @@ function StopSwitch() {
           onClick={() =>
             stepUp({
               title: "Start money going out again?",
-              detail: "Only once you know what happened and it is fixed. Waiting payouts go out on the next run.",
+              detail: "Only once it's fixed. Waiting payouts go out next.",
               confirm: "Confirm",
               run: async (proof) => {
                 const r = await api.resumeOutflows(proof);
@@ -324,7 +324,7 @@ function PauseDialog({ onClose, onDone }: { onClose: () => void; onDone: () => v
           e.preventDefault();
           stepUp({
             title: "Stop all money going out?",
-            detail: "Every payout, refund and forward stops at once, on every server. Starting again needs both owners.",
+            detail: "Everything going out stops now. Starting again needs both owners.",
             confirm: "Stop it",
             danger: true,
             run: async (proof) => {
@@ -335,7 +335,7 @@ function PauseDialog({ onClose, onDone }: { onClose: () => void; onDone: () => v
           });
         }}
       >
-        <Field label="Why" hint="A few words for the other owner and the activity log.">
+        <Field label="Why" hint="For the other owner and the log.">
           {(id, d) => <input id={id} aria-describedby={d} className="input" value={reason} minLength={3} maxLength={300} onChange={(e) => setReason(e.target.value)} required autoFocus />}
         </Field>
         <div className="row end">

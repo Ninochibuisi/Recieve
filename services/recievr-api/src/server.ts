@@ -521,7 +521,18 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   // A sale page: what's for sale first, then the checkout. Looking at it makes nothing, so a chat app reading it for a
   // preview doesn't start a payment.
-  const sendSale = (reply: FastifyReply, code: number, id: string, info: Awaited<ReturnType<typeof deps.engine.linkInfo>>, given: SalePageInput["given"], problem?: string) =>
+  // This browser's own last payment on a link, kept a day, readable by no script and sent to that link only.
+  const LAST = "recievr_last";
+  const remember = (reply: FastifyReply, id: string, checkoutUrl: string) =>
+    reply.header("set-cookie", `${LAST}=${new URL(checkoutUrl).hash.slice(1)}; Path=/l/${id}; Max-Age=86400; HttpOnly; SameSite=Lax${deps.checkoutOrigin.startsWith("https:") ? "; Secure" : ""}`);
+  const earlier = async (req: FastifyRequest, id: string) => {
+    const token = new RegExp(`(?:^|; )${LAST}=(cs_[A-Za-z0-9_-]{43})(?:;|$)`).exec(req.headers.cookie ?? "")?.[1];
+    const was = token ? await deps.engine.linkAgain(id, token) : null;
+    if (!was) return null;
+    const words = { open: ["You have a payment open.", "Continue"], short: ["Your payment was a little short.", "Finish it"], paying: ["Your payment is on its way.", "See it"], paid: ["You've paid for this.", "See your payment"] }[was.state] as [string, string];
+    return { words: words[0], link: words[1], url: was.checkout_url, paid: was.state === "paid" || was.state === "paying", state: was.state };
+  };
+  const sendSale = (reply: FastifyReply, code: number, id: string, info: Awaited<ReturnType<typeof deps.engine.linkInfo>>, given: SalePageInput["given"], problem?: string, was?: SalePageInput["earlier"] | null) =>
     reply
       .code(code)
       .header("cache-control", "no-store")
@@ -543,6 +554,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
           testMode: !deps.engine.livemode,
           ...(given ? { given } : {}),
           ...(problem ? { problem } : {}),
+          ...(was ? { earlier: was } : {}),
         }),
       );
   app.register(async (r) => {
@@ -567,6 +579,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
           }
         }
         const go = await deps.engine.openLink(id, req.ip, cents, b);
+        remember(reply, id, go.checkout_url);
         return reply.code(303).header("cache-control", "no-store").redirect(go.checkout_url, 303);
       } catch (e) {
         return sendPage(reply, e instanceof EngineError && e.code === "RATE_LIMITED" ? 429 : e instanceof EngineError && e.code === "SESSION_CLOSED" ? 410 : 404, "Payment link", `<h1>Can't open this</h1><p>${linkProblem(e)}</p>`);
@@ -580,12 +593,13 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     return reply.header("cache-control", "public, max-age=3600").type("image/jpeg").send(Buffer.from(data));
   });
 
-  app.get("/l/:id", { schema: { params: S.obj({ id: { type: "string", maxLength: 80 } }, ["id"]), querystring: S.obj({ amount: { type: "string", maxLength: 20 } }, []) } }, async (req, reply) => {
+  app.get("/l/:id", { schema: { params: S.obj({ id: { type: "string", maxLength: 80 } }, ["id"]), querystring: S.obj({ amount: { type: "string", maxLength: 20 }, again: { type: "string", maxLength: 1 } }, []) } }, async (req, reply) => {
     const id = (req.params as { id: string }).id;
     const asked = (req.query as { amount?: string }).amount;
     try {
       const info = await deps.engine.linkInfo(id);
-      if (info.page) return sendSale(reply, 200, id, info, info.custom && info.amountCents ? { amount: (info.amountCents / 100).toFixed(2) } : {});
+      const was = await earlier(req, id);
+      if (info.page) return sendSale(reply, 200, id, info, info.custom && info.amountCents ? { amount: (info.amountCents / 100).toFixed(2) } : {}, undefined, was);
       if (info.custom) {
         const cents = asked === undefined ? undefined : toCents(asked);
         const form = (problem?: string) =>
@@ -593,7 +607,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
             reply,
             problem ? 400 : 200,
             info.label,
-            `<h1>${esc(info.label)}</h1><p>To ${esc(info.merchantName)}. Choose an amount from ${usd(info.custom!.minCents)} to ${usd(info.custom!.maxCents)}.</p>` +
+            `<h1>${esc(info.label)}</h1>${was ? `<p>${esc(was.words)} <a href="${esc(was.url)}">${esc(was.link)}</a></p>` : ""}<p>To ${esc(info.merchantName)}. Choose an amount from ${usd(info.custom!.minCents)} to ${usd(info.custom!.maxCents)}.</p>` +
               `<form method="get" action="/l/${esc(id)}"><label for="amount">Amount, dollars</label><input id="amount" name="amount" inputmode="decimal" autocomplete="off" required value="${esc(asked ?? (info.amountCents ? (info.amountCents / 100).toFixed(2) : ""))}"${problem ? ' aria-invalid="true" aria-describedby="err"' : ""}>` +
               (problem ? `<p id="err" class="err">${esc(problem)}</p>` : "") +
               `<button type="submit">Continue to payment</button></form>`,
@@ -601,9 +615,16 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         if (cents === undefined) return form();
         if (!Number.isSafeInteger(cents) || cents < info.custom.minCents || cents > info.custom.maxCents) return form(`Enter an amount from ${usd(info.custom.minCents)} to ${usd(info.custom.maxCents)}.`);
         const r = await deps.engine.openLink(id, req.ip, cents);
+        remember(reply, id, r.checkout_url);
         return reply.code(303).header("cache-control", "no-store").redirect(r.checkout_url, 303);
       }
+      if (was && (req.query as { again?: string }).again === undefined) {
+        // Still to pay: the same checkout again, not a second one. Paid: say so, and ask.
+        if (!was.paid) return reply.code(303).header("cache-control", "no-store").redirect(was.url, 303);
+        return sendPage(reply, 200, info.label, `<h1>${esc(was.words)}</h1><p>${esc(info.label)}, to ${esc(info.merchantName)}.</p><p><a href="${esc(was.url)}" style="color:inherit;font-weight:600">${esc(was.link)}</a></p><form method="get" action="/l/${esc(id)}"><input type="hidden" name="again" value="1"><button type="submit">Pay again</button></form>`);
+      }
       const r = await deps.engine.openLink(id, req.ip);
+      remember(reply, id, r.checkout_url);
       return reply.code(303).header("cache-control", "no-store").redirect(r.checkout_url, 303);
     } catch (e) {
       return sendPage(reply, e instanceof EngineError && e.code === "RATE_LIMITED" ? 429 : e instanceof EngineError && e.code === "SESSION_CLOSED" ? 410 : 404, "Payment link", `<h1>Can't open this</h1><p>${linkProblem(e)}</p>`);

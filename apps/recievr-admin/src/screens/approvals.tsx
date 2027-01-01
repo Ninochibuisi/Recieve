@@ -34,12 +34,12 @@ export function Approvals() {
         <div>
           <p className="eyebrow">Payouts</p>
           <h1 className="h1">Approvals</h1>
-          <p className="muted">Payouts to a new address, above your limit or past a daily total wait here. Nothing leaves until you approve it with your passkey.</p>
+          <p className="muted">Large payouts, and first ones to a new address, wait for you.</p>
         </div>
       </header>
 
       {!data.available ? (
-        <div className="notice tone-idle">This server isn't connected to a payout signer, so nothing can be held here.</div>
+        <div className="notice tone-idle">Not connected to a payout signer.</div>
       ) : !data.credentials.length ? (
         <div className="notice tone-warn">
           None of your passkeys can approve payouts yet. Copy an approver entry from <a href="#/security">Security</a> into the signer's settings.
@@ -52,7 +52,7 @@ export function Approvals() {
       ) : null}
 
       {data.available && !data.approvals.length ? (
-        <Empty title="Nothing waiting">Held payouts show up here, and you get an alert when one arrives.</Empty>
+        <Empty title="Nothing waiting">You get an alert when one arrives.</Empty>
       ) : null}
 
       {data.approvals.map((a) => (
@@ -74,7 +74,7 @@ export function Approvals() {
                 </Fragment>
               ))}
           </dl>
-          <p className="field-hint gap-top">Check the address against what the merchant gave you, character by character, before approving.</p>
+          <p className="field-hint gap-top">Check every character of the address against what the business gave you.</p>
           <div className="row end gap-top">
             <Button
               kind="ghost"
@@ -82,7 +82,7 @@ export function Approvals() {
               onClick={() =>
                 stepUp({
                   title: "Decline this payout?",
-                  detail: "The signer won't send it. The money stays in the company wallet.",
+                  detail: "It won't be sent. The money stays in the company wallet.",
                   confirm: "Decline",
                   danger: true,
                   run: async (proof) => {

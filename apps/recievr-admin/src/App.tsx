@@ -65,7 +65,7 @@ function Brand() {
 function NoPasskeys() {
   return passkeysWork() ? null : (
     <div className="notice tone-warn" role="alert">
-      This browser can't use passkeys. Open the dashboard in an up-to-date Safari, Chrome, Edge or Firefox.
+      This browser can't use passkeys. Update it, or use another.
     </div>
   );
 }
@@ -127,7 +127,7 @@ function SignIn({ onIn }: { onIn: () => void }) {
         <div>
           <h1 className="h1">Sign in</h1>
           <p className="muted" style={{ marginTop: 8 }}>
-            Only the owners of this Recievr can open it, with their passkey. Every sign-in is recorded.
+            Owners only. Every sign-in is recorded.
           </p>
         </div>
         <NoPasskeys />
@@ -205,7 +205,7 @@ function Setup({ token, onIn }: { token: string; onIn: () => void }) {
             </Button>
           </>
         ) : null}
-        <p className="signin-foot">This link works once and expires 30 minutes after it was made.</p>
+        <p className="signin-foot">Works once, for 30 minutes.</p>
       </form>
     </main>
   );
@@ -242,7 +242,7 @@ function Recover({ onIn }: { onIn: () => void }) {
         <div>
           <h1 className="h1">Recover access</h1>
           <p className="muted" style={{ marginTop: 8 }}>
-            You need both the code from your authenticator app and one of the recovery codes you saved. Then you can add a new passkey. Every owner is told.
+            You need your authenticator code and a recovery code. Every owner is told.
           </p>
         </div>
         <Problem error={error} />
@@ -250,7 +250,7 @@ function Recover({ onIn }: { onIn: () => void }) {
         <Field label="Code from your authenticator app">
           {(id) => <input id={id} className="input code-input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} required />}
         </Field>
-        <Field label="Recovery code" hint="One of the ten codes shown when you were added. Each works once.">
+        <Field label="Recovery code" hint="One of your ten. Each works once.">
           {(id, d) => <input id={id} aria-describedby={d} className="input mono" style={{ fontSize: 16 }} autoComplete="off" spellCheck={false} placeholder="xxxx-xxxx-xxxx-xxxx" value={rc} onChange={(e) => setRc(e.target.value)} required />}
         </Field>
         <Button kind="black" className="btn-lg btn-block" busy={busy} disabled={!email.includes("@") || code.length !== 6 || rc.replace(/[^a-z2-7]/gi, "").length !== 16}>
@@ -406,7 +406,7 @@ function Shell({ email, testServer, disputes, partners, onOut }: { email: string
       <main className="main" id="main">
         {testServer && (
           <div className="notice tone-warn test-server" role="status">
-            <strong>Test server.</strong> Every project and payment here is test mode. No real money moves.
+            <strong>Test server.</strong> Test mode. No real money moves.
           </div>
         )}
         {page}

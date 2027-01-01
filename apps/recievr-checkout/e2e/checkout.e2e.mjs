@@ -288,7 +288,7 @@ try {
     const p = await newPage();
     await open(p);
     await pickAddress(p, "USDT", "Ethereum");
-    await p.getByText(/For this payment only\. Expires in 5\d:\d\d/).waitFor();
+    await p.getByText(/For this payment only\. Ends in 5\d:\d\d/).waitFor();
   });
 
   await step("switching between wallet and address keeps the same coin", async () => {

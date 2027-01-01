@@ -257,12 +257,18 @@ try {
     await s.getByRole("button", { name: "Charge $15.00" }).click();
     await s.getByRole("heading", { name: "Scan to pay" }).waitFor();
     await simulate((await h.engine.recentSessions(m.id, 1))[0]!.id, "paid");
-    await s.getByText("The payment is confirmed. Thank you!").waitFor();
+    await s.getByText("Thank you!").waitFor();
     for (const [at, title] of [["payouts", "Payouts"], ["customers", "Customers"], ["team", "Team"], ["business", "Business"], ["security", "Security"]] as const) {
       await s.goto(`${DASH}/#/${at}`);
       await s.getByRole("heading", { name: title, level: 1 }).waitFor();
       await fits(s, at);
-      const tab = await s.locator(".tabbar a.on").boundingBox();
+      const tab = await s.locator(".tabbar .on").boundingBox();
+      if (title === "Team") {
+        await s.locator(".tabbar").getByRole("button", { name: "More" }).click();
+        await s.getByRole("link", { name: "Customers" }).last().click();
+        await s.getByRole("heading", { name: "Customers", level: 1 }).waitFor();
+        assert.equal(await s.getByRole("dialog").count(), 0, "the menu closes itself");
+      }
       assert.ok(tab && tab.x >= 0 && tab.x + tab.width <= 390, `${title} is in sight in the bar`);
       assert.equal(await s.getByText("Add extra protection (recommended)").count(), 0, "only on Home");
     }

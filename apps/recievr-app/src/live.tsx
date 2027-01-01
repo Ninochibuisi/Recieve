@@ -1,6 +1,7 @@
 /** What happens now, as it happens: a sale slides in the moment it's paid, and the numbers on screen follow. */
 import { useEffect, useRef, useState } from "react";
 import { api, type Sale } from "./api";
+import { site } from "./site";
 
 const usd = (cents: number) => (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
 
@@ -49,8 +50,10 @@ export function LiveSales({ org }: { org: string }) {
   useEffect(() => {
     let seen: Set<string> | null = null;
     let stop = false;
+    // Switching to test mode changes which server is asked before this page is gone.
+    const mode = site.mode;
     const look = async () => {
-      if (document.visibilityState !== "visible") return;
+      if (document.visibilityState !== "visible" || site.mode !== mode) return;
       const r = await api.pulse(org).catch(() => null);
       if (!r || stop) return;
       const fresh = seen ? r.paid.filter((x) => !seen!.has(x.id)) : [];

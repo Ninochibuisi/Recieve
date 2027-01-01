@@ -137,7 +137,7 @@ export function Payments({ org }: { org: OrgRef }) {
 
 export function PaymentTable({ rows, showProject }: { rows: (PaymentRow & { project: Project })[]; showProject: boolean }) {
   return (
-    <table className="table rows-link">
+    <table className="table rows-link lean">
       <thead>
         <tr>
           <th scope="col">Order</th>
@@ -162,7 +162,7 @@ export function PaymentTable({ rows, showProject }: { rows: (PaymentRow & { proj
                 <StateTag map={PAYMENT_STATE} state={r.state} />
                 {r.refundedCents ? <span className="badge tone-wait">{r.refundedCents >= r.amountCents ? "Refunded" : "Part refunded"}</span> : null}
               </td>
-              <td className="muted">{showProject ? r.project.name : r.coin ? `${r.coin.symbol} on ${r.coin.chainName}` : "Not chosen yet"}</td>
+              <td className="muted extra">{showProject ? r.project.name : r.coin ? `${r.coin.symbol} on ${r.coin.chainName}` : "Not chosen yet"}</td>
               <td className="muted">{when(r.createdAt)}</td>
             </tr>
           );

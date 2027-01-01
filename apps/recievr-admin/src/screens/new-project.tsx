@@ -68,8 +68,8 @@ export function NewProject() {
           </>
         }
         secrets={[
-          { label: "API key", value: created.apiKey, where: "Lets the project's server start checkouts and read payments." },
-          { label: "Webhook secret", value: created.webhookSecret, where: "Lets the project's server check that payment updates really came from Recievr." },
+          { label: "API key", value: created.apiKey, where: "Starts checkouts and reads payments." },
+          { label: "Webhook secret", value: created.webhookSecret, where: "Proves updates came from Recievr." },
         ]}
         onDone={() => go(`/projects/${created.id}/settings`)}
       />
@@ -109,14 +109,14 @@ export function NewProject() {
             <Field label="Name" hint="Shown to customers at checkout." error={show("name")}>
               {(id, dd) => <input id={id} aria-describedby={dd} className="input" value={d.name} onChange={set("name")} placeholder="My store" autoFocus />}
             </Field>
-            <Field label="Domain" hint="Shown at checkout so customers know who they're paying." error={show("domain")}>
+            <Field label="Domain" hint="Customers see this." error={show("domain")}>
               {(id, dd) => <input id={id} aria-describedby={dd} className="input" value={d.domain} onChange={(e) => setD({ ...d, domain: e.target.value.toLowerCase() })} placeholder="shop.example.com" autoCapitalize="off" spellCheck={false} />}
             </Field>
           </div>
-          <Field label="Webhook address" hint="Where payment updates are sent, on the project's own server." error={show("webhookUrl")}>
+          <Field label="Webhook address" hint="Where payment updates go." error={show("webhookUrl")}>
             {(id, dd) => <input id={id} aria-describedby={dd} className="input" value={d.webhookUrl} onChange={set("webhookUrl")} placeholder="https://shop.example.com/api/payments" autoCapitalize="off" spellCheck={false} />}
           </Field>
-          <Field label="Sites allowed to show the checkout" hint="Only these pages can open the checkout inside themselves. One per line." error={show("origins")}>
+          <Field label="Sites allowed to show the checkout" hint="Pages that may show the checkout inside them. One per line." error={show("origins")}>
             {(id, dd) => <textarea id={id} aria-describedby={dd} className="input" rows={2} value={d.origins} onChange={set("origins")} placeholder="https://shop.example.com" autoCapitalize="off" spellCheck={false} />}
           </Field>
 
@@ -132,7 +132,7 @@ export function NewProject() {
               </select>
             )}
           </Field>
-          <Field label={`Your wallet address on ${chainName}`} hint={`${addressShape(chain).hint} Paste it from your wallet. Don't type it, and don't copy it from a past transaction. Every payment is sent here. For the most privacy, use a deposit address from an exchange account, so nobody can add up the sales.`} error={show("address")}>
+          <Field label={`Your wallet address on ${chainName}`} hint={`${addressShape(chain).hint} Every payment goes here. Paste it from your wallet, never from a past transaction.`} error={show("address")}>
             {(id, dd) => <input id={id} aria-describedby={dd} className="input mono" value={d.address} onChange={set("address")} placeholder={addressShape(chain).holder} autoCapitalize="off" autoComplete="off" spellCheck={false} />}
           </Field>
           <div className="row end">
@@ -161,9 +161,9 @@ export function NewProject() {
           <div className="addr-check">
             <span className="label">Settlement address</span>
             <Address value={input.address} />
-            <p className="field-hint">Check the highlighted start and end against your wallet. Attackers make addresses that only differ in the middle.</p>
+            <p className="field-hint">Check every character against your wallet. Fake ones can match at both ends.</p>
           </div>
-          <div className="notice tone-idle">New settlement addresses are used 24 hours after they're added, so a stolen session can't quietly redirect money. Payments in that time wait and are sent after.</div>
+          <div className="notice tone-idle">Used after 24 hours, in case it wasn't you. Payments wait until then.</div>
           <label className="check">
             <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />
             <span>This is my wallet, and I checked the address.</span>

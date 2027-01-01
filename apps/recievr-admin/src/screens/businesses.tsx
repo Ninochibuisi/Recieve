@@ -30,12 +30,12 @@ export function Businesses() {
         <div>
           <p className="eyebrow">Live payments</p>
           <h1 className="h1">Businesses</h1>
-          <p className="muted">Businesses take payments as soon as they sign up. Review the details they send, and set limits on one that needs a closer look.</p>
+          <p className="muted">Check their details. Limit any that need a closer look.</p>
         </div>
       </header>
-      {!data.on ? <div className="notice tone-idle">Business reviews run on the live server. This is the test server, where every account opens in test mode without one.</div> : null}
+      {!data.on ? <div className="notice tone-idle">Reviews happen on the live server.</div> : null}
       {data.on ? <Directory /> : null}
-      {data.on && !waiting.length ? <Empty title="Nobody waiting">New businesses show up here when they send their details.</Empty> : null}
+      {data.on && !waiting.length ? <Empty title="Nobody waiting">Nothing to review.</Empty> : null}
       {waiting.map((r) => (
         <Review key={r.id} r={r} reload={reload} />
       ))}
@@ -160,7 +160,7 @@ function LevelRow({ r, reload }: { r: BusinessReview; reload: () => Promise<void
               onClick={() =>
                 stepUp({
                   title: `Set ${name} to ${TIER_WORDS[tier]}?`,
-                  detail: "It applies to every project of theirs right away, and we email them.",
+                  detail: "Applies to all their projects now. We email them.",
                   confirm: "Set level",
                   run: async (proof) => {
                     await api.setLevel(r.id, tier, custom ? { perCheckoutCents: custom.perCheckoutCents as number, monthlyCents: custom.monthlyCents as number } : {}, proof);
@@ -218,7 +218,7 @@ function Review({ r, reload }: { r: BusinessReview; reload: () => Promise<void> 
           ) : null}
         </dl>
       ) : null}
-      <p className="field-hint gap-top">Open the website and check it matches what they sell. Approving marks them verified and adds no limits. Declining stops their live payments until they send again.</p>
+      <p className="field-hint gap-top">Does the website match what they sell? Declining stops their live payments until they send again.</p>
       {declining ? (
         <div className="field gap-top">
           <label htmlFor={`note-${r.id}`}>What should they change?</label>
@@ -262,7 +262,7 @@ function Review({ r, reload }: { r: BusinessReview; reload: () => Promise<void> 
               onClick={() =>
                 stepUp({
                   title: `Approve ${b?.legalName ?? r.name}'s details?`,
-                  detail: "They're marked verified and we email them now. Their limits don't change.",
+                  detail: "Marks them verified and emails them. Limits stay the same.",
                   confirm: "Approve",
                   run: async (proof) => {
                     await api.decideReview(r.id, true, null, proof);
@@ -330,7 +330,7 @@ function Directory() {
                 onClick={() =>
                   stepUp({
                     title: b.paused ? `Let ${b.name} take payments again?` : `Pause every project of ${b.name}?`,
-                    detail: b.paused ? "New checkouts open again right away." : "No new checkouts. Payments already under way still finish.",
+                    detail: b.paused ? "New checkouts open again right away." : "No new checkouts. Open payments still finish.",
                     confirm: b.paused ? "Unpause" : "Pause",
                     danger: !b.paused,
                     run: async (proof) => {
@@ -400,7 +400,7 @@ function PersonPause({ p, done, stepUp, toast }: { p: DirectoryEntry["people"][n
         onClick={() =>
           stepUp({
             title: `Pause ${p.email}?`,
-            detail: "They're signed out everywhere and can't sign in until you unpause them.",
+            detail: "Signed out everywhere until you unpause them.",
             confirm: "Pause",
             danger: true,
             run: async (proof) => {

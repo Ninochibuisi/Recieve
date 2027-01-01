@@ -58,7 +58,10 @@ function useHash(): string {
 const go = (path: string) => (location.hash = path);
 
 const sv = { width: 20, height: 20, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, "aria-hidden": true };
+/** The pages a seller opens most, always one tap away on a phone. */
+const DAILY = ["home", "payments", "payouts", "projects"];
 const Icon = {
+  more: <svg {...sv}><path d="M4 10h.01M10 10h.01M16 10h.01" strokeWidth="2.6" strokeLinecap="round" /></svg>,
   home: <svg {...sv}><path d="M3.5 9 10 3.5 16.5 9v7a1 1 0 0 1-1 1h-3v-4.5h-5V17h-3a1 1 0 0 1-1-1Z" /></svg>,
   projects: <svg {...sv}><rect x="2.5" y="3.5" width="6.5" height="6.5" rx="2" /><rect x="11" y="3.5" width="6.5" height="6.5" rx="2" /><rect x="2.5" y="12" width="6.5" height="5" rx="2" /><rect x="11" y="12" width="6.5" height="5" rx="2" /></svg>,
   business: <svg {...sv}><rect x="2.5" y="6" width="15" height="10.5" rx="2" /><path d="M7 6V4.5A1.5 1.5 0 0 1 8.5 3h3A1.5 1.5 0 0 1 13 4.5V6M2.5 10.5h15" /></svg>,
@@ -121,11 +124,9 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
     onOut();
   };
 
-  // On a phone the bar scrolls: the page you're on is always in sight.
-  const tabbar = useRef<HTMLElement>(null);
-  useEffect(() => {
-    void tabbar.current?.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "center" });
-  }, [route, testing]);
+  // On a phone: the four used daily, and everything else behind More.
+  const [more, setMore] = useState(false);
+  useEffect(() => setMore(false), [route]);
 
   const parts = (route.split("?")[0] ?? "").split("/").filter(Boolean);
   let section = parts[0] ?? "home";
@@ -214,9 +215,6 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
         </a>
         <span className="grow" />
         {testSwitch}
-        <button type="button" className="btn btn-ghost btn-sm" onClick={() => void signOut()}>
-          Sign out
-        </button>
       </header>
 
       <main className="main">
@@ -236,14 +234,34 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
         {page}
       </main>
 
-      <nav className="tabbar" aria-label="Main" ref={tabbar}>
-        {nav.map((n) => (
+      <nav className="tabbar" aria-label="Main">
+        {nav.filter((n) => DAILY.includes(n.id)).map((n) => (
           <a key={n.id} href={`#/${n.id === "home" ? "" : n.id}`} className={section === n.id ? "on" : undefined} aria-current={section === n.id ? "page" : undefined}>
             {n.icon}
             <span>{n.label}</span>
           </a>
         ))}
+        <button type="button" className={DAILY.includes(section) ? undefined : "on"} aria-haspopup="dialog" onClick={() => setMore(true)}>
+          {Icon.more}
+          <span>More</span>
+        </button>
       </nav>
+      {more ? (
+        <Dialog title={current?.name ?? "More"} onClose={() => setMore(false)}>
+          <nav className="more" aria-label="More">
+            {nav.filter((n) => !DAILY.includes(n.id)).map((n) => (
+              <a key={n.id} className="side-item" href={`#/${n.id}`} aria-current={section === n.id ? "page" : undefined} onClick={() => setMore(false)}>
+                {n.icon}
+                <span>{n.label}</span>
+              </a>
+            ))}
+            <button type="button" className="side-item" onClick={() => void signOut()}>
+              {Icon.out}
+              <span>Sign out</span>
+            </button>
+          </nav>
+        </Dialog>
+      ) : null}
     </div>
   );
 }
@@ -416,11 +434,11 @@ function Home({ org, testing }: { org: OrgRef; testing: boolean }) {
           <p className="stat-v">{all ? <Rolling value={paid.reduce((t, s) => t + s.amountCents, 0)} show={usd} /> : "…"}</p>
         </div>
         <div className="stat">
-          <p className="stat-k">Paid checkouts, 30 days</p>
+          <p className="stat-k">Sales, 30 days</p>
           <p className="stat-v">{all ? <Rolling value={paid.length} /> : "…"}</p>
         </div>
         <div className="stat">
-          <p className="stat-k">Waiting for payment</p>
+          <p className="stat-k">Waiting</p>
           <p className="stat-v">{all ? <Rolling value={waiting.length} /> : "…"}</p>
         </div>
         <div className="stat">
@@ -472,7 +490,7 @@ function Home({ org, testing }: { org: OrgRef; testing: boolean }) {
         {all && payments.length === 0 ? (
           <p className="empty-line">No payments yet.</p>
         ) : (
-          <table className="table rows-link">
+          <table className="table rows-link lean">
             <thead>
               <tr>
                 <th scope="col">Order</th>
@@ -494,7 +512,7 @@ function Home({ org, testing }: { org: OrgRef; testing: boolean }) {
                   <td>
                     <StateTag map={PAYMENT_STATE} state={s.state} />
                   </td>
-                  <td className="muted">{s.project.name}</td>
+                  <td className="muted extra">{s.project.name}</td>
                   <td className="muted">{when(s.createdAt)}</td>
                 </tr>
               ))}
@@ -964,8 +982,8 @@ function Card({ title, note, children }: { title: string; note: string; children
 /* ---------- one project: payments, balances, payouts ---------- */
 
 export const PAYMENT_STATE: Record<string, { label: string; tone: string }> = {
-  open: { label: "Waiting for the customer", tone: "idle" },
-  awaiting_payment: { label: "Waiting for payment", tone: "idle" },
+  open: { label: "Waiting", tone: "idle" },
+  awaiting_payment: { label: "Waiting", tone: "idle" },
   confirming: { label: "Confirming", tone: "wait" },
   paid: { label: "Paid", tone: "ok" },
   converting: { label: "Paid, converting", tone: "ok" },
@@ -1128,7 +1146,7 @@ function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: string 
               {d.payouts.length === 0 ? (
                 <p className="empty-line">No payouts yet.</p>
               ) : (
-                <table className="table">
+                <table className="table lean">
                   <thead>
                     <tr>
                       <th scope="col">Reference</th>
@@ -1145,7 +1163,7 @@ function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: string 
                       <tr key={p.id}>
                         <td className="mono break">{p.reference}</td>
                         <td className="num">{p.amountCents === null ? `${p.symbol}` : usd(p.amountCents)}</td>
-                        <td className="mono">{p.to.length > 16 ? `${p.to.slice(0, 8)}…${p.to.slice(-6)}` : p.to}</td>
+                        <td className="mono extra">{p.to.length > 16 ? `${p.to.slice(0, 8)}…${p.to.slice(-6)}` : p.to}</td>
                         <td>
                           <StateTag map={PAYOUT_STATE} state={p.status} />
                         </td>

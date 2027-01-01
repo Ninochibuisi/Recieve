@@ -74,7 +74,7 @@ export function Customers({ org }: { org: OrgRef }) {
           ) : !shown.length ? (
             <p className="empty-line">No customers match.</p>
           ) : (
-            <table className="table rows-link">
+            <table className="table rows-link lean">
               <thead>
                 <tr>
                   <th scope="col">Customer</th>
@@ -100,7 +100,7 @@ export function Customers({ org }: { org: OrgRef }) {
                         {usd(p.paidCents)}
                         {p.refundedCents ? <p className="muted small">{usd(p.refundedCents)} refunded</p> : null}
                       </td>
-                      <td className="num">{p.payments.length}</td>
+                      <td className="num extra">{p.payments.length}</td>
                       <td className="muted">{when(p.last)}</td>
                     </tr>
                   );

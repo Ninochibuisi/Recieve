@@ -219,7 +219,7 @@ try {
     await page.getByRole("button", { name: "Done" }).click();
     await page.getByRole("button", { name: "Pause project" }).click();
     await confirm("Pause");
-    await page.getByText(/This project is paused/).waitFor();
+    await page.getByText(/Open payments still finish/).waitFor();
     const r = await h.app.inject({ method: "POST", url: "/v1/sessions", headers: { authorization: `Bearer ${shop.apiKey}`, "idempotency-key": "paused-check-1" }, payload: { amount_cents: 500, reference: "x" } });
     assert.equal(r.statusCode, 401);
   });

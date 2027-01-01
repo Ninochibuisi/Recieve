@@ -40,7 +40,7 @@ test("proof of payment: a page anyone can open, that says plainly when a payment
   assert.match(page.body, /<h1[^>]*>Paid<\/h1>/);
   assert.match(page.body, /\$129/);
   assert.match(page.body, /Test payment\..*proves nothing/s);
-  assert.match(page.body, /address bar says <b>checkout\.recievr\.test<\/b>/);
+  assert.match(page.body, /Real only at <b>checkout\.recievr\.test<\/b>/);
   assert.ok(!page.body.includes("<b>& Sons"), "names are escaped");
   assert.equal(page.headers["cache-control"], "no-store");
   assert.match(String(page.headers["content-security-policy"]), /default-src 'none'/);
