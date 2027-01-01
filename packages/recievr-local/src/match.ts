@@ -41,6 +41,8 @@ export type Partner = {
   same?: string[];
   /** A hash of the key their app signs in with. Gone: the app is signed out. */
   keyHash?: string;
+  /** When they accepted, in their app, that a bank can take a transfer back after a fraud report. No orders before. */
+  agreedAt?: Date;
   /** The most one order can be, set by us. Never raises what their record allows. */
   limitCents?: number;
 };
@@ -79,7 +81,7 @@ export function candidates(all: Partner[], x: { country: Country; cents: number;
   if (x.market === null || x.market <= 0) return [];
   const avoid = new Set(x.notWallets.map((w) => w.toLowerCase()));
   return all
-    .filter((p) => p.status === "active" && p.country === x.country.code && accountFor(p, x.country) !== undefined)
+    .filter((p) => p.status === "active" && p.agreedAt !== undefined && p.country === x.country.code && accountFor(p, x.country) !== undefined)
     .filter((p) => x.now.getTime() - p.seenAt.getTime() <= ONLINE_MS && x.now.getTime() - p.rateAt.getTime() <= RATE_MS)
     .filter((p) => Number.isSafeInteger(p.rate) && p.rate * 10_000 <= (x.market as number) * (10_000 + x.country.maxSpreadBps) && p.rate * 10_000 >= (x.market as number) * (10_000 - TOO_GOOD_BPS))
     .filter((p) => x.cents <= Math.min(trustCents(p), x.country.maxCents, p.limitCents ?? Infinity))

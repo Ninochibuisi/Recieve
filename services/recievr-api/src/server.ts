@@ -666,6 +666,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   };
 
   app.get("/v1/checkout", async (req) => {
+    const localMoney = await deps.local?.offered(checkoutToken(req));
     const v = await deps.engine.checkout(checkoutToken(req));
     const allowed = v.merchant.networks;
     const only = v.merchant.onlyCoin ?? {};
@@ -691,6 +692,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       ...(v.receipts ? { receipts: { consent: RECEIPT_CONSENT, ...(v.receipt ? { requested: v.receipt } : {}) } } : {}),
       ...(v.payerDetails ? { payerDetails: v.payerDetails } : {}),
       ...(localRates ? { localRates } : {}),
+      ...(localMoney ? { localMoney } : {}),
       ...(v.merchant.color ? { brandColor: v.merchant.color } : {}),
       ...(v.merchant.logo ? { merchantLogo: `/img/${v.merchant.logo}` } : {}),
       ...(await resume(v)),

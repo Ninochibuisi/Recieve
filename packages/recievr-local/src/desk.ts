@@ -37,6 +37,8 @@ export type DeskPorts = {
   partners: { reserve(partnerId: string, ask: Ask): Promise<string | null>; received(partnerId: string, ask: Ask): Promise<string | null> };
   /** Local money for a dollar, on the same scale as a partner's rate, from independent sources that agree. Or null. */
   market(currency: string): Promise<number | null>;
+  /** None of these wallets is on a sanctions list. Anything but a clear yes is a no. */
+  allowed(wallets: string[]): Promise<boolean>;
   /** A person is needed. */
   alert(what: "dispute" | "sendback" | "partner", o: LocalOrder): void;
   now(): Date;
@@ -120,6 +122,7 @@ export class LocalDesk {
     const recent = await store.buyerSince(x.buyer.id, new Date(now().getTime() - 86_400_000));
     if (recent.filter((o) => o.stage === "closed" && o.shownAt && !o.notice).length >= LIMITS.unpaidPerDay) throw new LocalError("WAIT", "Several payments weren't finished today. Try again tomorrow, or pay another way.");
     // Not the same partner again if their dollars just failed to lock.
+    if (!(await this.clear([x.merchant, ...(x.buyer.wallets ?? [])]))) throw new LocalError("NOBODY", "This can't be paid with local money. Pay another way.");
     const failed = new Set(recent.filter((o) => !o.shownAt).map((o) => o.partnerId));
     const all = (await this.offers(c, x.units, [x.merchant, ...(x.buyer.wallets ?? [])])).filter((p) => !failed.has(p.id));
     const offers = all.filter((p) => localAmount(x.units, this.ports.decimals, p.rate) <= x.agreed);
@@ -127,6 +130,7 @@ export class LocalDesk {
     let tries = 0;
     for (const p of offers) {
       if (tries++ >= LIMITS.tries) break;
+      if (!(await this.clear([p.wallet]))) continue;
       const o = await this.askPartner(p, c, x);
       if (!o) continue;
       if (!(await store.addOrder(o))) throw new LocalError("BUSY", "You already have a payment open. Finish it first.");
@@ -135,6 +139,8 @@ export class LocalDesk {
     }
     throw new LocalError("NOBODY", "Nobody can take this payment right now. Try again in a few minutes, or pay another way.");
   }
+
+  private clear = (wallets: string[]) => this.ports.allowed(wallets).catch(() => false);
 
   private async askPartner(p: Partner, c: Country, x: Parameters<LocalDesk["start"]>[0]): Promise<LocalOrder | null> {
     const { contract, decimals, now, reader } = this.ports;
@@ -185,7 +191,8 @@ export class LocalDesk {
    */
   async arrived(partnerId: string, n: BankNotice): Promise<"paid" | "send back" | "person" | "unknown" | "used"> {
     const { store } = this.ports;
-    const open = (await store.openForPartner(partnerId)).filter((o) => o.stage === "waiting" || o.stage === "checking" || (o.stage === "dispute" && !o.notice)); // Money seen late still counts.
+    const open = (await store.openForPartner(partnerId)).filter((o) => o.stage === "waiting" || o.stage === "checking" || ((o.stage === "dispute" || o.stage === "sendback") && (!o.notice || (o.notice.source === "partner" && n.source === "bank"))));
+    // Money seen late still counts, and a bank's own message outranks what a partner typed.
     const seen = n.text.toUpperCase().replace(/[^A-Z0-9]/g, "");
     const byCode = open.filter((o) => seen.includes(o.code));
     const byAmount = open.filter((o) => o.localAmount === n.amount && n.at.getTime() >= o.createdAt.getTime() - MINUTE);
@@ -194,7 +201,7 @@ export class LocalDesk {
     // Its own order may pick a message up again, in case we died halfway the first time. No other order ever can.
     if (o.notice?.id === n.id || !(await store.useNotice(partnerId, n.id, o.id))) return "used";
     const person = async (why: string) => {
-      const d = await this.move(o.id, ["waiting", "checking", "dispute"], why, { stage: "dispute", notice: n, why });
+      const d = await this.move(o.id, ["waiting", "checking", "dispute", "sendback"], why, { stage: "dispute", notice: n, why });
       if (o.stage === "waiting") await this.ports.send(`mark:${o.key}`, encodeLocalMark(o.key));
       this.ports.alert("dispute", d as LocalOrder);
       return "person" as const;
@@ -203,7 +210,7 @@ export class LocalDesk {
     if (n.amount < o.localAmount) return person("less than agreed arrived");
     const who = sameName(o.buyer.name, n.sender, this.countries[o.country]);
     if (who === "no") {
-      const b = await this.move(o.id, ["waiting", "checking", "dispute"], "paid from someone else's account", { stage: "sendback", notice: n, why: "paid from someone else's account" });
+      const b = await this.move(o.id, ["waiting", "checking", "dispute", "sendback"], "paid from someone else's account", { stage: "sendback", notice: n, why: "paid from someone else's account" });
       // Held as well: a partner who only says the name was wrong must not get the dollars back and keep the money too.
       await this.ports.send(`mark:${o.key}`, encodeLocalMark(o.key));
       this.ports.alert("sendback", b as LocalOrder);
@@ -214,9 +221,9 @@ export class LocalDesk {
     let first = false;
     const at = this.ports.now();
     const checked = await store.changeOrder(o.id, (x) => {
-      if (x.notice?.id === n.id || !["waiting", "checking", "dispute"].includes(x.stage)) return null;
+      if (x.notice?.id === n.id || !["waiting", "checking", "dispute", "sendback"].includes(x.stage)) return null;
       first = true;
-      return { ...x, stage: "checking", notice: n, ...(x.stage === "dispute" ? { clearedAt: at } : {}), history: [...x.history, { at, what: "the money arrived" }] };
+      return { ...x, stage: "checking", notice: n, ...(x.stage === "dispute" || x.stage === "sendback" ? { clearedAt: at } : {}), history: [...x.history, { at, what: "the money arrived" }] };
     });
     if (!first || !checked) return checked?.notice?.id === n.id ? "used" : "person";
     await this.payOut(checked);
@@ -226,6 +233,12 @@ export class LocalDesk {
   /** Asks the partner to sign that it arrived, then sends it in. Tried again on each tick until it's done. */
   private async payOut(o: LocalOrder): Promise<void> {
     const { contract, reader } = this.ports;
+    // Lists change between the start and the end of a payment. The dollars wait for a person; they don't go back.
+    if (!(await this.clear([o.terms.merchant, o.terms.partner]))) {
+      const d = await this.move(o.id, ["checking"], "a wallet is on a sanctions list", { stage: "dispute", why: "a wallet is on a sanctions list" });
+      if (d?.stage === "dispute" && o.stage === "checking") this.ports.alert("dispute", d);
+      return;
+    }
     let sig = o.confirmSig;
     if (!sig) {
       const digest = localReceivedDigest(contract, o.key);

@@ -34,7 +34,7 @@ export async function town(opts: { store?: LocalStore; in?: string; country?: Pa
   const logs: Log[] = [];
   const sent: { id: string; data: string; ok: boolean; error?: string }[] = [];
   const asked: string[] = [];
-  const net = { down: false, market: opts.market === undefined ? 5_450_000 : opts.market };
+  const net = { down: false, blocked: new Set<string>(), market: opts.market === undefined ? 5_450_000 : opts.market };
   let n = 0;
   const chainCall = async (data: string) => (await c.raw(STRANGER, local, data as `0x${string}`)).returned;
   const answer = (id: string, ask: Ask, when: "reserve" | "received") => {
@@ -59,6 +59,7 @@ export async function town(opts: { store?: LocalStore; in?: string; country?: Pa
       },
       partners: opts.partners ?? { reserve: async (id, a) => answer(id, a, "reserve"), received: async (id, a) => answer(id, a, "received") },
       market: async () => net.market,
+      allowed: async (w) => !w.some((x) => net.blocked.has(x.toLowerCase())),
       alert: (what, order) => void alerts.push({ what, order }),
       now,
       id: () => `lo_${String(++n).padStart(8, "0")}`,
@@ -75,7 +76,7 @@ export async function town(opts: { store?: LocalStore; in?: string; country?: Pa
       await c.must(Local, local, "deposit", [$(dollars)], wallet);
     }
     await c.must(Local, local, "setSigner", [addressOf(keyFor(i)), $(5000), $(50_000)], wallet);
-    const p: Partner = { id: `p${i}`, wallet, name: `Partner ${i}`, country: here.code, accounts: [{ method: here.methods[0] as string, bank: "Test Bank", number: `000000000${i}`, holder: `Partner ${i}` }], rate: 5_490_000, rateAt: now(), seenAt: now(), status: "active", done: 150, missed: 0, lost: 0, seconds: 60, ...over };
+    const p: Partner = { id: `p${i}`, wallet, name: `Partner ${i}`, country: here.code, accounts: [{ method: here.methods[0] as string, bank: "Test Bank", number: `000000000${i}`, holder: `Partner ${i}` }], rate: 5_490_000, rateAt: now(), seenAt: now(), status: "active", done: 150, missed: 0, lost: 0, seconds: 60, agreedAt: now(), ...over };
     await store.putPartner(p);
     return p;
   };

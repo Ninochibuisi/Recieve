@@ -6,3 +6,5 @@ export * from "./desk.js";
 export * from "./ask.js";
 export * from "./mailbox.js";
 export * from "./partners.js";
+export * from "./people.js";
+export * from "./rates.js";

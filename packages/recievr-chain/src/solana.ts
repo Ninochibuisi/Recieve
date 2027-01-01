@@ -168,7 +168,7 @@ export class SolanaNode {
   constructor(private readonly rpc: JsonRpc) {}
   async tx(id: string, commitment: "confirmed" | "finalized"): Promise<SolanaTx | null> {
     if (!isSolanaTxId(id)) throw new RangeError("not a Solana transaction id");
-    return parseSolanaTx(id, await this.rpc.call<RawTx>("getTransaction", [id, { encoding: "jsonParsed", commitment, maxSupportedTransactionVersion: 0 }]));
+    return parseSolanaTx(id, await this.rpc.call<RawTx>("getTransaction", [id, { encoding: "jsonParsed", commitment, maxSupportedTransactionVersion: 1 }]));
   }
   async slot(commitment: "confirmed" | "finalized" = "confirmed"): Promise<number> {
     const n = await this.rpc.call<number>("getSlot", [{ commitment }]);

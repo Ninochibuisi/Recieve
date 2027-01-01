@@ -161,3 +161,20 @@ test("DAMAGE: our server is taken over: one 'it arrived' releases that order, ne
   later.say("lo_2", "BRL", 10_980n);
   assert.equal(later.confirms({ ...ask("received", { orderId: "lo_2" }), currency: "USD" }), false);
 });
+
+test("what a partner types can't outrank their bank: a wrong name or amount typed first is put right", async () => {
+  for (const lie of [{ amount: 1n }, { sender: "Somebody Else" }]) {
+    const t = await town();
+    await t.addPartner(1);
+    const o = await t.start();
+    await t.desk.arrived("p1", t.notice(o, { ...lie, source: "partner" }));
+    assert.match((await t.store.order(o.id))?.stage ?? "", /dispute|sendback/);
+    assert.equal(await t.desk.arrived("p1", t.notice(o)), "paid");
+    await t.desk.tick();
+    assert.equal((await t.store.order(o.id))?.stage, "paid");
+    // And never the other way round.
+    const q = await t.start();
+    await t.desk.arrived("p1", t.notice(q, { amount: 1n }));
+    assert.equal(await t.desk.arrived("p1", t.notice(q, { source: "partner" })), "unknown");
+  }
+});
