@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { CheckoutApi, Network, PayOption, SessionView } from "../api";
 import { useToast } from "../ui/feedback";
 import { BackIcon, Chevron, CloseIcon, SearchIcon, TokenGlyph, humanEta } from "../ui/primitives";
-import { ToPill } from "../ui/sheet";
+import { PayCard, ToPill, useSheet } from "../ui/sheet";
 import { localPrice } from "../local-price";
 
 /** One coin, on every network it can be paid on. */
@@ -78,7 +78,7 @@ export function Choose({ session, onChoose, busy, api }: { session: SessionView;
 
   return (
     <section className="flow">
-      <div className="hero">
+      <PayCard session={session}>
         <ToPill session={session} />
         <div className="hero-label">{t("Amount due")}</div>
         <div className="hero-amount num due-amount">
@@ -90,7 +90,7 @@ export function Choose({ session, onChoose, busy, api }: { session: SessionView;
           {session.reference}
           {session.feeCents ? t(" · includes {feeCents} service fee", { feeCents: formatUsd(session.feeCents) }) : ""}
         </div>
-      </div>
+      </PayCard>
 
       {needsPayer ? <PayerDetails api={api} onDone={() => setNeedsPayer(false)} /> : null}
       <div className="sheet-card pay-card" hidden={needsPayer}>
@@ -158,15 +158,11 @@ function PickSheet({
   onChoose: (o: PayOption) => void;
 }) {
   const [asset, setAsset] = useState<Asset | null>(start);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const box = useSheet<HTMLDivElement>(onClose);
 
   return (
     <div className="scrim" onClick={onClose}>
-      <div className="coin-sheet" role="dialog" aria-modal="true" aria-label={asset ? t("Choose a network for {symbol}", { symbol: asset.symbol }) : t("Choose a coin")} onClick={(e) => e.stopPropagation()}>
+      <div className="coin-sheet" ref={box} role="dialog" aria-modal="true" aria-label={asset ? t("Choose a network for {symbol}", { symbol: asset.symbol }) : t("Choose a coin")} onClick={(e) => e.stopPropagation()}>
         {asset ? (
           <NetworkStep
             session={session}

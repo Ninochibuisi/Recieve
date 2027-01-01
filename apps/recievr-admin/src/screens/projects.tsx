@@ -1,6 +1,7 @@
 import { api } from "../api";
 import { go } from "../App";
-import { Loading, Address, Badge, Button, Empty, ago, money, useLoad } from "../ui";
+import { finish } from "../../../../brand/pass";
+import { Art, Loading, Address, Badge, Button, Empty, ago, money, useLoad } from "../ui";
 
 export function Projects() {
   const { data, error } = useLoad(() => api.projects());
@@ -24,31 +25,31 @@ export function Projects() {
       ) : (
         <div className="cards">
           {data.map((p) => (
-            <a key={p.id} className="project-card" href={`#/projects/${p.id}`}>
-              <div className="row between">
-                <div>
-                  <p className="strong">{p.name}</p>
-                  <p className="muted small">{p.domain}</p>
+            <a key={p.id} className="project-card slip" href={`#/projects/${p.id}`}>
+              <div className={`${finish(p.id).className} project-top`} data-thing={p.id}>
+                <Art id={p.id} />
+                <div className="row between">
+                  <div>
+                    <p className="project-name">{p.name}</p>
+                    <p className="pass-2 small">{p.domain}</p>
+                  </div>
+                  <span className="pass-2 small">{p.paused ? "Paused" : "Live"}</span>
                 </div>
-                <Badge state={p.paused ? "paused" : "live"} />
+                <p>
+                  <span className="project-sum num">{money(p.payments30d ?? 0)}</span> <span className="pass-2 small">in 30 days</span>
+                </p>
               </div>
-              <div className="kv">
-                <span className="label">Received, 30 days</span>
-                <span className="num strong">{money(p.payments30d ?? 0)}</span>
-              </div>
-              <div className="kv">
-                <span className="label">Settles</span>
-                <span>
-                  {p.settlement.symbol} on {p.settlement.chainName}
-                </span>
-              </div>
-              <div className="kv">
-                <span className="label">To</span>
-                {p.freshAddresses ? <span>a fresh address per payment</span> : <Address value={p.settlement.address} short />}
-              </div>
-              <div className="kv">
-                <span className="label">Last checkout</span>
-                <span className="muted">{ago(p.lastPaymentAt)}</span>
+              <div className="project-facts">
+                <div className="kv">
+                  <span className="label">
+                    {p.settlement.symbol} on {p.settlement.chainName}
+                  </span>
+                  {p.freshAddresses ? <span>New address each time</span> : <Address value={p.settlement.address} short />}
+                </div>
+                <div className="kv">
+                  <span className="label">Last checkout</span>
+                  <span>{ago(p.lastPaymentAt)}</span>
+                </div>
               </div>
             </a>
           ))}

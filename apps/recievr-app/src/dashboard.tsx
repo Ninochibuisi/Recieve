@@ -1,5 +1,7 @@
 /** The signed-in shell: where you are, what needs you, and the page itself. Each page loads the first time it's opened. */
-import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ComponentType, type ReactNode } from "react";
+import { flushSync } from "react-dom";
+import { routes } from "../../../brand/move";
 import { api, setTesting, type Me, type OrgRef } from "./api";
 import { forget } from "./cache";
 import { Home } from "./home";
@@ -13,38 +15,48 @@ import { live, site } from "./site";
 import { Button, Dialog, Problem, when } from "./ui";
 import { errText } from "./words";
 
+/** Each page's code, fetched once. A page already here is drawn at once, with no empty moment first. */
+const got: Record<string, unknown> = {};
+const part = <M,>(name: string, get: () => Promise<M>) => () => get().then((m) => ((got[name] = m), m));
 const at = {
-  payments: () => import("./payments"),
-  customers: () => import("./customers"),
-  payouts: () => import("./payouts"),
-  projects: () => import("./projects"),
-  golive: () => import("./golive"),
-  people: () => import("./people"),
+  payments: part("payments", () => import("./payments")),
+  customers: part("customers", () => import("./customers")),
+  payouts: part("payouts", () => import("./payouts")),
+  projects: part("projects", () => import("./projects")),
+  golive: part("golive", () => import("./golive")),
+  people: part("people", () => import("./people")),
 };
-const Payments = lazy(() => at.payments().then((m) => ({ default: m.Payments })));
-const PaymentPage = lazy(() => at.payments().then((m) => ({ default: m.PaymentPage })));
-const Customers = lazy(() => at.customers().then((m) => ({ default: m.Customers })));
-const CustomerPage = lazy(() => at.customers().then((m) => ({ default: m.CustomerPage })));
-const Payouts = lazy(() => at.payouts().then((m) => ({ default: m.Payouts })));
-const Projects = lazy(() => at.projects().then((m) => ({ default: m.Projects })));
-const ProjectScreen = lazy(() => at.projects().then((m) => ({ default: m.ProjectScreen })));
-const GoLive = lazy(() => at.golive().then((m) => ({ default: m.GoLive })));
-const Team = lazy(() => at.people().then((m) => ({ default: m.Team })));
-const Security = lazy(() => at.people().then((m) => ({ default: m.Security })));
+function screen<M, P extends object>(name: string, get: () => Promise<M>, pick: (m: M) => ComponentType<P>): ComponentType<P> {
+  const Later = lazy(() => get().then((m) => ({ default: pick(m) }))) as unknown as ComponentType<P>;
+  return function Screen(props: P) {
+    const [Now] = useState(() => (got[name] ? pick(got[name] as M) : Later));
+    return <Now {...props} />;
+  };
+}
+const Payments = screen("payments", at.payments, (m) => m.Payments);
+const PaymentPage = screen("payments", at.payments, (m) => m.PaymentPage);
+const Customers = screen("customers", at.customers, (m) => m.Customers);
+const CustomerPage = screen("customers", at.customers, (m) => m.CustomerPage);
+const Payouts = screen("payouts", at.payouts, (m) => m.Payouts);
+const Projects = screen("projects", at.projects, (m) => m.Projects);
+const ProjectScreen = screen("projects", at.projects, (m) => m.ProjectScreen);
+const GoLive = screen("golive", at.golive, (m) => m.GoLive);
+const Team = screen("people", at.people, (m) => m.Team);
+const Security = screen("people", at.people, (m) => m.Security);
 
 /* ---------- navigation: a small hash router inside the dashboard ---------- */
 
-function useHash(): string {
-  const [h, setH] = useState(location.hash.slice(1) || "/");
-  useEffect(() => {
-    const on = () => {
-      setH(location.hash.slice(1) || "/");
-      window.scrollTo(0, 0);
-    };
-    window.addEventListener("hashchange", on);
-    return () => window.removeEventListener("hashchange", on);
-  }, []);
-  return h;
+/** What a page is about, when it's about one thing: a payment, a customer, a project on any of its tabs. */
+const thing = (path: string) => {
+  const p = (path.split("?")[0] ?? "").split("/").filter(Boolean);
+  return (p[0] === "payments" ? p[2] : p[0] === "projects" || p[0] === "customers" ? p[1] : undefined) ?? null;
+};
+const CODE: Record<string, () => Promise<unknown>> = { payments: at.payments, customers: at.customers, payouts: at.payouts, projects: at.projects, business: at.golive, team: at.people, security: at.people };
+
+function useRoute(): string {
+  const [path, setPath] = useState(location.hash.slice(1) || "/");
+  useEffect(() => routes({ apply: (p) => flushSync(() => setPath(p)), thing, ready: (p) => CODE[p.split(/[/?]/)[1] ?? ""]?.() }), []);
+  return path;
 }
 const go = (path: string) => (location.hash = path);
 
@@ -63,7 +75,7 @@ export function Dashboard({ me, refresh, onOut }: { me: Me; refresh: () => void;
   });
   const org = me.orgs.find((o) => o.id === orgId) ?? me.orgs[0];
   const declined = live() && org?.review === "declined";
-  const route = useHash();
+  const route = useRoute();
   useEffect(() => {
     if (store.get("recievr.protect") === "security") {
       store.set("recievr.protect", "");

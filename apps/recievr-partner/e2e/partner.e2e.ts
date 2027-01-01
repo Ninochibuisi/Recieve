@@ -2,6 +2,7 @@
  * A payment partner's whole day on a phone, against the real server and the real contract on a local chain. Their wallet
  * is a stand-in that sends to that chain. Run: pnpm --filter @recievr/partner e2e
  */
+import { usability, usable } from "../../../brand/test/usable.mjs";
 import assert from "node:assert/strict";
 import { mkdir, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -88,6 +89,7 @@ const problems: string[] = [];
 p.on("console", (x) => x.type() === "error" && !/status of (401|404)/.test(x.text()) && problems.push(x.text()));
 p.on("pageerror", (e) => problems.push(e.message));
 const shot = async (name: string) => {
+  await usable(p, name);
   const w = await (async () => (await p.setViewportSize({ width: 320, height: 700 }), p.evaluate(() => document.documentElement.scrollWidth)))();
   assert.ok(w <= 320, `${name}: ${w}px wide on a 320px phone`);
   await p.setViewportSize({ width: 390, height: 844 });
@@ -224,6 +226,9 @@ try {
     assert.equal((await t.bal(WALLET)) - was, $(100));
   });
   assert.deepEqual(problems, []);
+  const u = usability();
+  assert.equal(u.problems.length, 0, `usability, ${u.problems.length} found:\n  ${u.problems.join("\n  ")}`);
+  console.log(`ok   ${u.screens} screens usable at four widths, light and dark`);
   console.log(`ok   no errors anywhere\n\n${passed + 1} passed, 0 failed`);
 } catch (e) {
   console.error("page:", (await p.locator("body").innerText().catch(() => "")).slice(0, 900));

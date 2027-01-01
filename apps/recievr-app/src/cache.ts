@@ -19,6 +19,9 @@ export function forget(): void {
   asking.clear();
 }
 
+/** What's kept under this name already, without asking for it. */
+export const peek = <T>(name: string): T | null => (kept.get(`${site.mode}:${name}`) as T | undefined) ?? null;
+
 export function useKept<T>(name: string, get: () => Promise<T>, failed: string, everyMs = 30_000): { data: T | null; error: string | null; reload: () => void } {
   const key = `${site.mode}:${name}`;
   const [data, setData] = useState<T | null>(() => (kept.get(key) as T | undefined) ?? null);

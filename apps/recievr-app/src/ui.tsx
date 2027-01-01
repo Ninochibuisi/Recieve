@@ -1,4 +1,5 @@
-import { useId, useMemo, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { sheet } from "../../../brand/move";
 import qrcode from "qrcode-generator";
 import { Icon } from "./icons";
 
@@ -96,9 +97,13 @@ export function Secret({ label, value, where }: { label: string; value: string; 
 
 export function Dialog({ title, children, onClose }: { title: string; children: ReactNode; onClose?: () => void }) {
   const id = useId();
+  const box = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  useLayoutEffect(() => (box.current ? sheet(box.current, () => close.current?.()) : undefined), []);
   return (
-    <div className="scrim" onKeyDown={(e) => e.key === "Escape" && onClose?.()} onMouseDown={(e) => e.target === e.currentTarget && !e.currentTarget.querySelector("input, textarea, select") && onClose?.()}>
-      <div className="dialog" role="dialog" aria-modal="true" aria-labelledby={id}>
+    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && !e.currentTarget.querySelector("input, textarea, select") && onClose?.()}>
+      <div className="dialog" ref={box} role="dialog" aria-modal="true" aria-labelledby={id}>
         <div className="dialog-head">
           <h2 id={id} className="h2">
             {title}

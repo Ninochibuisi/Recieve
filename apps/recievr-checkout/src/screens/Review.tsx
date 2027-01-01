@@ -9,7 +9,7 @@ import { AddressBlock, CountdownRing, LockIcon, ReportLink, mmss, useNow } from 
 import type { Connection } from "../wallet/wallet";
 import { WalletPanel } from "./WalletPanel";
 import { Listening } from "../ui/orb";
-import { Breakdown, ToPill } from "../ui/sheet";
+import { Breakdown, PayCard, ToPill } from "../ui/sheet";
 
 /**
  * Exact amount to send, as plain digits: what goes on the clipboard and into
@@ -97,14 +97,14 @@ export function Review({
 
   return (
     <section className="flow">
-      <div className={`hero ${refreshing ? "is-refreshing" : ""}`}>
+      <PayCard session={session} className={refreshing ? "is-refreshing" : ""}>
         <div className="hero-label">{t("You're sending")}</div>
         <div className={`hero-amount num ${pay.length > 11 ? "longer" : pay.length > 8 ? "long" : ""}`}>
           {pay} <span className="hero-unit">{quote.option.symbol}</span>
         </div>
         <div className="hero-sub"><T k="on {chainName}" v={{ chainName: quote.option.chainName }} /></div>
         <ToPill session={session} />
-      </div>
+      </PayCard>
 
       <Breakdown
         rows={[

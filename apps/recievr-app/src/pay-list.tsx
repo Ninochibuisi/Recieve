@@ -40,7 +40,7 @@ export function PayList({ rows, side }: { rows: PayRow[]; /** What else to say w
         return [
           ...head,
           <li key={r.id}>
-            <a className="pay" href={`#/payments/${r.project.id}/${r.id}`}>
+            <a className="pay" href={`#/payments/${r.project.id}/${r.id}`} data-thing={r.id}>
               <span className="mark" aria-hidden>
                 {letters(r.customer?.name ?? r.reference)}
                 <i className={`pip tone-${s.tone}`} />

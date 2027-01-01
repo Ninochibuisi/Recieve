@@ -5,6 +5,7 @@
  * (SHOTS=dir saves screenshots.)
  */
 import { PHOTO } from "../../../packages/recievr-engine/test/pictures.js";
+import { usability, usable } from "../../../brand/test/usable.mjs";
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
@@ -48,6 +49,7 @@ const codeFor = (email: string) => [...inbox].reverse().find((m) => m.to.include
 const problems: string[] = [];
 const browser = await chromium.launch();
 const shot = async (page: Page, name: string) => {
+  await usable(page, name);
   if (!SHOTS) return;
   await mkdir(SHOTS, { recursive: true });
   await page.waitForTimeout(300);
@@ -212,7 +214,7 @@ try {
   });
 
   await step("a project's own page: how to take a first payment, then the payment itself", async () => {
-    await page.locator(".list-row").filter({ hasText: "Northwind" }).first().click();
+    await page.locator(".shop").filter({ hasText: "Northwind" }).first().click();
     await page.getByRole("heading", { name: "Finish setting up" }).waitFor();
     assert.match(await page.locator("pre.code").first().innerText(), /rcsk_test_[\s\S]*invoice\.number/, "a sample for invoices, with this project's key id");
     assert.match(await page.locator("pre.code").nth(1).innerText(), /\/v1\/sessions[\s\S]*rcsk_test_/, "and the call to make");
@@ -222,7 +224,7 @@ try {
     const key = firstKey;
     await h.engine.createSession(key, { amount_cents: 4900, reference: "order-1001" }, "e2e-order-1001");
     await side("Projects");
-    await page.locator(".list-row").first().click();
+    await page.locator(".shop").first().click();
     const row = page.locator(".pay").filter({ hasText: "order-1001" });
     await row.waitFor();
     assert.match(await row.innerText(), /Waiting[\s\S]*\$49\.00/);
@@ -483,7 +485,7 @@ try {
   });
 
   await step("developers: a limited key, and the log of calls the server made", async () => {
-    await page.locator(".list-row").first().click();
+    await page.locator(".shop").first().click();
     await page.locator(".subtabs").getByRole("link", { name: "Developers" }).click();
     await page.getByRole("heading", { name: "Code samples" }).waitFor();
     await page.getByRole("tab", { name: "Python" }).click();
@@ -678,6 +680,81 @@ try {
     await p.getByRole("button", { name: /^Needs you: 1$/ }).click();
     await p.getByRole("dialog", { name: "Needs you" }).getByText("Add a second passkey").waitFor();
     await p.keyboard.press("Escape");
+    await p.getByRole("dialog").waitFor({ state: "detached" });
+    await phone.close();
+  });
+
+  await step("moving around: a payment opens from its row and goes back to it, sheets hold the keyboard, and less motion means none", async () => {
+    const phone = await browser.newContext({ viewport: { width: 390, height: 560 }, hasTouch: true, isMobile: true, storageState: await ctx.storageState() });
+    const p = await phone.newPage();
+    p.on("pageerror", (e) => problems.push(`moving: ${e.message}`));
+    const names = () =>
+      p.evaluate(() => [...new Set(document.getAnimations().flatMap((a) => (a.effect as KeyframeEffect | null)?.pseudoElement?.match(/^::view-transition-(?:group|new)\((.+)\)/)?.[1] ?? []))]);
+    /** Everything that moved after a tap, by name, sampled while it happens. */
+    const moved = async (tap: () => Promise<void>) => {
+      const seen = new Set<string>();
+      await tap();
+      for (let i = 0; i < 12; i++) for (const n of (await names(), await p.waitForTimeout(15), await names())) seen.add(n);
+      return seen;
+    };
+    await p.goto(`${ORIGIN}/#/payments`);
+    const row = p.locator(".pay").nth(4);
+    await row.waitFor();
+    await p.waitForLoadState("networkidle");
+    await row.evaluate((e) => e.scrollIntoView({ block: "center" }));
+    const at = await p.evaluate(() => scrollY);
+    assert.ok(at > 60, "the list is long enough to scroll");
+    const what = await row.locator(".pay-ref").innerText();
+
+    const going = await moved(() => row.tap());
+    await p.getByText(`For ${what}`).waitFor();
+    assert.ok(going.has("thing"), `the row grows into its page: ${[...going].join(", ")}`);
+    assert.equal(await p.evaluate(() => scrollY), 0, "a new page starts at its top");
+    const back = await moved(() => p.getByRole("link", { name: "‹ Payments" }).tap());
+    await row.waitFor();
+    assert.ok(back.has("thing"), "and shrinks back to its row");
+    assert.ok(Math.abs((await p.evaluate(() => scrollY)) - at) < 4, "back where they were in the list");
+    await p.goForward();
+    await p.getByText(`For ${what}`).waitFor();
+
+    // Faster than any animation: the last tap is where they end up, and nothing breaks.
+    const bar = p.locator(".tabbar");
+    for (const n of ["Payouts", "Projects", "Home", "Payments"]) await bar.getByRole("link", { name: n }).tap();
+    await p.getByRole("heading", { name: "Payments", level: 1 }).waitFor();
+    await p.waitForTimeout(600);
+    assert.equal(await p.evaluate(() => document.documentElement.dataset.move), undefined, "nothing left half way");
+    assert.equal(await bar.locator(".on").count(), 1);
+
+    // A sheet: the keyboard stays in it, and comes back to the button that opened it.
+    const more = bar.getByRole("button", { name: "More" });
+    await more.focus();
+    await p.keyboard.press("Enter");
+    const sheet = p.getByRole("dialog");
+    await sheet.waitFor();
+    for (let i = 0; i < 14; i++) {
+      await p.keyboard.press("Tab");
+      assert.ok(await p.evaluate(() => !!document.activeElement?.closest('[role="dialog"]')), "Tab stays in the sheet");
+    }
+    await p.keyboard.press("Escape");
+    await sheet.waitFor({ state: "detached" });
+    assert.equal(await more.evaluate((e) => e === document.activeElement), true, "focus returns to the button");
+    // Pulled down by its top, as its handle says.
+    await more.tap();
+    await sheet.waitFor();
+    await p.waitForTimeout(350);
+    const box = (await sheet.boundingBox())!;
+    const cdp = await phone.newCDPSession(p);
+    const touch = (type: string, y: number) => cdp.send("Input.dispatchTouchEvent", { type: type as "touchStart", touchPoints: type === "touchEnd" ? [] : [{ x: 120, y }] });
+    await touch("touchStart", box.y + 20);
+    for (let y = 30; y <= 200; y += 34) await touch("touchMove", box.y + y);
+    await touch("touchEnd", 0);
+    await sheet.waitFor({ state: "detached" });
+    assert.equal(await p.evaluate(() => document.documentElement.style.overflow), "", "the page scrolls again");
+
+    await p.emulateMedia({ reducedMotion: "reduce" });
+    const quiet = await moved(() => bar.getByRole("link", { name: "Projects" }).tap());
+    await p.getByRole("heading", { name: "Projects", level: 1 }).waitFor();
+    assert.equal(quiet.size, 0, "no movement for someone who asked for none");
     await phone.close();
   });
 
@@ -721,7 +798,7 @@ try {
     assert.equal(single.settlement.address.toLowerCase(), ADDR.toLowerCase(), "payouts go to the one address given");
     assert.equal(single.settlementXpub, undefined, "a single payout address, no xpub");
     await page.getByRole("button", { name: "I've saved them" }).click();
-    await page.locator(".badge", { hasText: "Live" }).first().waitFor();
+    await page.locator(".shop-state", { hasText: "Live" }).first().waitFor();
     await shot(page, "9e-live-projects");
     // no account limits: nothing to count down, nothing to ask for, and the details are optional
     assert.equal(await page.getByText("Raise your limits").count(), 0);
@@ -881,6 +958,9 @@ try {
   });
 
   assert.deepEqual(problems, []);
+  const u = usability();
+  assert.equal(u.problems.length, 0, `usability, ${u.problems.length} found:\n  ${u.problems.join("\n  ")}`);
+  console.log(`ok   ${u.screens} screens usable at four widths, light and dark`);
   console.log(`\n${passed} checks passed`);
 } catch (e) {
   console.error(problems.join("\n"));

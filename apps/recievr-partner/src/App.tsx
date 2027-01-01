@@ -1,6 +1,7 @@
 import { encodeApprove, encodeLocalDeposit, encodeLocalSetSigner, encodeLocalWithdraw } from "@recievr/chain/local-sign";
 import { Arrived, type Ask } from "@recievr/local/ask";
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { sheet } from "../../../brand/move";
 import { ApiError, client, type Arrival, type Client, type Config, type Me, type Order } from "./api";
 import { addressOf, clearVault, hasVault, newKey, save, unlock, type Secrets } from "./vault";
 import { answerAll, type Mind } from "./work";
@@ -265,9 +266,12 @@ function Desk({ cfg, secrets }: { cfg: Config; secrets: Secrets }) {
       </header>
       <Oops text={oops} />
       {note ? (
-        <button className={`note ${note.good ? "good" : ""}`} role="status" onClick={() => setNote(null)}>
-          {note.text}
-        </button>
+        <div className={`note ${note.good ? "good" : ""}`}>
+          <span role="status">{note.text}</span>
+          <button className="note-x" aria-label="Close" onClick={() => setNote(null)}>
+            ×
+          </button>
+        </div>
       ) : null}
       {online && ready ? <p className="hint">Keep this page open to get orders.</p> : null}
 
@@ -329,9 +333,14 @@ function ItArrived({ order, onClose, onSend }: { order: Order; onClose: () => vo
       setBusy(false);
     }
   };
+  const box = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  useLayoutEffect(() => (box.current ? sheet(box.current, () => close.current()) : undefined), []);
   return (
     <div className="veil" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <form className="sheet" role="dialog" aria-modal="true" aria-label="What arrived" onSubmit={(e) => void go(e)}>
+      <div className="sheet" ref={box} role="dialog" aria-modal="true" aria-label="What arrived">
+      <form onSubmit={(e) => void go(e)}>
         <h2>What arrived</h2>
         <p className="hint">Copy both from your bank, not from a receipt the customer sent.</p>
         <Field label={`Amount, ${order.currency}`}>
@@ -344,6 +353,7 @@ function ItArrived({ order, onClose, onSend }: { order: Order; onClose: () => vo
         <button className="main" disabled={busy}>{busy ? "Sending…" : "Confirm"}</button>
         <button type="button" className="quiet" onClick={onClose}>Not yet</button>
       </form>
+      </div>
     </div>
   );
 }
@@ -440,7 +450,7 @@ function Money({ cfg, me, mine, linked, onDone }: { cfg: Config; me: Me; mine: s
   }
   const free = BigInt(me.funds?.free ?? "0");
   return (
-    <form className="card money" onSubmit={(e) => e.preventDefault()}>
+    <form className="card money pass" onSubmit={(e) => e.preventDefault()}>
       <div className="row two">
         <div>
           <p className="hint">Ready</p>

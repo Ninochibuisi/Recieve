@@ -103,8 +103,8 @@
 .count { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 7px; background: var(--b-lime); color: var(--b-ink); font: 600 12px/1 var(--b-sans); font-variant-numeric: tabular-nums; }
 
 /* ---------- a short note: what it is about, then the words ---------- */
-.notice { display: flex; align-items: flex-start; gap: 10px; margin: 0; padding: 12px 14px; border: 0; border-radius: var(--b-r-sm); background: var(--b-well); color: var(--b-text); font-size: 14px; line-height: 1.45; box-shadow: none; }
-.notice::before { content: ""; flex: none; width: 8px; height: 8px; margin-top: 6px; border-radius: 2px; background: var(--b-text-3); }
+.notice { position: relative; display: block; min-width: 0; margin: 0; padding: 12px 14px 12px 32px; overflow-wrap: anywhere; border: 0; border-radius: var(--b-r-sm); background: var(--b-well); color: var(--b-text); font-size: 14px; line-height: 1.45; box-shadow: none; }
+.notice::before { content: ""; position: absolute; left: 14px; top: 18px; width: 8px; height: 8px; border-radius: 2px; background: var(--b-text-3); }
 .notice.tone-ok::before { background: var(--b-ok); }
 .notice.tone-warn, .notice.warn { background: var(--b-warn-soft); color: var(--b-warn); }
 .notice.tone-bad { background: var(--b-bad-soft); color: var(--b-bad); }
@@ -133,4 +133,65 @@
 .pill-nav :focus-visible { outline: 2px solid var(--b-lime); outline-offset: 2px; border-radius: var(--b-pill); }
 @media (max-width: 350px) { .pill-nav a, .pill-nav button { min-width: 44px; padding: 0 10px; } .pill-nav .on { padding: 0 13px 0 11px; } }
 
-@media (prefers-reduced-motion: reduce) { .ghost { animation: none; } .pill-nav * { transition: none; } }
+/* ---------- cards: the shop's own, the wallet they stand in, and the slip ----------
+   A shop's card has a finish and a pattern of blocks that is only its own. The wallet holds the money and the cards.
+   A slip is white paper on a grey tray, and the tray's edge says how it stands. */
+.pass { --c: var(--b-hero); --on: var(--b-on-ink); --on-2: var(--b-on-ink-2); position: relative; isolation: isolate; overflow: hidden; display: block; border-radius: 24px; background: var(--c); color: var(--on); text-decoration: none; }
+.pass::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 1px rgba(255, 255, 255, 0.05); }
+.pass-own .cents { opacity: 1 !important; }
+.pass-lime { --c: #d4f36a; --on: #0b0d14; --on-2: #3d5606; }
+.pass-moss { --c: #2f4408; --on: #eef9cf; --on-2: #c3da86; }
+.pass-slate { --c: #3b4459; --on: #f2f4f8; --on-2: #cfd5e2; }
+.pass-mist { --c: #c6cfe0; --on: #0b0d14; --on-2: #37405a; }
+.pass-art { position: absolute; z-index: -1; top: 0; right: 0; height: 100%; width: auto; max-width: 56%; color: var(--on); }
+.slip { padding: 6px; border-radius: 30px; background: var(--b-tray); min-width: 0; }
+.slip-card { padding: 22px; border-radius: 24px; background: var(--b-card); min-width: 0; }
+.slip-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; min-height: 46px; padding: 8px 16px; font-size: 14px; color: var(--b-text-2); }
+
+/* ---------- how things move ---------- */
+@view-transition { navigation: auto; }
+::view-transition { background: var(--b-page); pointer-events: none; }
+::view-transition-group(*) { animation-duration: 340ms; animation-timing-function: var(--b-ease); }
+/* The old page is nearly gone before the new one shows, so two pages are never read at once. */
+::view-transition-old(root) { animation: gone 90ms linear both; mix-blend-mode: normal; }
+::view-transition-new(root) { animation: come 200ms 60ms linear both; mix-blend-mode: normal; }
+[data-move="in"]::view-transition-old(root) { animation: gone 90ms linear both, go-left 340ms var(--b-ease) both; }
+[data-move="in"]::view-transition-new(root) { animation: come 200ms 60ms linear both, from-right 340ms var(--b-ease) both; }
+[data-move="back"]::view-transition-old(root) { animation: gone 90ms linear both, go-right 300ms var(--b-ease) both; }
+[data-move="back"]::view-transition-new(root) { animation: come 200ms 60ms linear both, from-left 300ms var(--b-ease) both; }
+@keyframes gone { to { opacity: 0; } }
+@keyframes come { from { opacity: 0; } }
+@keyframes go-left { to { transform: translateX(-20px); } }
+@keyframes from-right { from { transform: translateX(36px); } }
+@keyframes go-right { to { transform: translateX(36px); } }
+@keyframes from-left { from { transform: translateX(-20px); } }
+/* The tapped thing is one object on both pages: its shape travels, its words change early and never stretch. */
+::view-transition-group(thing) { z-index: 1; border-radius: 26px; overflow: clip; }
+::view-transition-image-pair(thing) { isolation: auto; }
+::view-transition-old(thing), ::view-transition-new(thing) { width: 100%; height: 100%; object-fit: cover; object-position: top left; mix-blend-mode: normal; }
+::view-transition-old(thing) { width: auto; height: auto; animation: gone 90ms linear both; }
+::view-transition-new(thing) { animation: come 110ms linear both; }
+/* The menu stays where it is, and its mark slides to the new page. */
+::view-transition-group(frame), ::view-transition-group(frame-top) { z-index: 2; }
+::view-transition-old(frame), ::view-transition-old(frame-top) { display: none; }
+::view-transition-new(frame), ::view-transition-new(frame-top) { animation: none; }
+::view-transition-group(here), ::view-transition-group(here-2) { z-index: 3; animation-duration: 280ms; border-radius: 999px; overflow: clip; background: var(--b-act); }
+::view-transition-old(here), ::view-transition-old(here-2) { display: none; }
+::view-transition-new(here), ::view-transition-new(here-2) { width: auto; height: 100%; animation: come 160ms linear both; mix-blend-mode: normal; }
+[data-move="in"]::view-transition-new(here), [data-move="back"]::view-transition-new(here) { animation: none; }
+[data-move] .pill-nav { view-transition-name: frame; }
+[data-move] .pill-nav .on { view-transition-name: here; }
+[data-move] .pill-nav *, [data-move] .side-item, [data-move] .subtabs a, [data-move] .tabs a { transition: none; }
+
+/* a sheet leaves the way it came */
+.leaving { pointer-events: none; animation: gone 200ms 20ms linear both !important; }
+.leaving > * { animation: sink 220ms cubic-bezier(0.5, 0, 0.9, 0.6) both !important; }
+@keyframes sink { to { transform: translateY(64px); } }
+[role="dialog"]:focus { outline: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ghost { animation: none; }
+  .pill-nav * { transition: none; }
+  @view-transition { navigation: none; }
+  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
+}

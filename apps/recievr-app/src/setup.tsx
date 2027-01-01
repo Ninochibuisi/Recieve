@@ -448,7 +448,7 @@ function Sample({ label, code }: { label: string; code: string }) {
         <span className="label">{label}</span>
         <CopyButton value={code} />
       </div>
-      <pre className="code">{code}</pre>
+      <pre className="code" tabIndex={0} aria-label={label}>{code}</pre>
     </div>
   );
 }

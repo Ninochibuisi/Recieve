@@ -15,6 +15,14 @@ Change it there, never in one app.
 - **The block.** The small rounded square the logo is drawn in makes the charts, status marks and empty states.
 - **A status is a block and a word.** Only what needs someone is filled in. A count shows only above zero.
 - **Layers, not shadows.** A white card on a grey tray on the page.
+- **Every shop has a card.** Its finish and its pattern of blocks come from the shop itself (`brand/pass.ts`), or from the
+  colour it picked. The wallet on Home holds them; a slip (white on a tray, status on the edge) is one payment.
+- **Buttons keep their own design in each app.** The shared file doesn't style them.
+- **Things move as themselves.** What was tapped grows into its page and goes back to its place, the mark slides along
+  the menu, a sheet leaves the way it came (`brand/move.ts`). None of it runs for people who ask for less motion, and a
+  sheet that showed a secret is gone at once.
+- **Every screen is checked for use.** The browser suites run `brand/test/usable.mjs` on each screen they reach: four
+  widths, light and dark, thumb-sized controls, nothing cut or off the side, names, labels and contrast.
 - Text meets WCAG AA in light and dark. `apps/recievr-checkout/test/contrast.test.ts` reads the file and checks.
 
 ## Domain layout

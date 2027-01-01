@@ -6,6 +6,7 @@ import { Icon } from "./icons";
 import { Rolling } from "./live";
 import { store } from "./local";
 import { FirstNeed, type Need } from "./needs";
+import { Art, finish } from "./shop-card";
 import { Blank, Money, PayGhosts, PayList } from "./pay-list";
 import { live } from "./site";
 import { Problem } from "./ui";
@@ -15,7 +16,7 @@ type Loaded = { project: Project; detail: ProjectDetail | null };
 const TALL = 6;
 
 /** Fourteen days, each a stack of the blocks the logo is drawn in. Today is lime. */
-function Blocks({ days }: { days: { from: number; cents: number }[] }) {
+function Blocks({ days, hidden }: { days: { from: number; cents: number }[]; hidden: boolean }) {
   const peak = Math.max(...days.map((d) => d.cents), 1);
   return (
     <ol className="blocks" aria-label="Received per day, last 14 days">
@@ -23,14 +24,14 @@ function Blocks({ days }: { days: { from: number; cents: number }[] }) {
         const label = new Date(d.from).toLocaleDateString("en-US", { month: "short", day: "numeric" });
         const on = d.cents ? Math.max(1, Math.round((d.cents / peak) * TALL)) : 0;
         return (
-          <li key={d.from} className={i === days.length - 1 ? "today" : undefined} title={`${label}: ${usd(d.cents)}`}>
+          <li key={d.from} className={i === days.length - 1 ? "today" : undefined} title={hidden ? label : `${label}: ${usd(d.cents)}`}>
             <svg viewBox={`0 0 10 ${TALL * 12 - 2}`} aria-hidden>
               {Array.from({ length: TALL }, (_, k) => (
                 <rect key={k} x="0" y={(TALL - 1 - k) * 12} width="10" height="10" rx="2.4" className={k < on ? "lit" : undefined} />
               ))}
             </svg>
             <span className="sr-only">
-              {label}: {usd(d.cents)}
+              {label}: {hidden ? "hidden" : usd(d.cents)}
             </span>
           </li>
         );
@@ -78,11 +79,29 @@ export function Home({ org, testing, list }: { org: OrgRef; testing: boolean; li
     store.set("recievr.hide", hidden ? "" : "1");
     setHidden(!hidden);
   };
-  const n = (v: number) => (all ? <Rolling value={v} /> : <span className="ghost on-ink" style={{ width: 28, height: 18 }} />);
+  const n = (v: number) => (all ? <Rolling value={v} /> : <span className="ghost" style={{ width: 28, height: 18 }} />);
 
   return (
     <section className="home">
       <h1 className="sr-only">Home</h1>
+      <div className="home-main">
+      <div className="wallet">
+        {all?.length ? (
+          <ul className="wallet-cards" aria-label="Your projects">
+            {all.slice(0, 3).map(({ project: p }) => {
+              const f = finish(p);
+              return (
+                <li key={p.id}>
+                  <a {...f} className={`${f.className} wallet-card`} href={`#/projects/${p.id}`} data-thing={p.id}>
+                    <Art id={p.id} />
+                    <span className="wallet-name">{p.name}</span>
+                    <span className="wallet-in">{p.paused ? "Paused" : p.settlement.symbol}</span>
+                  </a>
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
       <div className="hero">
         <div className="hero-top">
           <p className="hero-k">Received, 30 days</p>
@@ -94,21 +113,28 @@ export function Home({ org, testing, list }: { org: OrgRef; testing: boolean; li
         {canLink || canTake ? (
           <div className="hero-do">
             {canTake ? (
-              <a className="btn btn-lime" href={`#/projects/${shop.id}/till`}>
+              <a className="btn btn-light" href={`#/projects/${shop.id}/till`}>
                 {Icon.till}
                 <span>Charge</span>
               </a>
             ) : null}
             {canLink ? (
-              <a className="btn btn-glass" href={`#/projects/${shop.id}/links?new`}>
+              <a className="btn btn-ghost-ink" href={`#/projects/${shop.id}/links?new`}>
                 {Icon.link}
                 <span>New link</span>
               </a>
             ) : null}
           </div>
         ) : null}
-        {hidden ? null : <Blocks days={days} />}
-        <dl className="hero-facts">
+      </div>
+      </div>
+
+      <div className="slip chart">
+        <div className="slip-card">
+          <h2 className="h2">Last 14 days</h2>
+          <Blocks days={hidden ? days.map((d) => ({ ...d, cents: 0 })) : days} hidden={hidden} />
+        </div>
+        <dl className="slip-foot facts-row">
           <div>
             <dt>Sales</dt>
             <dd>{n(paid.length)}</dd>
@@ -132,12 +158,13 @@ export function Home({ org, testing, list }: { org: OrgRef; testing: boolean; li
           </div>
         </dl>
       </div>
+      </div>
 
       <div className="home-side">
         <FirstNeed list={list} />
         {all && !locked ? <GetStarted org={org} all={all} paid={paid.length > 0} /> : null}
         <Problem error={error} />
-        <div className="panel">
+        <div className="panel latest">
           <div className="panel-head">
             <h2 className="h2">Latest payments</h2>
             {payments.length ? (

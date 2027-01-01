@@ -1,4 +1,6 @@
-import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { ART_BOX, art } from "../../../brand/pass";
+import { sheet } from "../../../brand/move";
 import { api, ApiError } from "./api";
 
 /* ---------- formatting ---------- */
@@ -159,16 +161,9 @@ export function Toasts({ children }: { children: ReactNode }) {
 
 export function Dialog({ title, children, onClose, wide }: { title: string; children: ReactNode; onClose?: (() => void) | undefined; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const prev = document.activeElement as HTMLElement | null;
-    ref.current?.querySelector<HTMLElement>("input, button:not(.dialog-x)")?.focus();
-    const key = (e: KeyboardEvent) => e.key === "Escape" && onClose?.();
-    window.addEventListener("keydown", key);
-    return () => {
-      window.removeEventListener("keydown", key);
-      prev?.focus();
-    };
-  }, [onClose]);
+  const close = useRef(onClose);
+  close.current = onClose;
+  useLayoutEffect(() => (ref.current ? sheet(ref.current, () => close.current?.()) : undefined), []);
   return (
     <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
       <div className={`dialog ${wide ? "wide" : ""}`} role="dialog" aria-modal="true" aria-label={title} ref={ref}>
@@ -341,3 +336,11 @@ export function useLoad<T>(load: () => Promise<T>, deps: unknown[] = []) {
   }, [reload]);
   return { data, error, reload };
 }
+
+export const Art = ({ id }: { id: string }) => (
+  <svg className="pass-art" viewBox={ART_BOX} preserveAspectRatio="xMaxYMid slice" fill="currentColor" aria-hidden="true">
+    {art(id).map((b) => (
+      <rect key={`${b.x}.${b.y}`} {...b} width="20" height="20" rx="5" />
+    ))}
+  </svg>
+);

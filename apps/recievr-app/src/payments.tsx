@@ -4,7 +4,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, ApiError, cancelled, type OrgRef, type PaymentRecord, type PaymentRow, type Project, type RefundRow, type Tx } from "./api";
-import { useKept } from "./cache";
+import { peek, useKept } from "./cache";
 import { Blank, Money, PayGhosts, PayList } from "./pay-list";
 import { errText, PAYMENT_STATE, StateTag, tokens, usd } from "./words";
 import { Button, CopyButton, Field, Problem, when } from "./ui";
@@ -180,6 +180,8 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
     const t = setInterval(load, 15_000);
     return () => clearInterval(t);
   }, [load, org.id, project]);
+  // The list already knows the amount, so the page opens with it instead of an outline.
+  const top = p ?? peek<Row[]>(`payments:${org.id}`)?.find((r) => r.id === id) ?? null;
   const d = p?.coin?.decimals ?? null;
   const sym = p?.coin ? ` ${p.coin.symbol}` : "";
   return (
@@ -188,16 +190,16 @@ export function PaymentPage({ org, project, id }: { org: OrgRef; project: string
         <a className="link back" href="#/payments">
           ‹ Payments
         </a>
-        <div className="title-row">
-          <h1 className="h1 big num">{p ? <Money cents={p.amountCents} /> : <span className="ghost" style={{ width: 150, height: 38 }} />}</h1>
-          {p ? <StateTag map={PAYMENT_STATE} state={p.state} /> : null}
+        <div className="slip" data-thing={id}>
+          <div className="slip-card pay-top">
+          <h1 className="h1 big num">{top ? <Money cents={top.amountCents} /> : <span className="ghost" style={{ width: 150, height: 38 }} />}</h1>
+            {top ? <p className="muted">For {top.reference}</p> : <span className="ghost" style={{ width: 120, height: 16 }} />}
+          </div>
+          <div className="slip-foot">
+            {top ? <StateTag map={PAYMENT_STATE} state={top.state} /> : <span className="ghost" style={{ width: 70, height: 14 }} />}
+            <span>{name}</span>
+          </div>
         </div>
-        {p ? (
-          <p className="muted">
-            For {p.reference}
-            {name ? `, ${name}` : ""}
-          </p>
-        ) : null}
       </div>
       <Problem error={error} />
       {!p && !error ? <div className="panel"><PayGhosts n={4} /></div> : null}

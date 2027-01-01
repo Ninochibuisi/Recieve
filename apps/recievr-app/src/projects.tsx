@@ -1,7 +1,7 @@
 /** Projects: the list, and everything about one. */
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api, type ApiRequest, type Delivery, type OrgRef, type PaymentRow, type Project, type ProjectDetail } from "./api";
-import { useKept } from "./cache";
+import { peek, useKept } from "./cache";
 import { CoinPayout } from "./coin-payout";
 import { Icon } from "./icons";
 import { IncomeRecords } from "./income-records";
@@ -13,6 +13,7 @@ import { Blank, letters, Money, PayGhosts, PayList } from "./pay-list";
 import { BillingPlans } from "./plans";
 import { checkoutSample, LANG_NAMES, LANGS, verifySample, type Lang } from "./samples";
 import { CASES, NewProjectFlow, SetupGuide } from "./setup";
+import { Art, finish, short } from "./shop-card";
 import { ShopProfile } from "./shop-profile";
 import { live } from "./site";
 import { Till } from "./till";
@@ -23,14 +24,9 @@ export function Projects({ org }: { org: OrgRef }) {
   const isLive = live();
   const locked = isLive && org.review === "declined";
   const kind = isLive ? "live" : "test";
-  const [list, setList] = useState<Project[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { data: list, error, reload: load } = useKept<Project[]>(`projects:${org.id}`, () => api.projects(org.id), "Couldn't load projects.");
   const [adding, setAdding] = useState(() => location.hash.endsWith("?new"));
   const [shown, setShown] = useState<{ title: string; secrets: { label: string; value: string; where: string }[] } | null>(null);
-  const load = useCallback(() => {
-    api.projects(org.id).then(setList, (e) => setError(errText(e, "Couldn't load projects.")));
-  }, [org.id]);
-  useEffect(load, [load]);
   const canMake = may(org.role, "projects") && !locked;
   return (
     <section className="stack">
@@ -46,7 +42,7 @@ export function Projects({ org }: { org: OrgRef }) {
         ) : null}
       </div>
       <Problem error={error} />
-      {list === null && !error ? <div className="panel"><PayGhosts n={4} /></div> : null}
+      {list === null && !error ? <div className="shops" aria-busy="true"><span className="ghost pass shop" /><span className="ghost pass shop" /></div> : null}
       {locked ? (
         <div className="panel empty">
           <p className="h2">Live payments are paused</p>
@@ -69,25 +65,30 @@ export function Projects({ org }: { org: OrgRef }) {
         </div>
       ) : null}
       {list && list.length > 0 ? (
-        <ul className="tray shops">
-          {list.map((p) => (
-            <li key={p.id}>
-              <a className="list-row" href={`#/projects/${p.id}`}>
-                <span className="mark mark-ink" aria-hidden>
-                  {letters(p.name)}
-                </span>
-                <span className="list-main">
-                  <span className="pay-ref">{p.name}</span>
-                  <span className="pay-sub">{p.domain || (p.useCase ? CASES[p.useCase].title : "")}</span>
-                </span>
-                <span className="list-side muted small">
-                  {p.settlement.symbol} on {p.settlement.chainName}
-                </span>
-                {p.paused ? <span className="badge tone-warn">Paused</span> : <span className="badge tone-ok">{isLive ? "Live" : "Test"}</span>}
-                <span className="list-go">{Icon.chevron}</span>
-              </a>
-            </li>
-          ))}
+        <ul className="shops">
+          {list.map((p) => {
+            const f = finish(p);
+            return (
+              <li key={p.id}>
+                <a {...f} className={`${f.className} shop`} href={`#/projects/${p.id}`} data-thing={p.id}>
+                  <Art id={p.id} />
+                  <span className="shop-top">
+                    <span className="shop-name">{p.name}</span>
+                    <span className="shop-state">{p.paused ? "Paused" : isLive ? "Live" : "Test"}</span>
+                  </span>
+                  <span className="shop-foot">
+                    <span className="shop-site">{p.domain || (p.useCase ? CASES[p.useCase].title : "")}</span>
+                    <span className="shop-to">
+                      <span>
+                        {p.settlement.symbol} on {p.settlement.chainName}
+                      </span>
+                      <span className="mono">{short(p.settlement.address)}</span>
+                    </span>
+                  </span>
+                </a>
+              </li>
+            );
+          })}
         </ul>
       ) : null}
       {adding ? (
@@ -171,6 +172,31 @@ function ProjectPayments({ org, project }: { org: OrgRef; project: Project }) {
   return rows.length ? <PayList rows={rows} side={(r) => (r.coin ? `${r.coin.symbol} on ${r.coin.chainName}` : null)} /> : <Blank title="No payments yet" />;
 }
 
+/** The shop's card again, now with its money on it. */
+function ShopMoney({ project, cents, sales }: { project: Project; cents: number | null; sales: number | null }) {
+  const f = finish(project);
+  const wait = <span className="ghost on-card" style={{ width: 120, height: 30 }} />;
+  return (
+    <div {...f} className={`${f.className} shop-money`} data-thing={project.id}>
+      <Art id={project.id} />
+      <p className="hero-k">Paid, recent</p>
+      <p className="hero-v num">{cents === null ? wait : <Rolling value={cents} show={(v) => <Money cents={v} />} />}</p>
+      <dl className="hero-facts two">
+        <div>
+          <dt>Sales</dt>
+          <dd>{sales === null ? "" : <Rolling value={sales} />}</dd>
+        </div>
+        <div>
+          <dt>Pays out to</dt>
+          <dd className="mono" title={project.settlement.address}>
+            {short(project.settlement.address)}
+          </dd>
+        </div>
+      </dl>
+    </div>
+  );
+}
+
 const PROJECT_TABS = [
   { id: "payments", label: "Payments" },
   { id: "links", label: "Payment links" },
@@ -181,7 +207,9 @@ const PROJECT_TABS = [
 ] as const;
 
 export function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: string }) {
-  const [project, setProject] = useState<Project | null>(null);
+  const [project, setProject] = useState<Project | null>(
+    () => peek<Project[]>(`projects:${org.id}`)?.find((p) => p.id === id) ?? peek<{ project: Project }[]>(`home:${org.id}`)?.find((r) => r.project.id === id)?.project ?? null,
+  );
   const [d, setD] = useState<ProjectDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [apiBase, setApiBase] = useState<string>("");
@@ -227,30 +255,11 @@ export function ProjectScreen({ org, id, tab }: { org: OrgRef; id: string; tab: 
         ))}
       </nav>
       <Problem error={error} />
+      {project && on === "payments" ? <ShopMoney project={project} cents={d ? paid.reduce((t, s) => t + s.amountCents, 0) : null} sales={d ? paid.length : null} /> : null}
       {d === null && !error ? <div className="panel"><PayGhosts n={4} /></div> : null}
       {d && project ? (
         on === "payments" ? (
           <>
-            <div className="hero hero-slim">
-              <p className="hero-k">Paid, recent</p>
-              <p className="hero-v num">
-                <Rolling value={paid.reduce((t, s) => t + s.amountCents, 0)} show={(v) => <Money cents={v} />} />
-              </p>
-              <dl className="hero-facts two">
-                <div>
-                  <dt>Sales</dt>
-                  <dd>
-                    <Rolling value={paid.length} />
-                  </dd>
-                </div>
-                <div>
-                  <dt>Pays out to</dt>
-                  <dd className="mono" title={project.settlement.address}>
-                    {project.settlement.address.length > 18 ? `${project.settlement.address.slice(0, 8)}…${project.settlement.address.slice(-6)}` : project.settlement.address}
-                  </dd>
-                </div>
-              </dl>
-            </div>
             {paid.length === 0 ? <SetupGuide org={org.id} project={project} paidCount={paid.length} canDevelop={canDevelop} canKeys={may(org.role, "keys")} apiBase={apiBase} onProject={setProject} /> : null}
             <div className="panel">
               <h2 className="h2">Payments</h2>
@@ -513,7 +522,7 @@ function SampleBlock({ label, code }: { label: string; code: string }) {
         <span className="label">{label}</span>
         <CopyButton value={code} />
       </div>
-      <pre className="code">{code}</pre>
+      <pre className="code" tabIndex={0} aria-label={label}>{code}</pre>
     </div>
   );
 }

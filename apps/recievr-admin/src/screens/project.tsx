@@ -536,7 +536,7 @@ function Settings({ d, reload }: { d: Detail; reload: () => void }) {
           ))}
         </ul>
         <Field label="Label">
-          {(id, d) => <input id={id} aria-describedby={d} value={keyLabel} maxLength={60} onChange={(e) => setKeyLabel(e.target.value)} placeholder="Storefront" />}
+          {(id, d) => <input id={id} className="input" aria-describedby={d} value={keyLabel} maxLength={60} onChange={(e) => setKeyLabel(e.target.value)} placeholder="Storefront" />}
         </Field>
         <div className="row wrap">
           {[

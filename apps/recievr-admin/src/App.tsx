@@ -1,34 +1,62 @@
 import { Logo } from "./logo";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
+import { flushSync } from "react-dom";
+import { routes } from "../../../brand/move";
 import { api, ApiError, passkeysWork, whenSignedOut, type Me } from "./api";
 import { Button, Dialog, Field, Icon, Loading, StepUpHost, Toasts } from "./ui";
 
 // Each page loads the first time it's opened. Overview comes with the shell's own request.
-const Overview = lazy(() => import("./screens/home").then((m) => ({ default: m.Overview })));
-const Activity = lazy(() => import("./screens/home").then((m) => ({ default: m.Activity })));
-const NewProject = lazy(() => import("./screens/new-project").then((m) => ({ default: m.NewProject })));
-const ProjectDetail = lazy(() => import("./screens/project").then((m) => ({ default: m.ProjectDetail })));
-const Projects = lazy(() => import("./screens/projects").then((m) => ({ default: m.Projects })));
-const Approvals = lazy(() => import("./screens/approvals").then((m) => ({ default: m.Approvals })));
-const Businesses = lazy(() => import("./screens/businesses").then((m) => ({ default: m.Businesses })));
-const Disputes = lazy(() => import("./screens/disputes").then((m) => ({ default: m.Disputes })));
-const Partners = lazy(() => import("./screens/partners").then((m) => ({ default: m.Partners })));
-const Reports = lazy(() => import("./screens/reports").then((m) => ({ default: m.Reports })));
-const Security = lazy(() => import("./screens/security").then((m) => ({ default: m.Security })));
+const got: Record<string, unknown> = {};
+const part = <M,>(name: string, get: () => Promise<M>) => () => get().then((m) => ((got[name] = m), m));
+const at = {
+  approvals: part("approvals", () => import("./screens/approvals")),
+  businesses: part("businesses", () => import("./screens/businesses")),
+  disputes: part("disputes", () => import("./screens/disputes")),
+  home: part("home", () => import("./screens/home")),
+  "new-project": part("new-project", () => import("./screens/new-project")),
+  partners: part("partners", () => import("./screens/partners")),
+  project: part("project", () => import("./screens/project")),
+  projects: part("projects", () => import("./screens/projects")),
+  reports: part("reports", () => import("./screens/reports")),
+  security: part("security", () => import("./screens/security")),
+};
+/** A page already here is drawn at once, with no empty moment first. */
+function screen<M, P extends object>(name: string, get: () => Promise<M>, pick: (m: M) => ComponentType<P>): ComponentType<P> {
+  const Later = lazy(() => get().then((m) => ({ default: pick(m) }))) as unknown as ComponentType<P>;
+  return function Screen(props: P) {
+    const [Now] = useState(() => (got[name] ? pick(got[name] as M) : Later));
+    return <Now {...props} />;
+  };
+}
+const Overview = screen("home", at.home, (m) => m.Overview);
+const Activity = screen("home", at.home, (m) => m.Activity);
+const NewProject = screen("new-project", at["new-project"], (m) => m.NewProject);
+const ProjectDetail = screen("project", at.project, (m) => m.ProjectDetail);
+const Projects = screen("projects", at.projects, (m) => m.Projects);
+const Approvals = screen("approvals", at.approvals, (m) => m.Approvals);
+const Businesses = screen("businesses", at.businesses, (m) => m.Businesses);
+const Disputes = screen("disputes", at.disputes, (m) => m.Disputes);
+const Partners = screen("partners", at.partners, (m) => m.Partners);
+const Reports = screen("reports", at.reports, (m) => m.Reports);
+const Security = screen("security", at.security, (m) => m.Security);
 
 /* ---------- tiny hash router ---------- */
 
+/** What a page is about, when it's about one thing. */
+const thing = (path: string) => {
+  const p = (path.split("?")[0] ?? "").split("/").filter(Boolean);
+  return p[1] && p[1] !== "new" && p[0] !== "setup" ? p[1] : null;
+};
+const ready = (path: string) => {
+  const p = (path.split("?")[0] ?? "").split("/").filter(Boolean);
+  const name = p[0] === "projects" ? (p[1] === "new" ? "new-project" : p[1] ? "project" : "projects") : !p[0] || p[0] === "activity" ? "home" : p[0];
+  return name in at ? at[name as keyof typeof at]() : undefined;
+};
+
 export function useRoute(): string {
-  const [r, setR] = useState(location.hash.slice(1) || "/");
-  useEffect(() => {
-    const on = () => {
-      setR(location.hash.slice(1) || "/");
-      window.scrollTo(0, 0);
-    };
-    window.addEventListener("hashchange", on);
-    return () => window.removeEventListener("hashchange", on);
-  }, []);
-  return r;
+  const [path, setPath] = useState(location.hash.slice(1) || "/");
+  useEffect(() => routes({ apply: (p) => flushSync(() => setPath(p)), thing, ready }), []);
+  return path;
 }
 export const go = (path: string) => (location.hash = path);
 
@@ -405,7 +433,7 @@ function Shell({ email, testServer, disputes, partners, onOut }: { email: string
       </aside>
 
       <header className="topbar">
-        <a className="brand" href="#/">
+        <a className="brand" href="#/" aria-label="Recievr overview">
           <Logo height={18} />
         </a>
         <span className="brand-tag">Owner</span>

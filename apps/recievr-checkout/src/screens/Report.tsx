@@ -8,6 +8,7 @@ import type { ChainId } from "@recievr/core/catalog";
 import { useEffect, useRef, useState } from "react";
 import type { CheckoutApi, ReportAnswer, ReportCategory, SessionView } from "../api";
 import { CheckIcon, CloseIcon, PayButton } from "../ui/primitives";
+import { useSheet } from "../ui/sheet";
 
 const CHOICES: { id: ReportCategory; label: string; hint: string }[] = [
   { id: "not_showing", label: "I sent it, but it isn't showing", hint: "We'll look for your transaction on the network now." },
@@ -31,10 +32,8 @@ export function ReportSheet({ api, session, chain, onClose }: { api: CheckoutApi
 
   useEffect(() => {
     first.current?.focus({ preventScroll: true });
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !busy && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, busy]);
+  }, []);
+  const box = useSheet<HTMLDivElement>(() => !busy && onClose());
 
   const send = async (askPerson = false) => {
     if (!category) return;
@@ -65,7 +64,7 @@ export function ReportSheet({ api, session, chain, onClose }: { api: CheckoutApi
 
   return (
     <div className="scrim" onClick={() => !busy && onClose()}>
-      <div className="coin-sheet report-sheet" role="dialog" aria-modal="true" aria-labelledby="report-title" onClick={(e) => e.stopPropagation()}>
+      <div className="coin-sheet report-sheet" ref={box} role="dialog" aria-modal="true" aria-labelledby="report-title" onClick={(e) => e.stopPropagation()}>
         <div className="sheet-head">
           <span className="sheet-head-text">
             <b id="report-title" className="sheet-title">

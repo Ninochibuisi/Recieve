@@ -7,6 +7,7 @@
  * method switching, refusals, offline, embedding, forged messages, XSS-free
  * rendering and the responsive layouts.
  */
+import { usability, usable } from "../../../brand/test/usable.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { chromium } from "playwright";
@@ -35,14 +36,17 @@ async function waitForServer() {
 }
 
 const results = [];
+let shown = null;
 async function step(name, fn) {
   try {
+    shown = null;
     await fn();
+    if (shown && !shown.isClosed()) await usable(shown, name);
     results.push(["ok", name]);
     console.log(`ok   ${name}`);
   } catch (err) {
     results.push(["FAIL", name]);
-    console.log(`FAIL ${name}\n     ${String(err.message).split("\n").slice(0, 9).join("\n     ")}`);
+    console.log(`FAIL ${name}\n     ${String(err.message).split("\n").slice(0, 400).join("\n     ")}`);
   }
 }
 
@@ -52,6 +56,7 @@ const errors = [];
 const newPage = async (opts = {}) => {
   const ctx = await browser.newContext({ viewport: { width: 430, height: 932 }, permissions: ["clipboard-read", "clipboard-write"], ...opts });
   const p = await ctx.newPage();
+  shown = p;
   p.on("pageerror", (e) => errors.push(e.message));
   p.on("console", (m) => m.type() === "error" && errors.push(m.text()));
   p.on("dialog", (d) => {
@@ -78,7 +83,7 @@ const pickAddress = async (p, sym, net) => {
 };
 const moreCoins = async (p) => {
   await p.getByRole("button", { name: /More coins/ }).click();
-  await p.locator(".coin-sheet").waitFor();
+  await p.locator(".coin-sheet[role]").waitFor();
 };
 
 try {
@@ -336,7 +341,7 @@ try {
     await p.getByText("A person will look at this").waitFor();
     await p.getByText(/^Reference /).waitFor();
     await p.getByRole("button", { name: "Done" }).click();
-    assert.equal(await p.locator(".report-sheet").count(), 0);
+    assert.equal(await p.locator(".report-sheet[role]").count(), 0);
   });
 
   // Every text comes from the same lists the page uses, so this can't drift from them.
@@ -410,6 +415,11 @@ try {
     await p.getByText(fr["Amount due"]).waitFor();
     await p.locator(".foot-lang").selectOption("en");
     await p.getByText("Amount due").waitFor();
+  });
+
+  await step("every screen above is usable at four widths, light and dark", async () => {
+    const u = usability();
+    assert.equal(u.problems.length, 0, `${u.screens} screens, ${u.problems.length} found:\n  ${u.problems.join("\n  ")}`);
   });
 
   await step("no errors, failed requests or dialogs anywhere", async () => {

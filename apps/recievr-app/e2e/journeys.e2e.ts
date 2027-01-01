@@ -2,6 +2,7 @@
  * Whole journeys on a phone, across the dashboard and the real checkout together: someone with no website opens a shop,
  * a buyer pays, leaves and comes back, things go wrong, money goes back. Run: pnpm --filter @recievr/app e2e
  */
+import { usability, usable } from "../../../brand/test/usable.mjs";
 import assert from "node:assert/strict";
 import { PGlite } from "@electric-sql/pglite";
 import { AesGcmSealer } from "@recievr/engine";
@@ -38,6 +39,7 @@ const open = async (who: string, opts: object = phone): Promise<Page> => {
   return p;
 };
 const fits = async (p: Page, where: string) => {
+  await usable(p, where);
   const was = p.viewportSize()!;
   await p.setViewportSize({ width: 320, height: 700 });
   const w = await p.evaluate(() => document.documentElement.scrollWidth);
@@ -133,8 +135,8 @@ try {
   now = y;
   await step("a buyer pays from the same phone: the wallet button is there, and a reload keeps the same address", async () => {
     await y.goto(`${PAY}/l/${(await h.engine.links(m.id))[0]!.id}`);
-    const mark = await y.locator(".mark").evaluate((e) => ({ display: getComputedStyle(e).display, color: getComputedStyle(e).color }));
-    assert.deepEqual(mark, { display: "grid", color: "rgb(255, 255, 255)" }, "the shop's initial is centred and readable");
+    const mark = await y.locator(".mark").evaluate((e) => ({ display: getComputedStyle(e).display, color: getComputedStyle(e).color, on: getComputedStyle(e).backgroundColor }));
+    assert.deepEqual(mark, { display: "grid", color: "rgb(11, 13, 20)", on: "rgb(212, 243, 106)" }, "the shop's initial is centred and readable");
     await y.getByLabel("Your name").fill("Ada Obi");
     await y.getByLabel("Phone or email").fill("+234 803 000 0000");
     await y.getByLabel("Delivery address").fill("12 Marina Road, Lagos");
@@ -275,6 +277,9 @@ try {
   });
 
   assert.deepEqual(problems, []);
+  const u = usability();
+  assert.equal(u.problems.length, 0, `usability, ${u.problems.length} found:\n  ${u.problems.join("\n  ")}`);
+  console.log(`ok   ${u.screens} screens usable at four widths, light and dark`);
   console.log(`ok   no errors anywhere\n\n${passed + 1} passed, 0 failed`);
 } catch (e) {
   console.error("FAILED:", e instanceof Error ? e.message : e, "\n", problems);

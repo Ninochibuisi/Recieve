@@ -77,7 +77,7 @@ export function Payouts({ org }: { org: OrgRef }) {
       {!rows && !error ? <div className="panel"><PayGhosts n={4} /></div> : null}
       {rows ? (
         <>
-          <div className="hero hero-slim">
+          <div className="hero pass-plain">
             <p className="hero-k">To your wallets this month</p>
             <p className="hero-v num">
               <Money cents={thisMonth?.net ?? 0} />

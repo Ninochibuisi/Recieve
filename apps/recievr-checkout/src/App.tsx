@@ -1,6 +1,8 @@
 import { LANGUAGES, T, currentLang, loadLang, setLang, t, type Lang } from "./i18n";
 import { EMBED_SOURCE, type EmbedMessage } from "@recievr/core/embed-protocol";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { move } from "../../../brand/move";
 import { NoConnection } from "./http-api";
 import type { CheckoutApi, Mode, PayOption, Progress, QuoteView, SessionView } from "./api";
 import { Choose } from "./screens/Choose";
@@ -73,7 +75,16 @@ function Checkout({ api, embedded }: { api: CheckoutApi; embedded: boolean }) {
     showLang(l);
   };
   const [session, setSession] = useState<SessionView | null>(null);
-  const [screen, setScreen] = useState<Screen>({ name: "loading" });
+  const [screen, show] = useState<Screen>({ name: "loading" });
+  // The newest screen always wins, even when an older one is still on its way in.
+  const newest = useRef<Screen>(screen);
+  const setScreen = useCallback((v: Screen | ((s: Screen) => Screen)) => {
+    const from = newest.current;
+    newest.current = typeof v === "function" ? v(from) : v;
+    const same = from.name === newest.current.name || from.name === "loading";
+    if (same) show(newest.current);
+    else move(() => flushSync(() => show(newest.current)), from.name === "review" && newest.current.name === "choose" ? "back" : "in", "amount");
+  }, []);
   const [mode, setMode] = useState<Mode>("wallet");
   const [busy, setBusy] = useState<string | null>(null);
   const [walletStage, setWalletStage] = useState<"idle" | "approving" | "sent">("idle");

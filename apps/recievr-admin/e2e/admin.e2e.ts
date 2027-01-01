@@ -3,6 +3,7 @@
  * (in-process Postgres, fake chain), signing in with Chrome's virtual
  * passkey device. Run: pnpm --filter @recievr/admin e2e
  */
+import { usability, usable } from "../../../brand/test/usable.mjs";
 import assert from "node:assert/strict";
 import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
 import { mkdir } from "node:fs/promises";
@@ -96,6 +97,7 @@ for (const [i, amt] of [12_900, 4_500, 89_000].entries()) await h.engine.createS
 const problems: string[] = [];
 const browser = await chromium.launch();
 const shot = async (page: Page, name: string) => {
+  await usable(page, name);
   if (!SHOTS) return;
   await mkdir(SHOTS, { recursive: true });
   await page.waitForTimeout(450); // let entrance animations finish
@@ -462,6 +464,9 @@ try {
   });
 
   assert.deepEqual(problems, []);
+  const u = usability();
+  assert.equal(u.problems.length, 0, `usability, ${u.problems.length} found:\n  ${u.problems.join("\n  ")}`);
+  console.log(`ok   ${u.screens} screens usable at four widths, light and dark`);
   console.log(`ok   no console errors, page errors or dialogs`);
   console.log(`${passed} passed, 0 failed`);
 } catch (err) {
