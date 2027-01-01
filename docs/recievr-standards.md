@@ -1,6 +1,6 @@
 # The standard each part must meet
 
-Five parts are being built: local payments (P2P), protected payments, Solana, cards, and Tron with Litecoin. Each line
+Four parts are being built: local payments (P2P), Solana, cards, and Tron with Litecoin. Each line
 below can be passed or failed. A part is switched on only when every line in its own list, in **Security** and in
 **Clean code** is **Met**.
 
@@ -42,24 +42,7 @@ below can be passed or failed. A part is switched on only when every line in its
 | L14 | Each country stays closed until it has a written legal answer. Opening one is a reviewed code change, not a setting | Met |
 | L15 | Contract audited, and every finding closed | Outside |
 
-## 2. Protected payments
-
-**Great means:** the buyer sees when their money moves and how to stop it, and an honest seller always gets paid on time.
-
-| # | Requirement | Now |
-| --- | --- | --- |
-| H1 | Money leaves to the seller or back to the buyer, and nowhere else. No owner, upgrade or pause | Met |
-| H2 | The seller sees "paid, protected" and never "yours" until the contract has settled it, seen by two sources | To build |
-| H3 | Before paying, the buyer sees: who decides, how long they have to object, and when the seller is paid | To build |
-| H4 | Objecting and accepting are both one tap, from the receipt, without an account | To build |
-| H5 | Reminders a day before time runs out, to both sides | To build |
-| H6 | Both sides add their evidence; the team member who decides never handled the sale; the choice takes a passkey and a reason | To build |
-| H7 | A cap for each buyer, and a limit on open objections, so objecting can't be used to avoid paying | To build |
-| H8 | It is never offered to someone paying from an exchange, since the money couldn't go back | To build |
-| H9 | It can't deploy with a resolver that isn't a contract, or that is also the desk | Part: never the desk |
-| H10 | Contract audited, and a legal view on holding customers' money this way in each country | Outside |
-
-## 3. Solana
+## 2. Solana
 
 **Great means:** paid from any wallet or exchange, confirmed in seconds, and the seller needs no SOL.
 
@@ -76,7 +59,7 @@ below can be passed or failed. A part is switched on only when every line in its
 | S9 | An alert before the fee wallet's SOL runs out | To build (signer) |
 | S10 | The whole path run on Solana's test network with the real signer | Outside: needs the deployed signer |
 
-## 4. Cards, Apple Pay and Google Pay
+## 3. Cards, Apple Pay and Google Pay
 
 **Great means:** one button for the buyer, no card data near us, and no single provider that can switch a seller off.
 
@@ -93,7 +76,7 @@ below can be passed or failed. A part is switched on only when every line in its
 | C9 | The seller sees their dispute rate, with a warning at 0.5%, well before the 1.5% limit | To build |
 | C10 | Each provider account checked for what it may be used for, and Recievr registered as an agent where the card networks require it | Outside |
 
-## 5. Tron, then Litecoin
+## 4. Tron, then Litecoin
 
 **Great means:** USDT on Tron just works, at a cost shown before paying.
 
@@ -109,7 +92,7 @@ below can be passed or failed. A part is switched on only when every line in its
 | T8 | Litecoin counts after 24 confirmations (about an hour), and never from two nodes on the same software version alone | To build |
 | T9 | Coins straight out of Litecoin's private layer go to a person, never credited on their own | To build |
 
-## Security, for all five
+## Security, for all four
 
 | # | Requirement | Now |
 | --- | --- | --- |
@@ -126,7 +109,7 @@ below can be passed or failed. A part is switched on only when every line in its
 | X11 | Damage tests: the server dies between any two steps, two servers act at once, a source lies, a message comes twice | Met for local payments; required for each new part |
 | X12 | No known weakness rated moderate or worse in what we ship | Met: one low, in the developer tool |
 
-## Clean code, for all five
+## Clean code, for all four
 
 Measured on January 1, 2027.
 
@@ -148,5 +131,4 @@ Measured on January 1, 2027.
 1. Local payments: everything marked "to build", then to the auditor.
 2. Solana: the signer's two calls.
 3. Cards: two providers.
-4. Protected payments, sharing the auditor and the disputes screen with local payments.
-5. Tron, then Litecoin.
+4. Tron, then Litecoin.
