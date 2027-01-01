@@ -31,3 +31,4 @@ export * from "./treasury.js";
 export * from "./utxo-watcher.js";
 export * from "./solana.js";
 export * from "./local.js";
+export * from "./hold.js";

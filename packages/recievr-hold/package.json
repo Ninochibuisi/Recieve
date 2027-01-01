@@ -1,0 +1,21 @@
+{
+  "name": "@recievr/hold",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Protected payments: follows money waiting in the contract until the buyer is happy or their time runs out",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "tsx --test test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@recievr/chain": "workspace:*",
+    "@recievr/engine": "workspace:*"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.5.16"
+  }
+}

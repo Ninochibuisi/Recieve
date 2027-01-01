@@ -129,8 +129,10 @@ export type WebhookEventType =
   | "checkout.session.held"
   | "checkout.session.refund_due"
   | "checkout.session.issue_reported"
-  /** A card payment the buyer's bank is taking back. */
+  /** A card payment the buyer's bank is taking back, or a protected one the buyer says is wrong. */
   | "checkout.session.disputed"
+  /** Paid and waiting in the protected-payments contract: send the order now. `completed` follows when it's yours. */
+  | "checkout.session.protected"
   /** A refund the business sent: from its own wallet, checked on the network, or in its card account. */
   | "checkout.session.refunded"
   | "payout.settled"

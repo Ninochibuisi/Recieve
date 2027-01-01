@@ -65,7 +65,10 @@ test("everything the server can tell a customer is translated", () => {
   // And by card.
   const cards = ["../../../packages/recievr-cards/src/desk.ts", "../../../services/recievr-api/src/cards.ts"].map((f) => readFileSync(new URL(f, import.meta.url), "utf8").split("/* ---------- the buyer").at(-1)).join("");
   for (const m of cards.matchAll(/CardError\("(?!NOT_FOUND)[A-Z_]+", "([^"]+)"\)/g)) said.add(m[1] as string);
-  assert.ok(said.size > 50);
+  // And while their money waits for an order.
+  const hold = readFileSync(new URL("../../../packages/recievr-hold/src/desk.ts", import.meta.url), "utf8").split("/* ---------- the shop")[0] as string;
+  for (const m of hold.matchAll(/HoldError\("(?!NOT_FOUND)[A-Z_]+", (?:h\.stage === "held" \? "([^"]+)" : )?"([^"]+)"\)/g)) for (const x of [m[1], m[2]]) if (x && x !== "This is already paid.") said.add(x);
+  assert.ok(said.size > 58);
   for (const lang of Object.keys(LANGUAGES).filter((l) => l !== "en") as Lang[]) {
     setLang(lang);
     assert.equal(currentLang(), lang);

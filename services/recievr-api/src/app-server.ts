@@ -22,10 +22,12 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { safeRequestLog } from "./log-safe.js";
 import { CardError } from "@recievr/cards";
 import type { CardService } from "./cards.js";
+import type { HoldDesk } from "@recievr/hold";
+import { holdProblem } from "./hold.js";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { API_SCOPES, BoundedMap, CHAINS, SAME_COIN_CHAINS, SETTLEMENT_ASSETS, settlementUnlocksAt, TX_EXPLORERS, findVerified, isCheckoutChain, take, type ApiScope, type Bucket, type ChainId } from "@recievr/core";
 import { alertsOf, type AlertPrefs } from "./merchant-alerts.js";
-import { EngineError, SUBSCRIBABLE_EVENTS, payoutAssetOn, USE_CASES, refundableCents, refundedCents, refundToken, type Refund, type Session, type Merchant, type PaymentLink, type LinkItem, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
+import { EngineError, isWaiting, SUBSCRIBABLE_EVENTS, payoutAssetOn, USE_CASES, refundableCents, refundedCents, refundToken, type Refund, type Session, type Merchant, type PaymentLink, type LinkItem, type PayoutService, type RecievrEngine, type UseCase } from "@recievr/engine";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { LIMITS, ROLES, VOLUMES, isNo, levelLimits, nobodyThere, type Accounts, type Action, type No, type Review } from "./accounts.js";
 import { SHIELD, type Shield, type ShieldVerdict } from "./shield.js";
@@ -53,6 +55,8 @@ export type AppDeps = {
   testLink?: { url?: string; secret: string };
   /** Card payments, when this server takes them. */
   cards?: CardService;
+  /** Protected payments, when this server has them. */
+  hold?: Pick<HoldDesk, "view" | "sent" | "say">;
 };
 
 /** What a business sees of its own review. Who decided stays with Recievr. */
@@ -96,6 +100,9 @@ const HEADERS: Record<string, string> = {
 
 const STATUS: Record<string, number> = { UNAUTHORIZED: 401, FORBIDDEN: 403, NOT_FOUND: 404, INVALID_REQUEST: 400, RATE_LIMITED: 429, IDEMPOTENCY_CONFLICT: 409, BUSY: 409, QUOTE_REFUSED: 409, SESSION_CLOSED: 409 };
 
+/** A protected payment is never shown as the business's own until the contract has paid them. */
+const shownState = (s: Session) => (isWaiting(s) ? { held: "protected_send", sent: "protected_sent", disputed: "disputed" }[s.hold?.facts?.stage as "held" | "sent" | "disputed"] : s.state);
+
 const symbolOf = (chain: ChainId, token: string) => SETTLEMENT_ASSETS.find((a) => a.chain === chain && a.address.toLowerCase() === token.toLowerCase())?.symbol ?? "token";
 
 function viewOf(m: Merchant, payoutNetworks: readonly ChainId[]) {
@@ -125,7 +132,7 @@ function viewOf(m: Merchant, payoutNetworks: readonly ChainId[]) {
     webhookEvents: m.webhookEvents ?? null,
     webhookSecretChangedAt: m.webhookSecretChangedAt ?? null,
     createdAt: m.createdAt ?? null,
-    settings: { networks: m.settings?.networks ?? null, checkoutMinutes: m.settings?.checkoutMinutes ?? null, color: m.settings?.color ?? null, customerPaysFee: !!m.settings?.customerPaysFee },
+    settings: { networks: m.settings?.networks ?? null, checkoutMinutes: m.settings?.checkoutMinutes ?? null, color: m.settings?.color ?? null, customerPaysFee: !!m.settings?.customerPaysFee, protect: m.settings?.protect ?? null },
     profile: m.profile ?? {},
   };
 }
@@ -163,7 +170,7 @@ function ok<T>(r: T | No): T {
 }
 
 export function buildAppServer(deps: AppDeps): FastifyInstance {
-  const projectView = (m: Merchant) => viewOf(m, deps.engine.payoutNetworks());
+  const projectView = (m: Merchant) => ({ ...viewOf(m, deps.engine.payoutNetworks()), canProtect: !!deps.hold });
   const app = Fastify({
     bodyLimit: 16_384,
     trustProxy: deps.trustProxy ?? false,
@@ -251,6 +258,8 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
       if (err.no.retryAfterMs) reply.header("retry-after", Math.ceil(err.no.retryAfterMs / 1000));
       return reply.code(err.no.status).send({ error: { code: err.no.code, message: err.no.refused } });
     }
+    const held = holdProblem(err);
+    if (held) return reply.code(held.status).send(held.body);
     if (err instanceof CardError) return reply.code(err.code === "TRY_AGAIN" ? 503 : 400).send({ error: { code: err.code, message: err.message } });
     if (err instanceof EngineError) return reply.code(STATUS[err.code] ?? 400).send({ error: { code: err.code, message: err.message } });
     const e = err as { validation?: unknown; statusCode?: number };
@@ -646,7 +655,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
     const money = await deps.payouts.overviewFor(g.merchant.id);
     return json({
       project: projectView(g.merchant),
-      sessions: (await deps.engine.recentSessions(g.merchant.id, 50)).map((s) => ({ id: s.id, reference: s.reference, amountCents: s.amountCents, state: s.state, createdAt: s.createdAt })),
+      sessions: (await deps.engine.recentSessions(g.merchant.id, 50)).map((s) => ({ id: s.id, reference: s.reference, amountCents: s.amountCents, state: shownState(s), createdAt: s.createdAt })),
       balances: money.balances.map((b) => ({ ...b, chainName: CHAINS[b.chain]?.name ?? b.chain, decimals: findVerified(b.chain, b.token)?.decimals ?? null })),
       destinations: money.destinations.map((d) => ({ id: d.id, chain: d.chain, symbol: d.symbol, address: d.address, label: d.label, usableFrom: d.usableFrom })),
       payouts: money.payouts.map((p) => ({ id: p.id, status: p.status, chain: p.chain, symbol: p.symbol, to: p.to, amountCents: p.amountCents, reference: p.reference, createdAt: p.createdAt, requestedBy: p.requestedBy ?? null, approvedBy: p.approvedBy ?? null })),
@@ -689,6 +698,31 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
   const coinOf = (t: { chain: string; symbol: string; decimals: number } | undefined) => (t ? { symbol: t.symbol, chain: t.chain, chainName: CHAINS[t.chain as keyof typeof CHAINS]?.name ?? t.chain, decimals: t.decimals } : null);
   /** A card payment: who took it, and whether any of it went back. */
   const cardOf = (s: Session) => (s.card?.paid ? { provider: deps.cards?.desk.nameOf(s.card.paid.provider) ?? "your card account", amountCents: s.card.paid.amountCents, refundedCents: s.card.paid.refundedCents, disputed: s.card.paid.disputed } : null);
+  /** Where a protected payment stands. Not which wallet paid: the shop never needs it. */
+  const holdOf = async (sid: string) => {
+    const v = await deps.hold?.view(sid);
+    if (!v || v.stage === "waiting") return null;
+    const { payer: _payer, ...rest } = v;
+    return rest;
+  };
+  const SALE = obj({ org: ID, id: ID, sid: ID }, ["org", "id", "sid"]);
+  const ownSale = async (req: FastifyRequest) => {
+    const g = await project(req, "payments.take");
+    const s = await deps.engine.sessionFor(g.merchant.id, (req.params as { sid: string }).sid);
+    if (!s || !deps.hold) throw new Refusal({ refused: "not found", status: 404, code: "NOT_FOUND" });
+    return { g, s, hold: deps.hold };
+  };
+  app.post("/app/api/orgs/:org/projects/:id/payments/:sid/sent", { schema: { params: SALE, body: obj({ tracking: { type: "string", maxLength: 200 } }, ["tracking"]) } }, async (req) => {
+    const { g, s, hold } = await ownSale(req);
+    await hold.sent(g.merchant.id, s.id, (req.body as { tracking: string }).tracking);
+    await audit(req, g.account.id, g.org.id, "protected order marked as sent", s.id);
+    return { ok: true };
+  });
+  app.post("/app/api/orgs/:org/projects/:id/payments/:sid/say", { schema: { params: SALE, body: obj({ text: { type: "string", minLength: 1, maxLength: 1_000 } }, ["text"]) } }, async (req) => {
+    const { s, hold } = await ownSale(req);
+    await hold.say(s.id, "shop", (req.body as { text: string }).text);
+    return { ok: true };
+  });
   app.get("/app/api/orgs/:org/projects/:id/payments", { schema: projParams }, async (req) => {
     const g = await project(req, "view");
     return {
@@ -697,10 +731,11 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
         reference: s.reference,
         amountCents: s.amountCents,
         priceCents: s.baseCents ?? s.amountCents,
-        state: s.state,
+        state: shownState(s),
         createdAt: s.createdAt,
         coin: coinOf(s.quote?.token),
         card: cardOf(s),
+        hold: s.hold?.facts?.stage ?? null,
         receivedCents: s.receivedCents ?? null,
         linkId: s.linkId ?? null,
         customer: customerFor(g.member.role, s.customer),
@@ -726,7 +761,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
       payment: {
         id: s.id,
         reference: s.reference,
-        state: s.state,
+        state: shownState(s),
         createdAt: s.createdAt,
         expiresAt: s.expiresAt,
         priceCents: s.baseCents ?? s.amountCents,
@@ -736,6 +771,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
         linkId: s.linkId ?? null,
         coin: coinOf(s.quote?.token),
         card: cardOf(s),
+        hold: await holdOf(s.id),
         quotedAmount: s.quote ? s.quote.payAmount.toString() : null,
         how: s.quote ? (s.quote.mode === "deposit" ? "address" : s.quote.mode) : null,
         depositAddress: s.quote?.depositAddress ?? null,
@@ -745,7 +781,7 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
         walletPayments: s.routerEvents.map((e) => ({ ...tx(e.txHash, e.chain), from: e.payer, amount: e.merchantAmount.toString(), counted: e.succeeded && e.canonical })),
         sentToYou: [...(s.forward?.transfers ?? []), ...(s.tunnel?.transfers ?? [])].map((t) => ({ ...tx(t.txHash, t.chain), to: t.to, amount: t.amount.toString(), confirmations: t.depth })),
         sentPending: (s.forward?.hashes ?? []).filter((h) => !(s.forward?.transfers ?? []).some((t) => t.txHash === h)).map((h) => tx(h)),
-        duplicates: s.duplicates.filter((h) => !h.startsWith("card_")).map((h) => tx(h)),
+        duplicates: s.duplicates.filter((h) => !/^(card|protected)_/.test(h)).map((h) => tx(h)),
         paidTwiceByCard: s.duplicates.some((h) => h.startsWith("card_")),
         payer: seesPeople(g.member.role) ? (s.payer ?? null) : null,
         customer: customerFor(g.member.role, s.customer),
@@ -1067,13 +1103,14 @@ export function buildAppServer(deps: AppDeps): FastifyInstance {
           checkoutMinutes: { type: "integer", minimum: 15, maximum: 1440 },
           color: { type: "string", pattern: "^#[0-9a-fA-F]{6}$" },
           customerPaysFee: { type: "boolean" },
+          protect: obj({ sendDays: { type: "integer", minimum: 1, maximum: 30 }, checkDays: { type: "integer", minimum: 2, maximum: 30 } }, ["sendDays", "checkDays"]),
         }),
       },
     },
     async (req) => {
       const g = await project(req, "projects.develop");
-      const b = req.body as { networks?: ChainId[]; checkoutMinutes?: number; color?: string; customerPaysFee?: boolean };
-      const m = await deps.engine.updateMerchant(g.merchant.id, { settings: { ...(b.networks ? { networks: b.networks } : {}), ...(b.checkoutMinutes ? { checkoutMinutes: b.checkoutMinutes } : {}), ...(b.color ? { color: b.color } : {}), ...(b.customerPaysFee ? { customerPaysFee: true } : {}) } });
+      const b = req.body as { networks?: ChainId[]; checkoutMinutes?: number; color?: string; customerPaysFee?: boolean; protect?: { sendDays: number; checkDays: number } };
+      const m = await deps.engine.updateMerchant(g.merchant.id, { settings: { ...(b.networks ? { networks: b.networks } : {}), ...(b.checkoutMinutes ? { checkoutMinutes: b.checkoutMinutes } : {}), ...(b.color ? { color: b.color } : {}), ...(b.customerPaysFee ? { customerPaysFee: true } : {}), ...(b.protect ? { protect: b.protect } : {}) } });
       await audit(req, g.account.id, g.org.id, "checkout settings changed", g.merchant.id);
       return { project: projectView(m) };
     },

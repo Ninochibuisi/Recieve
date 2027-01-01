@@ -65,6 +65,8 @@ export type SessionView = {
   localMoney?: { countries: { code: string; currency: string; methods: string[] }[]; open: boolean };
   /** This checkout can be paid by card, on the provider's own page. `amountCents` can be less than the coin price: we take no fee on cards. */
   card?: { wallets: string[]; amountCents: number; state: "none" | "open" | "paid" };
+  /** The buyer's money can wait until the order arrives: the offer, or where a payment already made stands. */
+  protect?: { offer?: { option: string; sendDays: number; checkDays: number }; view?: HoldView };
   /** Where the customer left off, when they come back to a page they had open. */
   resume?: { progress: Progress; quote?: QuoteView };
 };
@@ -136,6 +138,28 @@ export interface LocalApi {
   finished(): Promise<{ txHash: string; paidAt: number } | null>;
 }
 
+/** A protected payment. Every step is the contract's own word. */
+export type HoldView = {
+  stage: "waiting" | "held" | "sent" | "disputed" | "paid" | "returned";
+  /** The wallet that paid. Only it can say the order arrived, or didn't. */
+  payer: string;
+  sendBy: string;
+  objectBy: string | null;
+  checkDays: number;
+  canObject: boolean;
+  tracking: string | null;
+  notes: { from: "buyer" | "shop"; text: string; at: string }[];
+  returnedCents: number;
+  txHash: string | null;
+};
+export interface HoldApi {
+  /** Asks the buyer's wallet to pay into the contract. */
+  pay(wallet: { provider: Eip1193Provider; account: string }, email: string, onStage: (stage: "approving" | "sent") => void): Promise<void>;
+  status(): Promise<HoldView | null>;
+  press(wallet: { provider: Eip1193Provider; account: string }, what: "accept" | "dispute"): Promise<void>;
+  say(text: string): Promise<HoldView | null>;
+}
+
 export interface CardApi {
   /** The page to type the card on. Asked again, the same page. */
   start(): Promise<{ url: string }>;
@@ -146,6 +170,8 @@ export interface CardApi {
 }
 
 export interface CheckoutApi {
+  /** Protected payments, where the session offers them. */
+  hold?: HoldApi;
   /** Paying by card, where the session offers it. */
   card?: CardApi;
   /** Paying from a bank account, where the session offers it. */

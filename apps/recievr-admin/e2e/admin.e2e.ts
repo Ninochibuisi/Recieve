@@ -15,6 +15,7 @@ import { addOwner, OwnerAuth, OwnerStore, totp, unbase32 } from "../../../servic
 import { Accounts, AccountStore } from "../../../services/recievr-api/src/accounts.ts";
 import { pgliteClient } from "../../../services/recievr-api/src/runtime.ts";
 import { LocalPartners } from "../../../packages/recievr-local/src/index.ts";
+import { street } from "../../../packages/recievr-hold/test/street.ts";
 import { town } from "../../../packages/recievr-local/test/town.ts";
 import { harness } from "../../../services/recievr-api/test/harness.ts";
 
@@ -87,7 +88,18 @@ const silent = await local.start({ buyer: local.buyer("Pedro Alves Costa"), unit
 await local.desk.iPaid(silent.id, silent.who.id);
 await local.wait(40 * 60);
 await local.desk.tick();
-const admin = buildAdminServer({ local: local.desk, partners: new LocalPartners({ store: local.store, countries: { BR: local.here }, funds: local.fundsOf, pepper: "p".repeat(40), now: local.now }), accounts, revenue, outflows, signer, approverSite: { origin: ORIGIN, rpId: "localhost" }, engine: h.engine, payouts: h.payouts, auth, owner, publicUrl: "https://pay.example.com", dist: new URL("../dist", import.meta.url).pathname, alertsOn: true });
+// A protected order its buyer says is wrong, old enough to decide.
+const st = await street({ at: Math.floor(Date.now() / 1000) });
+const wrong = await st.paid(st.sale({ shop: "Northwind Audio", reference: "Order 2001" }));
+await st.desk.sent("mer_1", wrong.sessionId, "DHL 4471 9920");
+await st.look();
+await st.press(wrong, "dispute");
+await st.look();
+await st.desk.say(wrong.sessionId, "buyer", "One of the two was missing <b>!</b>");
+await st.desk.say(wrong.sessionId, "shop", "The box weighed what two weigh.");
+st.wait(25 * 3_600);
+await st.desk.tick();
+const admin = buildAdminServer({ hold: st.desk, local: local.desk, partners: new LocalPartners({ store: local.store, countries: { BR: local.here }, funds: local.fundsOf, pepper: "p".repeat(40), now: local.now }), accounts, revenue, outflows, signer, approverSite: { origin: ORIGIN, rpId: "localhost" }, engine: h.engine, payouts: h.payouts, auth, owner, publicUrl: "https://pay.example.com", dist: new URL("../dist", import.meta.url).pathname, alertsOn: true });
 await admin.listen({ port: PORT, host: "127.0.0.1" });
 
 // some history: one existing project with checkouts
@@ -334,6 +346,22 @@ try {
     await page.getByRole("dialog").getByRole("button", { name: "Confirm" }).click();
     await first.waitFor({ state: "detached" });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, "nothing runs off the side");
+  });
+
+  await step("a protected order that's wrong: both sides' words, a split by passkey, and the call for the group wallet", async () => {
+    const one = page.getByRole("region", { name: /The buyer says something is wrong/ });
+    await one.getByText("One of the two was missing <b>!</b>").waitFor();
+    await one.getByText("The box weighed what two weigh.").waitFor();
+    await one.getByRole("button", { name: "Decide" }).click();
+    const box = page.getByRole("dialog");
+    await box.getByText("Half each").click();
+    await box.getByText("$50.00 to the shop, $50.00 back to the buyer").waitFor();
+    await box.getByLabel("Why").fill("The weight fits one and a half boxes");
+    await shot(page, "10i-held-decide");
+    await box.getByRole("button", { name: "Continue" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Confirm" }).click();
+    await one.getByText(/Decided: \$50\.00 to the shop.*Nothing has moved yet/).waitFor();
+    await shot(page, "10j-held-decided");
   });
 
   await step("overview: how many businesses and people, sign-ups per day, and the checks, each linking to where it's handled", async () => {

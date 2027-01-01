@@ -9,6 +9,7 @@ import { AddressBlock, CountdownRing, LockIcon, ReportLink, mmss, useNow } from 
 import type { Connection } from "../wallet/wallet";
 import { WalletPanel } from "./WalletPanel";
 import { Listening } from "../ui/orb";
+import { ProtectChoice, goodEmail, type Protect } from "../ui/protect";
 import { Breakdown, PayCard, ToPill } from "../ui/sheet";
 
 /**
@@ -57,7 +58,8 @@ export function Review({
   session: SessionView;
   quote: QuoteView;
   walletStage: "idle" | "approving" | "sent";
-  onPay: (conn: Connection) => void;
+  /** `email` is set when the money should wait until the order arrives. */
+  onPay: (conn: Connection, email?: string) => void;
   onRequote: () => Promise<void>;
   onSwitch: (mode: Mode) => void;
   onOtherToken: () => void;
@@ -73,6 +75,10 @@ export function Review({
   const [addressCopied, setAddressCopied] = useState(false);
   const walletBusy = walletStage !== "idle";
   const deposit = quote.mode === "deposit";
+  // Only from their own wallet, in the coin the shop is paid in: anything else couldn't be given back.
+  const offer = !deposit && session.protect?.offer?.option === quote.option.id ? session.protect.offer : null;
+  const [protect, setProtect] = useState<Protect>({ on: false, email: "" });
+  const waits = !!offer && protect.on;
   const other: Mode = deposit ? "wallet" : "deposit";
 
   // A price hold that runs out refreshes itself, unless the customer is mid-approval. When it can't (no connection),
@@ -185,7 +191,8 @@ export function Review({
         </>
       )}
 
-      {!deposit && <WalletPanel quote={quote} disabled={refreshing || left === 0} stage={walletStage} onPay={onPay} onUseAddress={() => onSwitch("deposit")} onOtherToken={onOtherToken} />}
+      {offer ? <ProtectChoice session={session} offer={offer} value={protect} onChange={setProtect} disabled={walletBusy} /> : null}
+      {!deposit && <WalletPanel quote={quote} disabled={refreshing || left === 0 || (waits && !goodEmail(protect.email))} stage={walletStage} onPay={(c) => onPay(c, waits ? protect.email.trim() : undefined)} onUseAddress={() => onSwitch("deposit")} onOtherToken={onOtherToken} />}
 
       {quote.option.modes.includes(other) && !walletBusy && (
         <button className="link-btn switch" onClick={() => onSwitch(other)}>

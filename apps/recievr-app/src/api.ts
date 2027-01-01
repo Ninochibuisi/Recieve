@@ -47,7 +47,9 @@ export type Project = {
   webhookEvents: string[] | null;
   webhookSecretChangedAt: string | null;
   createdAt: string | null;
-  settings: { networks: string[] | null; checkoutMinutes: number | null; color: string | null; customerPaysFee: boolean };
+  settings: { networks: string[] | null; checkoutMinutes: number | null; color: string | null; customerPaysFee: boolean; protect: { sendDays: number; checkDays: number } | null };
+  /** This server has protected payments to offer. */
+  canProtect: boolean;
   profile: { logo?: string; about?: string; instagram?: string; tiktok?: string; x?: string };
 };
 export type SalePage = { description?: string; photos: string[]; delivery?: boolean };
@@ -123,6 +125,8 @@ export type Sale = { id: string; project: string; reference: string; amountCents
 /** Taken by card: whose page, and whether any of it went back. */
 export type CardMoney = { provider: string; amountCents: number; refundedCents: number; disputed: boolean };
 export type CardSettings = { providers: { id: string; name: string; help: string; state: "off" | "on" | "broken"; since: string | null }[]; disputes: { paid: number; disputed: number; warn: boolean } };
+/** A protected payment: the money waits in the contract until the buyer has the order. */
+export type HoldMoney = { stage: "held" | "sent" | "disputed" | "paid" | "returned"; sendBy: string; objectBy: string | null; tracking: string | null; notes: { from: "buyer" | "shop"; text: string; at: string }[]; returnedCents: number };
 export type PaymentRow = { id: string; reference: string; amountCents: number; priceCents: number; state: string; createdAt: string; coin: Coin | null; card: CardMoney | null; receivedCents: number | null; linkId: string | null; customer: Customer | null; refundedCents: number; feeCents: number; settledAt: string | null };
 export type RefundRow = { id: string; amountCents: number; to: string; chain: string; chainName: string; symbol: string; amount: string; decimals: number | null; status: "asking" | "waiting" | "confirmed" | "cancelled"; tx: Tx | null; createdAt: string; confirmedAt: string | null };
 export type Tx = { hash: string; url: string | null };
@@ -139,6 +143,7 @@ export type PaymentRecord = {
   linkId: string | null;
   coin: Coin | null;
   card: CardMoney | null;
+  hold: HoldMoney | null;
   quotedAmount: string | null;
   how: "address" | "wallet" | "local" | null;
   depositAddress: string | null;
@@ -322,7 +327,7 @@ export const api = {
   tillStart: (org: string, id: string, b: { amountCents: number; note?: string }) => call<{ sale: TillSale }>("POST", `/orgs/${org}/projects/${id}/till`, b),
   tillStatus: (org: string, id: string, sale: string) => call<{ sale: TillStatus }>("GET", `/orgs/${org}/projects/${id}/till/${sale}`),
   setLinkActive: (org: string, id: string, link: string, active: boolean) => call<{ link: PayLink }>("POST", `/orgs/${org}/projects/${id}/links/${link}/active`, { active }),
-  saveSettings: (org: string, id: string, s: { networks?: string[]; checkoutMinutes?: number; color?: string; customerPaysFee?: boolean }) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/settings`, s),
+  saveSettings: (org: string, id: string, s: { networks?: string[]; checkoutMinutes?: number; color?: string; customerPaysFee?: boolean; protect?: { sendDays: number; checkDays: number } }) => call<{ project: Project }>("POST", `/orgs/${org}/projects/${id}/settings`, s),
 
   /* organisations */
   acceptInvite: (token: string) => call<{ org: { id: string; name: string }; role: Role }>("POST", "/invites/accept", { token }),
@@ -348,6 +353,8 @@ export const api = {
   cards: (org: string, id: string) => call<{ cards: CardSettings | null }>("GET", `/orgs/${org}/projects/${id}/cards`),
   connectCards: (org: string, id: string, provider: string, key: string, proof: string) => call<{ cards: CardSettings | null }>("POST", `/orgs/${org}/projects/${id}/cards`, { provider, key, proof }),
   removeCards: (org: string, id: string, provider: string, proof: string) => call<{ cards: CardSettings | null }>("POST", `/orgs/${org}/projects/${id}/cards/remove`, { provider, proof }),
+  markSent: (org: string, id: string, sid: string, tracking: string) => call<{ ok: true }>("POST", `/orgs/${org}/projects/${id}/payments/${sid}/sent`, { tracking }),
+  sayToBuyer: (org: string, id: string, sid: string, text: string) => call<{ ok: true }>("POST", `/orgs/${org}/projects/${id}/payments/${sid}/say`, { text }),
   setCoinPayout: (org: string, id: string, chain: string, address: string, proof: string) => call<Project>("POST", `/orgs/${org}/projects/${id}/coin-payout`, { chain, address, proof }),
   rotateKey: (org: string, id: string, proof: string) => call<{ apiKey: string }>("POST", `/orgs/${org}/projects/${id}/rotate-key`, { proof }),
   newRestrictedKey: (org: string, id: string, label: string, scopes: string[], proof: string) => call<{ key: string; key_id: string; scopes: string[] }>("POST", `/orgs/${org}/projects/${id}/restricted-keys`, { label, scopes, proof }),

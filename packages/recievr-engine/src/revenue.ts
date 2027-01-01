@@ -61,6 +61,8 @@ export function earningOf(s: Session, hotWallets: Partial<Record<ChainId, string
   if (s.state !== "settled" || s.card?.paid) return null;
   const tok = s.settlementToken;
   const base = { sessionId: s.id, merchantId: s.merchantId };
+  // A protected payment: the contract kept the fee, and can only send it to the treasury.
+  if (s.hold?.facts) return s.hold.facts.fee ? { ...base, chain: tok.chain, token: tok.address, symbol: tok.symbol, decimals: tok.decimals, amount: s.hold.facts.fee, held: "treasury" } : null;
   // Wallet payment through the router: the event names the fee the contract sent to the treasury.
   if (s.payment && s.routerEvents.length) {
     const ev = s.routerEvents.find((e) => e.txHash.toLowerCase() === s.payment?.txHash.toLowerCase() && e.canonical && e.succeeded);

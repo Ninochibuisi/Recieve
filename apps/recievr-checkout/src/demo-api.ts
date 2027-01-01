@@ -8,7 +8,7 @@ import { CHAINS, CHAIN_IDS, FEE_LEVEL, NATIVE, RECEIVING_CHAINS, SAME_COIN_CHAIN
 import { rejectionMessage } from "@recievr/core/policy";
 import { buildQuote, requiredSettlement } from "@recievr/core/quote";
 import { paymentUri } from "@recievr/core/uri";
-import type { CardApi, CheckoutApi, LocalApi, LocalView, Mode, PayOption, Progress, QuoteView, SessionView } from "./api";
+import type { CardApi, CheckoutApi, HoldApi, HoldView, LocalApi, LocalView, Mode, PayOption, Progress, QuoteView, SessionView } from "./api";
 
 /** Demo prices in dollars. Real prices come from several sources, combined on the server. */
 const DEMO_USD: Record<string, number> = {
@@ -134,9 +134,34 @@ function demoCard(how: DemoCard, onPaid: () => void): CardApi {
   };
 }
 
+/** A made-up protected payment: just paid, on its way, or one the buyer says is wrong. */
+export type DemoHold = "offer" | "sent";
+function demoHold(how: DemoHold, payer: string) {
+  const soon = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString();
+  let v: HoldView | null = how === "offer" ? null : { stage: "sent", payer, sendBy: soon(5), objectBy: soon(3), checkDays: 3, canObject: true, tracking: "DHL 4471 9920", notes: [], returnedCents: 0, txHash: null };
+  const api: HoldApi = {
+    pay: async (w, _email, onStage) => {
+      onStage("approving");
+      await w.provider.request({ method: "eth_sendTransaction", params: [{ from: w.account, to: DEMO_ROUTER, data: "0x" }] });
+      onStage("sent");
+      await sleep(900);
+      v = { stage: "held", payer: w.account, sendBy: soon(5), objectBy: null, checkDays: 3, canObject: false, tracking: null, notes: [], returnedCents: 0, txHash: null };
+    },
+    status: async () => v,
+    press: async (w, what) => {
+      await w.provider.request({ method: "eth_sendTransaction", params: [{ from: w.account, to: DEMO_ROUTER, data: "0x" }] });
+      if (v) v = what === "accept" ? { ...v, stage: "paid", canObject: false, txHash: "0x7d3f9a1c4be2058e6a1f0c9d2b7e4a8f3c5d1e9b0a2f4c6e8d0b1a3c5e7f9a1b" } : { ...v, stage: "disputed", canObject: false };
+    },
+    say: async (text) => (v && (v = { ...v, notes: [...v.notes, { from: "buyer", text, at: new Date().toISOString() }] })),
+  };
+  return { api, view: () => v };
+}
+const DEMO_BUYER = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8";
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export function demoApi(sessionId: string, opts: { testMode?: boolean; /** Paying from a bank account, and how it goes. */ local?: DemoLocal; card?: DemoCard } = {}): CheckoutApi {
+export function demoApi(sessionId: string, opts: { testMode?: boolean; /** Paying from a bank account, and how it goes. */ local?: DemoLocal; card?: DemoCard; hold?: DemoHold } = {}): CheckoutApi {
+  const hold = opts.hold ? demoHold(opts.hold, DEMO_BUYER) : null;
   const session: SessionView = {
     id: sessionId,
     merchantName: "Northwind Audio",
@@ -155,6 +180,7 @@ export function demoApi(sessionId: string, opts: { testMode?: boolean; /** Payin
     receipts: { consent: "Recievr uses this email only to send you the receipt for this payment. No marketing and no newsletters. It is deleted once the receipt is sent." },
     localRates: { asOf: new Date().toISOString().slice(0, 10), perUsd: { EUR: 0.93659268, BRL: 5.6777185, MXN: 19.957760 } },
     ...(opts.testMode ? { testMode: true } : {}),
+    ...(hold ? { protect: hold.view() ? { view: hold.view() as HoldView } : { offer: { option: `arbitrum:${settlement.address}`, sendDays: 5, checkDays: 3 } } } : {}),
     ...(opts.card ? { card: { wallets: ["Apple Pay", "Google Pay"], amountCents: 12_900, state: "none" as const } } : {}),
     ...(opts.local ? { localMoney: { countries: DEMO_COUNTRIES.map(({ per: _per, ...c }) => c), open: false } } : {}),
   };
@@ -265,6 +291,7 @@ export function demoApi(sessionId: string, opts: { testMode?: boolean; /** Payin
 
     ...(opts.local ? { local: demoLocal(session.amountCents, opts.local, () => void (paid = true)) } : {}),
 
+    ...(hold ? { hold: hold.api } : {}),
     ...(opts.card ? { card: demoCard(opts.card, () => void (paid = true)) } : {}),
 
     async emailReceipt(email) {

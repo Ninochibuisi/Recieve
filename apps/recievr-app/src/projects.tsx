@@ -401,6 +401,7 @@ function CheckoutSettings({ org, project, networks, onProject }: { org: string; 
   const [minutes, setMinutes] = useState(cur.checkoutMinutes ?? 60);
   const [color, setColor] = useState(cur.color ?? "#111111");
   const [customerFee, setCustomerFee] = useState(cur.customerPaysFee);
+  const [protect, setProtect] = useState(cur.protect);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -410,7 +411,7 @@ function CheckoutSettings({ org, project, networks, onProject }: { org: string; 
     setError(null);
     try {
       const all = picked.length === networks.length;
-      const r = await api.saveSettings(org, project.id, { ...(all ? {} : { networks: picked }), checkoutMinutes: minutes, color, customerPaysFee: customerFee });
+      const r = await api.saveSettings(org, project.id, { ...(all ? {} : { networks: picked }), checkoutMinutes: minutes, color, customerPaysFee: customerFee, ...(protect ? { protect } : {}) });
       onProject(r.project);
       setSaved(true);
     } catch (e) {
@@ -465,6 +466,24 @@ function CheckoutSettings({ org, project, networks, onProject }: { org: string; 
           <span>Your customer pays it, added to the price</span>
         </label>
       </fieldset>
+      {project.canProtect ? (
+        <fieldset className="stack-sm">
+          <legend className="muted small">Protected payments</legend>
+          <label className="check">
+            <input type="checkbox" checked={!!protect} onChange={(e) => (setSaved(false), setProtect(e.target.checked ? { sendDays: 5, checkDays: 3 } : null))} />
+            <span>Let buyers' money wait until the order arrives</span>
+          </label>
+          {protect ? (
+            <div className="row">
+              {([["sendDays", "Days you have to send", 1], ["checkDays", "Days they have to check", 2]] as const).map(([k, label, min]) => (
+                <Field key={k} label={label}>
+                  {(id, d) => <input id={id} aria-describedby={d} type="number" inputMode="numeric" className="input" min={min} max={30} required value={protect[k] || ""} onChange={(e) => (setSaved(false), setProtect({ ...protect, [k]: Number(e.target.value) }))} />}
+                </Field>
+              ))}
+            </div>
+          ) : null}
+        </fieldset>
+      ) : null}
       <Problem error={error} />
       <div className="row">
         <Button kind="ink" busy={busy} type="submit" disabled={!picked.length}>
@@ -648,7 +667,8 @@ const EVENT_GROUPS: { title: string; events: { id: string; label: string }[] }[]
       { id: "checkout.session.held", label: "Payment on hold for review" },
       { id: "checkout.session.refund_due", label: "Refund due" },
       { id: "checkout.session.refunded", label: "Refunded" },
-      { id: "checkout.session.disputed", label: "Card payment disputed" },
+      { id: "checkout.session.disputed", label: "Disputed" },
+      { id: "checkout.session.protected", label: "Paid and protected: send it" },
       { id: "checkout.session.issue_reported", label: "Customer reported a problem" },
     ],
   },

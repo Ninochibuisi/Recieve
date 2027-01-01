@@ -8,6 +8,9 @@ import { PHOTO } from "../../../packages/recievr-engine/test/pictures.js";
 import { CardDesk, MemoryCardStore, Mollie, Stripe } from "../../../packages/recievr-cards/src/index.js";
 import { Providers, SK } from "../../../packages/recievr-cards/test/providers.js";
 import { CardService } from "../../../services/recievr-api/src/cards.ts";
+import { settlementAsset } from "../../../packages/recievr-core/src/index.js";
+import { BUYER, street } from "../../../packages/recievr-hold/test/street.js";
+import { HoldService } from "../../../services/recievr-api/src/hold.ts";
 import { usability, usable } from "../../../brand/test/usable.mjs";
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
@@ -31,7 +34,11 @@ const SOLANA_WALLET = "9RgLusFPe3jZRBBK8LG49HngbRyT5XESKmydbP1G9YQR";
 // Card providers in memory, speaking their real shapes.
 const cardPages = new Providers();
 let desk!: CardDesk;
+// Protected payments on the real contract, on a chain of their own.
+const BASE_USDC = settlementAsset("base", "USDC").address;
+const st = await street({ dollarAt: BASE_USDC, at: Math.floor(Date.now() / 1000), tell: (id, n) => h.engine.holdSeen(id, n) });
 let cards!: CardService;
+let holds!: HoldService;
 const h = await harness({
   sandbox: true,
   solanaWallets: [SOLANA_WALLET],
@@ -42,6 +49,7 @@ const h = await harness({
       return (cards = new CardService(engine, desk, true));
     },
   },
+  hold: { at: { chain: "base", address: st.contract, token: BASE_USDC }, held: (id) => st.desk.held(id), service: (e) => (holds = new HoldService(e, st.desk, "https://pay.example")) },
 });
 const store = new AccountStore(pgliteClient(new PGlite()), new AesGcmSealer([["k1", Buffer.alloc(32, 7)]]), "e2e-pepper-".repeat(4));
 await store.migrate();
@@ -51,7 +59,7 @@ const shield = new Shield();
 const LIVE_PORT = PORT + 1;
 const LIVE = `http://localhost:${LIVE_PORT}`;
 const LINK_SECRET = "e2e-link-secret-".repeat(3);
-const app = buildAppServer({ cards, engine: h.engine, payouts: h.payouts, accounts, publicUrl: "https://pay.example", shield, otherDashboard: LIVE, testLink: { secret: LINK_SECRET }, dist: new URL("../dist", import.meta.url).pathname });
+const app = buildAppServer({ cards, hold: st.desk, engine: h.engine, payouts: h.payouts, accounts, publicUrl: "https://pay.example", shield, otherDashboard: LIVE, testLink: { secret: LINK_SECRET }, dist: new URL("../dist", import.meta.url).pathname });
 await app.listen({ port: PORT, host: "127.0.0.1" });
 // The live dashboard: its own server, engine, database and accounts. Nothing is shared with test.
 const lh = await harness({ livemode: true, freshPayouts: true });
@@ -636,6 +644,46 @@ try {
     await page.setViewportSize({ width: 1360, height: 900 });
     await box.getByRole("button", { name: "Remove Stripe" }).click();
     await box.getByRole("button", { name: "Connect Stripe" }).waitFor();
+  });
+
+  await step("protected payments: switched on in settings, sent, disputed and answered, and never shown as yours too soon", async () => {
+    const id = (await h.store.listMerchants())[0]!.id;
+    await page.goto(`${ORIGIN}/#/projects/${id}/settings`);
+    await page.getByLabel("Let buyers' money wait until the order arrives").check();
+    await page.getByLabel("Days you have to send").fill("4");
+    await shot(page, "16a-protect-setting");
+    await page.locator("form").filter({ hasText: "Protected payments" }).getByRole("button", { name: "Save" }).click();
+    await page.getByText("Saved", { exact: true }).waitFor();
+    const made = await h.engine.tillCheckout(id, 9_000, "Blue jacket", "acc_test");
+    const r = await st.sign(BUYER, await holds.start(new URL(made.checkout_url).hash.slice(1), BUYER, "buyer@x.test"));
+    assert.ok(r.ok, r.error);
+    await st.look();
+    await page.goto(`${ORIGIN}/#/payments/${id}/${made.id}`);
+    const box = page.locator("[data-testid=protected]");
+    await box.getByRole("heading", { name: "Send this order" }).waitFor();
+    assert.match(await page.locator(".slip-foot").innerText(), /Paid, protected\. Send it/);
+    assert.ok(!(await page.content()).toLowerCase().includes(BUYER), "the buyer's wallet isn't the shop's to see");
+    await shot(page, "16b-protect-send");
+    await box.getByLabel("Tracking (optional)").fill("DHL 4471 9920");
+    await box.getByRole("button", { name: "I've sent it" }).click();
+    await box.getByText(/Saved\. This changes once/).waitFor();
+    await st.look();
+    await page.reload();
+    await box.getByRole("heading", { name: "Waiting for the buyer" }).waitFor();
+    await box.getByText("Sent with: DHL 4471 9920").waitFor();
+    const tx = await st.desk.call(made.id, "dispute");
+    await st.run(BUYER, tx.to, tx.data);
+    await st.look();
+    await st.desk.say(made.id, "buyer", "The zip is broken <b>!</b>");
+    await page.reload();
+    await box.getByText("The zip is broken <b>!</b>").waitFor();
+    await box.getByLabel("Your answer").fill("It was checked before packing.");
+    await shot(page, "16c-protect-dispute");
+    await page.setViewportSize({ width: 320, height: 800 });
+    await noSideScroll(page, "a disputed payment");
+    await page.setViewportSize({ width: 1360, height: 900 });
+    await box.getByRole("button", { name: "Send answer" }).click();
+    await box.getByText("It was checked before packing.", { exact: true }).waitFor();
   });
 
   await step("team: invite someone as a viewer", async () => {

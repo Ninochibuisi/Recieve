@@ -55,6 +55,7 @@ export type WebhookEventType =
   | "checkout.session.refund_due"
   | "checkout.session.refunded"
   | "checkout.session.disputed"
+  | "checkout.session.protected"
   | "payout.settled"
   | "payout.sent"
   | "payout.failed"

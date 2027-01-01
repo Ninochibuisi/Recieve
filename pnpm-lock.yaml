@@ -299,6 +299,19 @@ importers:
         specifier: 0.5.16
         version: 0.5.16
 
+  packages/recievr-hold:
+    dependencies:
+      '@recievr/chain':
+        specifier: workspace:*
+        version: link:../recievr-chain
+      '@recievr/engine':
+        specifier: workspace:*
+        version: link:../recievr-engine
+    devDependencies:
+      '@electric-sql/pglite':
+        specifier: 0.5.16
+        version: 0.5.16
+
   packages/recievr-js:
     dependencies:
       '@recievr/core':
@@ -393,6 +406,9 @@ importers:
       '@recievr/engine':
         specifier: workspace:*
         version: link:../../packages/recievr-engine
+      '@recievr/hold':
+        specifier: workspace:*
+        version: link:../../packages/recievr-hold
       '@recievr/local':
         specifier: workspace:*
         version: link:../../packages/recievr-local

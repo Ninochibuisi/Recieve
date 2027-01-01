@@ -8,7 +8,8 @@
  * the session.
  */
 import { currentLang, say, t } from "./i18n";
-import type { CheckoutApi, LocalView, Mode, Progress, QuoteView, ReceiptStatus, ReportAnswer, SessionView } from "./api";
+import type { Eip1193Provider } from "./wallet/wallet";
+import type { CheckoutApi, HoldView, LocalView, Mode, Progress, QuoteView, ReceiptStatus, ReportAnswer, SessionView } from "./api";
 
 const TOKEN_RE = /^cs_[A-Za-z0-9_-]{43}$/;
 
@@ -54,6 +55,24 @@ export function httpApi(token: string, base = ""): CheckoutApi {
     return body as T;
   };
 
+  /** Asks the wallet for each approval, then the payment. */
+  const send = async (wallet: { provider: Eip1193Provider; account: string }, tx: WalletTx, onStage: (stage: "approving" | "sent") => void): Promise<string> => {
+    const hex = (n: string) => "0x" + BigInt(n).toString(16);
+    const chainId = (await wallet.provider.request({ method: "eth_chainId" })) as string;
+    if (BigInt(chainId) !== BigInt(tx.chainId)) throw Object.assign(new Error(t("Switch your wallet to the right network and try again.")), { code: -1 });
+    if (tx.approvals.length) onStage("approving");
+    for (const a of tx.approvals) {
+      // Approve exactly this payment's amount, and only for the payment contract.
+      await wallet.provider.request({ method: "eth_sendTransaction", params: [{ from: wallet.account, to: a.token, data: a.data }] });
+    }
+    const hash = await wallet.provider.request({
+      method: "eth_sendTransaction",
+      params: [{ from: wallet.account, to: tx.to, data: tx.data, ...(tx.value !== "0" ? { value: hex(tx.value) } : {}) }],
+    });
+    onStage("sent");
+    return String(hash);
+  };
+
   return {
     session: () => call<SessionView>("/v1/checkout"),
     report: (r) =>
@@ -80,6 +99,18 @@ export function httpApi(token: string, base = ""): CheckoutApi {
     feedback: async (rating, comment) => {
       await call("/v1/checkout/feedback", { method: "POST", body: JSON.stringify({ rating, ...(comment ? { comment } : {}) }) });
     },
+    hold: {
+      pay: async (wallet, email, onStage) => void (await send(wallet, await call<WalletTx>("/v1/checkout/protect", { method: "POST", body: JSON.stringify({ account: wallet.account, email }) }), onStage)),
+      status: async () => (await call<{ view: HoldView | null }>("/v1/checkout/protect")).view,
+      press: async (wallet, what) => {
+        const c = await call<{ chainId: number; to: string; data: string; payer: string }>("/v1/checkout/protect/call", { method: "POST", body: JSON.stringify({ what }) });
+        if (c.payer.toLowerCase() !== wallet.account.toLowerCase()) throw new ApiError(t("Use the wallet you paid from: {account}", { account: `${c.payer.slice(0, 6)}...${c.payer.slice(-4)}` }));
+        // It may be weeks later, on any network. The wallet asks them before it changes.
+        await wallet.provider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: `0x${c.chainId.toString(16)}` }] });
+        await send(wallet, { ...c, approvals: [], value: "0" }, () => undefined);
+      },
+      say: async (text) => (await call<{ view: HoldView | null }>("/v1/checkout/protect/say", { method: "POST", body: JSON.stringify({ text }) })).view,
+    },
     card: {
       start: () => call<{ url: string }>("/v1/checkout/card", { method: "POST", body: "{}" }),
       status: async () => (await call<{ state: "none" | "open" | "paid" }>("/v1/checkout/card")).state,
@@ -104,21 +135,7 @@ export function httpApi(token: string, base = ""): CheckoutApi {
     quote: (optionId: string, mode: Mode) => call<QuoteView>("/v1/checkout/quote", { method: "POST", body: JSON.stringify({ option_id: optionId, mode }) }),
     async payFromWallet(_quoteId, wallet, onStage) {
       // The server builds the exact router call for this checkout's live quote.
-      const tx = await call<WalletTx>("/v1/checkout/pay-tx", { method: "POST", body: "{}" });
-      const hex = (n: string) => "0x" + BigInt(n).toString(16);
-      const chainId = (await wallet.provider.request({ method: "eth_chainId" })) as string;
-      if (BigInt(chainId) !== BigInt(tx.chainId)) throw Object.assign(new Error(t("Switch your wallet to the right network and try again.")), { code: -1 });
-      if (tx.approvals.length) onStage("approving");
-      for (const a of tx.approvals) {
-        // Approve exactly this payment's amount, and only for the payment contract.
-        await wallet.provider.request({ method: "eth_sendTransaction", params: [{ from: wallet.account, to: a.token, data: a.data }] });
-      }
-      const hash = await wallet.provider.request({
-        method: "eth_sendTransaction",
-        params: [{ from: wallet.account, to: tx.to, data: tx.data, ...(tx.value !== "0" ? { value: hex(tx.value) } : {}) }],
-      });
-      onStage("sent");
-      return String(hash);
+      return send(wallet, await call<WalletTx>("/v1/checkout/pay-tx", { method: "POST", body: "{}" }), onStage);
     },
     watch(_quoteId: string, onProgress: (p: Progress) => void) {
       let stopped = false;

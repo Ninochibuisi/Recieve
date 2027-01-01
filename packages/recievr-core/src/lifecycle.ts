@@ -46,7 +46,7 @@ const T: Partial<Record<SessionState, Partial<Record<SessionEvent, SessionState>
     funds_flagged: "held",
   },
   confirming: { payment_seen: "confirming", payment_confirmed: "paid", payment_reorged: "awaiting_payment", funds_flagged: "held", window_closed_short: "underpaid" },
-  paid: { conversion_started: "converting", settled_direct: "settled", payment_reorged: "confirming", pipeline_failed: "failed" },
+  paid: { conversion_started: "converting", settled_direct: "settled", payment_reorged: "confirming", pipeline_failed: "failed", /* A protected payment that went back to its buyer. */ refund_confirmed: "refunded" },
   converting: { conversion_done: "forwarding", pipeline_failed: "failed" },
   forwarding: { forward_confirmed: "settled", pipeline_failed: "failed" },
   underpaid: { payment_confirmed: "paid", refund_confirmed: "refunded" },

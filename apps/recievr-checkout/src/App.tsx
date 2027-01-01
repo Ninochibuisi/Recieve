@@ -4,7 +4,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { flushSync } from "react-dom";
 import { move } from "../../../brand/move";
 import { NoConnection } from "./http-api";
-import type { CheckoutApi, Mode, PayOption, Progress, QuoteView, SessionView } from "./api";
+import type { CheckoutApi, HoldView, Mode, PayOption, Progress, QuoteView, SessionView } from "./api";
 import { Choose } from "./screens/Choose";
 import { Problem, ProgressView } from "./screens/Progress";
 import { Review, displayPay } from "./screens/Review";
@@ -16,10 +16,11 @@ import { BRAND } from "./brand";
 import { walletErrorMessage, type Connection } from "./wallet/wallet";
 
 // Not needed to start paying, so fetched while the customer reads the first screen.
-const later = { receipt: () => import("./screens/Receipt"), report: () => import("./screens/Report"), local: () => import("./screens/Local"), card: () => import("./screens/Card") };
+const later = { receipt: () => import("./screens/Receipt"), report: () => import("./screens/Report"), local: () => import("./screens/Local"), card: () => import("./screens/Card"), hold: () => import("./screens/Hold") };
 const Receipt = lazy(() => later.receipt().then((m) => ({ default: m.Receipt })));
 const Local = lazy(() => later.local().then((m) => ({ default: m.Local })));
 const Card = lazy(() => later.card().then((m) => ({ default: m.Card })));
+const Hold = lazy(() => later.hold().then((m) => ({ default: m.Hold })));
 const ReportSheet = lazy(() => later.report().then((m) => ({ default: m.ReportSheet })));
 
 type Screen =
@@ -28,6 +29,7 @@ type Screen =
   | { name: "choose" }
   | { name: "expired" }
   | { name: "local"; paid?: PaidLocally }
+  | { name: "hold"; view: HoldView | null; paid?: { txHash: string; paidAt: number } }
   | { name: "card"; left?: boolean; paidAt?: number }
   | { name: "review"; quote: QuoteView }
   | { name: "progress"; quote: QuoteView; progress: Progress };
@@ -126,6 +128,8 @@ function Checkout({ api, embedded, cardLeft = false }: AppProps) {
         // Start on the method this checkout actually offers.
         if (!s.options.some((o) => o.modes.includes("wallet"))) setMode("deposit");
         const { progress, quote } = s.resume ?? {};
+        // Money that waits for the order has a page of its own, for as long as it waits.
+        if (s.protect?.view && s.protect.view.stage !== "paid" && api.hold) return setScreen({ name: "hold", view: s.protect.view });
         if (progress?.step === "expired") return setScreen({ name: "expired" });
         // Back from a wallet app, or a reload: the same address, or how far the payment got. Never the first screen
         // again, or they could pay twice. A wallet payment not yet sent has nothing to go back to.
@@ -244,8 +248,13 @@ function Checkout({ api, embedded, cardLeft = false }: AppProps) {
     if (watchedQuote) startWatching(watchedQuote);
   }, [watchedQuote, startWatching]);
 
-  const payWallet = async (quote: QuoteView, conn: Connection) => {
+  const payWallet = async (quote: QuoteView, conn: Connection, email?: string) => {
     try {
+      if (email && api.hold) {
+        await api.hold.pay({ provider: conn.wallet.provider, account: conn.account }, email, setWalletStage);
+        setWalletStage("idle");
+        return setScreen({ name: "hold", view: null });
+      }
       await api.payFromWallet(quote.id, { provider: conn.wallet.provider, account: conn.account }, (stage) => {
         setWalletStage(stage);
         if (stage === "approving") notify("info", t("Approve in {name}", { name: conn.wallet.info.name }), t("Check the amount reads {amount} {symbol}.", { amount: displayPay(quote), symbol: quote.option.symbol }));
@@ -352,6 +361,16 @@ function Checkout({ api, embedded, cardLeft = false }: AppProps) {
               <Receipt session={session} quote={null} local={screen.paid} txHash={screen.paid.txHash} paidAt={screen.paid.paidAt} embedded={embedded} onDone={close} api={api} onReport={() => setReporting(true)} />
             </Suspense>
           )}
+          {session && api.hold && screen.name === "hold" && !screen.paid && (
+            <Suspense fallback={<Skeleton />}>
+              <Hold session={session} hold={api.hold} first={screen.view} onPaid={({ txHash }) => { post("completed"); move(() => flushSync(() => setScreen({ name: "hold", view: null, paid: { txHash, paidAt: Date.now() } })), "in", "amount"); }} />
+            </Suspense>
+          )}
+          {session && screen.name === "hold" && screen.paid && (
+            <Suspense fallback={<Skeleton />}>
+              <Receipt session={session} quote={null} txHash={screen.paid.txHash} paidAt={screen.paid.paidAt} embedded={embedded} onDone={close} api={api} onReport={() => setReporting(true)} />
+            </Suspense>
+          )}
           {session && api.card && screen.name === "card" && !screen.paidAt && (
             <Suspense fallback={<Skeleton />}>
               <Card session={session} card={api.card} tab={embedded} left={!!screen.left} onReport={() => setReporting(true)}
@@ -372,7 +391,7 @@ function Checkout({ api, embedded, cardLeft = false }: AppProps) {
               session={session}
               quote={screen.quote}
               walletStage={walletStage}
-              onPay={(conn) => payWallet(screen.quote, conn)}
+              onPay={(conn, email) => payWallet(screen.quote, conn, email)}
               onRequote={() => requote(screen.quote)}
               onSwitch={(m) => switchMode(screen.quote, m)}
               onOtherToken={back}
